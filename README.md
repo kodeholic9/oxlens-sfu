@@ -105,11 +105,7 @@ Chat is off in the default `system.toml`. Add `[chat]` with `db = "memory:"`, `"
 
 A three-node development layout is in `dev/`. `dev/gen_nodes.py` generates `dev/system.node-*.toml`, with chat, a recording unit and the extension entry turned on. The keys in `dev/pki` are a test PKI for local use only.
 
-The recording unit `oxtapd` is not part of the default build. It depends on the server-side SDK in this repository (`crates/oxpeer`); build the unit into the same `target/` (the `dev/` layout needs it):
-
-```bash
-cargo build --manifest-path crates/oxtapd/Cargo.toml --target-dir target
-```
+The recording unit `oxtapd` is part of the default build (`cargo build`). It uses the server-side SDK in this repository (`crates/oxpeer`); the `dev/` layout needs it.
 
 ## Configuration
 

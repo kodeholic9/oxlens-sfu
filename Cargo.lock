@@ -2458,6 +2458,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxtapd"
+version = "0.1.0"
+dependencies = [
+ "common",
+ "oxmesh",
+ "oxpeer",
+ "oxsig",
+ "rcgen",
+ "rustix",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "p256"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

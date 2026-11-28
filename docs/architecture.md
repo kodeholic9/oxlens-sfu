@@ -29,7 +29,7 @@
 - **oxsfud(미디어 서버)** — 미디어(UDP · TCP)를 직접 받고 보낸다. 방 · 참가자 · 발행 · 구독 상태와 그 판정, 발언권(무전) 판정을 든다.
 - **oxtapd(녹음 유닛 · 선택)** — 녹음하기로 한 방에 녹화 참가자로 들어가 발언마다 파일 하나를 쓴다(영상 트랙이 든 발언은 `.mkv`, 아니면 `.ogg`). 서버사이드 SDK `oxpeer` 의 클라이언트로 붙으므로 신호 · 미디어는 클라와 같은 길을 탄다(`oxtapd/src/main.rs`).
   - supervisor 는 `system.toml` 의 `[[unit]]` 중 `role = "rec"` 인 것(`kind = "process"` · `cmd` 필수 · `[data] root` 필수)을 그 `cmd` 로 띄우고, `--id` · `--build` · `--data-root` · `--rec-keep-days` · `--hub-base`(TLS 면 `--hub-ca`)와 녹화 참가자 토큰 `--token` 을 덧붙인다(`ops/supervisor.rs` `command` · `cfg/mod.rs` `rec_args`). 준비는 gRPC `Hello` 성공이고, sfud 와 달리 node 의 ready 에는 세지 않는다.
-  - 기본 cargo 워크스페이스 밖에 있다(루트 `Cargo.toml` 의 `exclude`). 옆 저장소 `oxlens-sdk-peer` 의 `oxpeer` 를 경로로 물기 때문에, 그 저장소가 있을 때 `cargo build --manifest-path crates/oxtapd/Cargo.toml --target-dir target` 로 따로 짓는다. 크레이트 자신의 `[workspace]` · `Cargo.lock` 을 든다.
+  - 루트 cargo 워크스페이스의 멤버다. 같은 저장소의 `crates/oxpeer` 를 `record` 기능으로 문다.
 
 ```mermaid
 flowchart LR

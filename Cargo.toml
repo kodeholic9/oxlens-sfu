@@ -1,6 +1,5 @@
 [workspace]
-members = ["crates/oxsig", "crates/common", "crates/oxmesh", "crates/oxhubd", "crates/oxsfud", "crates/oxadmin", "crates/oxpeer"]
-exclude = ["crates/oxtapd"]
+members = ["crates/oxsig", "crates/common", "crates/oxmesh", "crates/oxhubd", "crates/oxsfud", "crates/oxadmin", "crates/oxpeer", "crates/oxtapd"]
 resolver = "3"
 
 [workspace.package]
