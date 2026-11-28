@@ -89,7 +89,7 @@ fn record(room: &str, user: &str, old: &Permission, new: &Permission, what: &str
     if let Some((mv, why, removed, hidden)) = done {
         l = l.rec("floor", mv.as_str()).rec("floor_why", why).rec("removed", removed).rec("hidden", hidden);
     }
-    common::log::emit(l.msg(&format!("permission {what}")));
+    common::log::emit(l.msg(format!("permission {what}")));
 }
 
 fn revoke(room: &Arc<Room>, user: &str, old: &Permission, new: &Permission) -> (usize, FloorMove, &'static str) {

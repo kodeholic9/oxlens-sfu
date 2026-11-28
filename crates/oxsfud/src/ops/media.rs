@@ -332,10 +332,9 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
             }
             if peer.pc_mode == PcMode::One
                 && let Some(t) = s.table(&peer)
+                && let Some(ssrc) = crate::trk::ssrc_collision(&tracks, &t.down_ssrcs())
             {
-                if let Some(ssrc) = crate::trk::ssrc_collision(&tracks, &t.down_ssrcs()) {
-                    return Err(Code::SsrcCollision.failure().with_details(json!({ "ssrc": ssrc })));
-                }
+                return Err(Code::SsrcCollision.failure().with_details(json!({ "ssrc": ssrc })));
             }
             for t in &tracks {
                 if t.kind != Kind::Video {

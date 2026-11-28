@@ -715,7 +715,7 @@ impl Outcome {
     fn cause(&self) -> &'static str {
         match self {
             Outcome::Killed => "kill",
-            Outcome::Lost(why) => *why,
+            Outcome::Lost(why) => why,
             _ => "exit",
         }
     }

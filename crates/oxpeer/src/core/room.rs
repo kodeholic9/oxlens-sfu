@@ -1139,10 +1139,13 @@ impl Core {
         {
             rec.push(crate::record::Channel::Floor, b.to_string().into_bytes());
         }
+        #[cfg(not(feature = "record"))]
+        let _ = fx;
     }
 }
 
 /// `ctl/floor` 한 줄 — 받은 TAKEN · IDLE 과 출처 번호 · ★받은 GRANTED 는 상태기가 앞 화자를 지운 때(`app_speaker_none` — 요청 · 놓는 중 · 큐 승계 허가)만 `granted`(나) · 큐 승계 재전송 · 쥔 동안 온 허가는 상태기가 효과 없이 거른다 · 놓는 중 재전송은 다시 적히나 지울 발언이 없다
+#[cfg(feature = "record")]
 pub(crate) fn floor_record(room: &str, me: Option<&str>, rx: &fc::Rx, fx: &[fc::Fx]) -> Option<Value> {
     match rx {
         fc::Rx::Taken(m) => Some(json!({ "room": room, "event": "taken", "user_id": m.speaker, "sources": m.sources, "seq": m.seq, "talk": m.talk })),
@@ -1228,6 +1231,7 @@ mod ptt_surface_test {
         r
     }
 
+    #[cfg(feature = "record")]
     #[test]
     fn own_grant_is_written_where_the_machine_clears_the_speaker() {
         let g = || fc::Rx::Granted(fc::RxGranted { ack: true, priority: 0, duration: 30, talk: None });
