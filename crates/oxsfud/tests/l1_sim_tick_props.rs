@@ -132,11 +132,11 @@ fn padding_climbs_only_in_its_state_and_stops_on_the_delay_estimate() {
     let mut padded = 0;
     let mut handover = 0;
     for o in &obs {
-        if let Some(p) = o.padding {
-            if p > 0 {
-                padded += 1;
-                assert_eq!(state, "padding", "정:RULE-SIM-TICK padding leaves only while loss-based is climbing by padding · {} µs", o.us);
-            }
+        if let Some(p) = o.padding
+            && p > 0
+        {
+            padded += 1;
+            assert_eq!(state, "padding", "정:RULE-SIM-TICK padding leaves only while loss-based is climbing by padding · {} µs", o.us);
         }
         if state == "padding" && o.loss == "delay" {
             handover += 1;

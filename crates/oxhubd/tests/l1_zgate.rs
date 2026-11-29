@@ -844,19 +844,19 @@ async fn a_resent_older_message_arrives_after_a_newer_live_one() {
     assert!(r.gate.deliver(&cid, true, vec![msg], None).expect("deliver").accepted(), "positive control — the live one is taken");
     let mut bodies = vec![one];
     let end = Instant::now() + Duration::from_secs(10);
-    while bodies.iter().flat_map(|b| ids_of(b)).filter(|i| *i == older).count() < 2 && Instant::now() < end {
+    while bodies.iter().flat_map(ids_of).filter(|i| *i == older).count() < 2 && Instant::now() < end {
         if let Ok(Some(b)) = tokio::time::timeout(Duration::from_secs(1), got.recv()).await {
             bodies.push(b);
         }
     }
-    let arrivals: Vec<String> = bodies.iter().flat_map(|b| ids_of(b)).collect();
+    let arrivals: Vec<String> = bodies.iter().flat_map(ids_of).collect();
     let count = |id: &str| arrivals.iter().filter(|i| *i == id).count();
     assert_eq!(count(&older), 2, "S-rule-RULE-HOOK-CHAT-SUB-9① S-sym-RULE-HOOK-CHAT-SUB-1① — the refused message is carried again: the same msg_id arrives twice, so a 3rd that does not filter by msg_id handles it twice {arrivals:?}");
     assert!(count(&newer) >= 1, "형상 — the live one arrived {arrivals:?}");
     let first_newer = arrivals.iter().position(|i| *i == newer).expect("newer arrived");
     let last_older = arrivals.iter().rposition(|i| *i == older).expect("older arrived");
-    let t_older = bodies.iter().map(|b| b["messages"].as_array().cloned().unwrap_or_default()).flatten().find(|m| m["msg_id"] == older).and_then(|m| m["t"].as_u64()).expect("t older");
-    let t_newer = bodies.iter().map(|b| b["messages"].as_array().cloned().unwrap_or_default()).flatten().find(|m| m["msg_id"] == newer).and_then(|m| m["t"].as_u64()).expect("t newer");
+    let t_older = bodies.iter().flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default()).find(|m| m["msg_id"] == older).and_then(|m| m["t"].as_u64()).expect("t older");
+    let t_newer = bodies.iter().flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default()).find(|m| m["msg_id"] == newer).and_then(|m| m["t"].as_u64()).expect("t newer");
     assert!(t_older < t_newer, "형상 — the older message has the earlier t");
     assert!(last_older > first_newer, "S-rule-RULE-HOOK-CHAT-SUB-10③ — the arrival order differs from the t order: the older message arrives again after the newer one {arrivals:?}");
     drop(s);
@@ -913,7 +913,7 @@ fn spec_dir() -> PathBuf {
 fn one_ack_clears_the_streak_of_reply_timeouts() {
     use oxhubd::chat::ext::plan::{After, Item, Knobs, Outbox, Outcome};
     let mut o: Outbox<(), ()> = Outbox::new(Knobs { window: 1, cap: 1_000, live_max: 100, close_at: 3 });
-    let mut step = |o: &mut Outbox<(), ()>, oc: Outcome| {
+    let step = |o: &mut Outbox<(), ()>, oc: Outcome| {
         let n = o.queued() as u64 + 1;
         o.offer(Item { live: false, ids: vec![format!("m{n}")], bytes: 1, msgs: vec![()], waiter: None });
         assert!(o.take().is_some(), "형상 — 창 하나에 하나를 꺼낸다");
@@ -1629,7 +1629,7 @@ async fn the_facts_key_times_out_and_closes_with_the_same_knobs() {
     let took = started.elapsed();
     assert_eq!(first, oxhubd::chat::ext::plan::Outcome::Timeout, "형상 — 첫 묶음은 답이 없다");
     assert!(
-        took >= Duration::from_millis(350) && took < Duration::from_millis(2_500) && wait(3_000, || timeouts() >= t0 + 1).await,
+        took >= Duration::from_millis(350) && took < Duration::from_millis(2_500) && wait(3_000, || timeouts() > t0).await,
         "PL-KEY-HOOK-EXT-REPLY-TIMEOUT-MS④ — 사실 구독 키도 채팅 키와 같은 값(ext_reply_timeout_ms 400) 뒤 시한 넘김 · ext_reply_timeout +1 ({took:?})"
     );
     assert!(r.gate.conns().iter().any(|c| c.cid == cid), "형상 — 시한 넘김 하나로는 닫지 않는다");
@@ -1641,7 +1641,7 @@ async fn the_facts_key_times_out_and_closes_with_the_same_knobs() {
         wait(3_000, || timeouts() >= t0 + 2).await && r.gate.conns().iter().any(|c| c.cid == cid),
         "PL-KEY-HOOK-EXT-TIMEOUT-CLOSE④ · PL-KEY-HOOK-EXT-REPLY-TIMEOUT-MS④ — 사실 구독 키도 같은 셈: ACK 하나가 잇단 수를 0 으로 되돌려 그 뒤 시한 넘김 하나로는(ext_timeout_close 2) 닫지 않는다"
     );
-    let _ = send("t4");
+    drop(send("t4"));
     assert!(
         wait(3_000, || !r.gate.conns().iter().any(|c| c.cid == cid)).await,
         "PL-KEY-HOOK-EXT-TIMEOUT-CLOSE④ — 사실 구독 키의 잇단 시한 넘김이 채팅 키와 같은 값(ext_timeout_close 2)에 닿으면 세션이 닫힌다"

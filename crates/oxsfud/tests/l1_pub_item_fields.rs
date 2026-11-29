@@ -52,7 +52,7 @@ fn ssrc_collision_names_the_value() {
     let a = item(json!({"kind": "audio", "ssrc": 0x3333, "mid": "0", "pt": 111}));
     let v = item(json!({"kind": "video", "ssrc": 0x4444, "rtx_ssrc": 0x2222, "mid": "1", "pt": 96, "codec": "VP8"}));
     let w = item(json!({"kind": "audio", "ssrc": 0x1111, "mid": "2", "pt": 111}));
-    assert_eq!(ssrc_collision(&[a.clone()], &down), None, "no overlap");
+    assert_eq!(ssrc_collision(std::slice::from_ref(&a), &down), None, "no overlap");
     assert_eq!(ssrc_collision(&[a.clone(), v], &down), Some(0x2222), "CP-OP-PUBLISH-TRACKS④ rtx_ssrc overlap names the value");
     assert_eq!(ssrc_collision(&[a, w], &down), Some(0x1111), "CP-OP-PUBLISH-TRACKS④ ssrc overlap names the value");
 }

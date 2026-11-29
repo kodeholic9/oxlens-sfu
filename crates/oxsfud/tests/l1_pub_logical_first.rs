@@ -21,7 +21,7 @@ fn rtp_with(tr: &Arc<Transport>, ssrc: u32, mid: &str, rid: &str) -> Option<Arc<
     ext.extend_from_slice(mid.as_bytes());
     ext.push((RID << 4) | (rid.len() as u8 - 1));
     ext.extend_from_slice(rid.as_bytes());
-    while ext.len() % 4 != 0 {
+    while !ext.len().is_multiple_of(4) {
         ext.push(0);
     }
     let mut raw = vec![0x90, 96, 0, 1, 0, 0, 0, 0];

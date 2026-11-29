@@ -29,10 +29,10 @@ fn the_queue_takes_exactly_queue_max_then_denies_with_seven() {
         let refs: Vec<&str> = users.iter().map(String::as_str).collect();
         let mut f = room(qmax, 30, &refs);
         request(&mut f, "u0");
-        for i in 1..=qmax {
-            let s = request(&mut f, &users[i]);
-            assert!(denied_with(&s, &users[i]).is_none(), "positive control — queue_max={qmax}: waiter {i} is taken into the queue");
-            assert!(s.out.iter().any(|o| o.to == users[i] && o.m.t == Mt::Qinfo), "positive control — waiter {i} gets its position");
+        for (i, u) in users.iter().enumerate().take(qmax + 1).skip(1) {
+            let s = request(&mut f, u);
+            assert!(denied_with(&s, u).is_none(), "positive control — queue_max={qmax}: waiter {i} is taken into the queue");
+            assert!(s.out.iter().any(|o| &o.to == u && o.m.t == Mt::Qinfo), "positive control — waiter {i} gets its position");
         }
         let over = request(&mut f, &users[qmax + 1]);
         assert_eq!(denied_with(&over, &users[qmax + 1]), Some(u32::from(deny::QUEUE_FULL)), "PL-KEY-FLOOR-QUEUE-MAX — queue_max={qmax}: the request after {qmax} waiters is DENY(7)");
