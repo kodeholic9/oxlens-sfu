@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · model: claude-opus-5-5
-//! HTTP 표면 — `{base}/ws` · `{base}/auth/token` · `{base}/rec_unit/session_token`(녹음 유닛 방 세션 토큰 — node 토큰 Bearer 만 · 그 node 의 방만) · `{base}/rooms` 셋(CORS) · `{base}/rec/{space_id}/{file}`(녹취 내려받기 — Bearer · 멤버 · 보이기 시작점 · `Range`) · `/healthz` · `/admin`(운영 토큰 또는 loopback) · HTTP 상태 번호는 일반 사상 하나.
+// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · model: claude-opus-5-5
+//! HTTP 표면 — `{base}/ws` · `{base}/auth/token` · `{base}/rec_unit/session_token`(녹음 유닛 방 세션 토큰 — node 토큰 Bearer 만 · 그 node 의 방만) · `{base}/rooms` 셋(CORS) · `{base}/rec/{space_id}/{file}`(녹취 내려받기 — Bearer · 멤버 · 보이기 시작점 · `Range`) · `/healthz` · `/admin`(루트에만 — `{base}` 밑에 두지 않는다 · 운영 토큰 또는 loopback) · HTTP 상태 번호는 일반 사상 하나.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -84,7 +84,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms", any(rooms))
         .route("/rooms/:room", any(room))
         .route("/rec/:space/:file", any(rec_file));
-    let r = if base.is_empty() { ops.merge(client) } else { Router::new().merge(ops.clone()).nest(&base, client.merge(ops)) };
+    let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
     r.with_state(hub)
 }
 
