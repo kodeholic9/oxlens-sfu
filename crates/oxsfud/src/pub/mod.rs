@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-PUB-TWO-LAYERS · 정:RULE-PUB-STATE · 정:IMPL-PUB-ADD · 정:IMPL-PUB-ACCEPT · 정:IMPL-PUB-REMOVE · 정:IMPL-PUB-TRACK-SET · 정:RULE-RTCP-NACK-UP · 정:RULE-FWD-INGRESS-STATS · 정:RULE-PUB-SERVER-SCOPE · 정:CAND-PUB-RID-EXTRA · 정:CAND-PUB-INGRESS-STATS-OWNER · model: claude-opus-5-5
-//! 발행 — 논리 `PublisherStream`(track_id · 메타 · 구독 줄 목록) · 물리 `PublisherTrack`(업링크 SSRC · 캐시 1024 · NACK 결손 · PLI 스로틀 · 수신 통계) · 시뮬캐스트는 첫 RTP 에 rid 로 붙인다.
+// spec: v1.14 · 정:RULE-PUB-TWO-LAYERS · 정:RULE-PUB-STATE · 정:IMPL-PUB-ADD · 정:IMPL-PUB-ACCEPT · 연:RULE-PUB-RID-TO-SPATIAL · 정:IMPL-PUB-REMOVE · 정:IMPL-PUB-TRACK-SET · 정:RULE-RTCP-NACK-UP · 정:RULE-FWD-INGRESS-STATS · 정:RULE-PUB-SERVER-SCOPE · 정:CAND-PUB-RID-EXTRA · 정:CAND-PUB-INGRESS-STATS-OWNER · model: claude-opus-5-5
+//! 발행 — 논리 `PublisherStream`(track_id · 메타 · 구독 줄 목록) · 물리 `PublisherTrack`(업링크 SSRC · 캐시 1024 · NACK 결손 · PLI 스로틀 · 수신 통계) · 시뮬캐스트는 첫 RTP 에 rid 로 붙인다 · rid 로 배운 SSRC 묶음(mid · 층 · 원본/repair)은 연결이 들어 발행을 지워도 남는다(rid 없이 오는 되쓴 송신기를 같은 mid 의 새 발행에 붙인다).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -524,28 +524,55 @@ fn spatial(r: &str) -> Option<u8> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub ssrc: u32,
+    pub mid: String,
+    pub sp: u8,
+    pub repair: bool,
+}
+
+pub fn recall(tr: &Transport, ssrc: u32) -> Option<Bound> {
+    tr.bound.lock().ok().and_then(|g| g.iter().find(|b| b.ssrc == ssrc).cloned())
+}
+
+pub fn remember(tr: &Transport, b: Bound) {
+    let Ok(mut g) = tr.bound.lock() else { return };
+    g.retain(|x| x.ssrc != b.ssrc && !(x.mid == b.mid && x.sp == b.sp && x.repair == b.repair));
+    g.push(b);
+}
+
 pub fn learn(tr: &Arc<Transport>, rtp: &Rtp<'_>) -> Option<Arc<PubTrack>> {
     let ids = tr.ext_ids.load();
     let text = |id: u8| ext_get(rtp.ext, id).map(|v| String::from_utf8_lossy(v).into_owned());
     let rid = text(ids.rid);
     let rrid = text(ids.repair_rid);
-    let mid = text(ids.mid);
+    let known = if rid.is_none() && rrid.is_none() { Some(recall(tr, rtp.ssrc)?) } else { None };
+    let mid = text(ids.mid).or_else(|| known.as_ref().map(|b| b.mid.clone()));
     let ctx = crate::ops::pubs().get(&tr.user)?;
     let stream = ctx.streams().into_iter().find(|s| s.simulcast && mid.as_deref().map(|m| m == s.mid).unwrap_or(true))?;
-    if let Some(r) = rrid {
-        let sp = spatial(&r)?;
+    let (sp, repair) = match (rrid, rid, known) {
+        (Some(r), _, _) => (spatial(&r)?, true),
+        (None, Some(r), _) => match spatial(&r) {
+            Some(sp) => (sp, false),
+            None => {
+                crate::ops::drop_count("rid_unknown");
+                return None;
+            }
+        },
+        (None, None, Some(b)) => (b.sp, b.repair),
+        (None, None, None) => return None,
+    };
+    let bound = Bound { ssrc: rtp.ssrc, mid: stream.mid.clone(), sp, repair };
+    if repair {
         let base = stream.physical().into_iter().find(|t| t.rid == Some(sp))?;
         if let Ok(mut g) = base.rtx_ssrc.lock() {
             g.replace(rtp.ssrc);
         }
         index_add(tr, &base);
+        remember(tr, bound);
         return Some(base);
     }
-    let r = rid?;
-    let Some(sp) = spatial(&r) else {
-        crate::ops::drop_count("rid_unknown");
-        return None;
-    };
     if let Some(t) = stream.physical().into_iter().find(|t| t.rid == Some(sp)) {
         return Some(t);
     }
@@ -554,6 +581,7 @@ pub fn learn(tr: &Arc<Transport>, rtp: &Rtp<'_>) -> Option<Arc<PubTrack>> {
         g.push(t.clone());
     }
     index_add(tr, &t);
+    remember(tr, bound);
     crate::ops::simulcast_first_rtp(&stream);
     Some(t)
 }
