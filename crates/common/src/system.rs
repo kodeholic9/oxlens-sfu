@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-CFG-THREE-PLACES · 정:RULE-BUS-SHAPE · 정:RULE-BUS-KEYSPACE · 정:RULE-MESH-SHAPE · 정:RULE-CHAT-GATEWAY-MODULE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-OPS-REC-UNIT · 정:RULE-CHAT-EXT-SUB · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-HOOK-DIRECT · model: claude-opus-5-5
-//! 시스템 파일(hub 전용) — 키 전량 strict(모르는 키 = 기동 실패) · `[bus]` 는 oxmesh router 의 접속 좌표와 배포 이름공간 · `[chat] db` 값의 꼴이 채팅 저장소를 고른다(모르는 꼴 = 기동 실패 · 배너는 비밀번호를 가린다) · `[data]` 는 남아야 할 파일의 뿌리(녹음 유닛이 있으면 필수) · 계정 `subscribe`(꼴이 틀린 항목 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 · 채팅 없음 = 기동 실패) · 계정 `facts`(카탈로그 밖 이름 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 = 기동 실패) · `[[hook.webhooks]]`(url http · https · secret `whsec_` + base64 · 풀린 24 ~ 64 바이트 · 연동 허용 계정 key 하나에 하나) · `[hook] zenoh_*`(zenoh 입구 — `tls/` 꼴 · 인증서 · 키 · CA 넷이 함께 · `[chat]` 없이 선다) · `facts_bundle_max_bytes`.
+//! 시스템 파일 —키 전량 strict(모르는 키 = 기동 실패) · `[bus]` 는 oxmesh router 의 접속 좌표와 배포 이름공간 · `[chat] db` 값의 꼴이 채팅 저장소를 고른다(모르는 꼴 = 기동 실패 · 배너는 비밀번호를 가린다) · `[data]` 는 남아야 할 파일의 뿌리(녹음 유닛이 있으면 필수) · 계정 `subscribe`(꼴이 틀린 항목 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 · 채팅 없음 = 기동 실패) · 계정 `facts`(카탈로그 밖 이름 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 = 기동 실패) · `[[hook.webhooks]]`(url http · https · secret `whsec_` + base64 · 풀린 24 ~ 64 바이트 · 연동 허용 계정 key 하나에 하나) · `[hook] zenoh_*`(zenoh 입구 — `tls/` 꼴 · 인증서 · 키 · CA 넷이 함께 · `[chat]` 없이 선다) · `facts_bundle_max_bytes`.
 
 use serde::Deserialize;
 
