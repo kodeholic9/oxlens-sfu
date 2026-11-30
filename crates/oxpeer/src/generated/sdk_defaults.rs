@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 /// 무발화 뒤 cold 진입
 pub const MIC_COLD_AFTER_MS: i64 = 30000;
+/// 손 뗀 뒤 말끝을 보내는 길이(has_permission 에서 송출을 연 채 두고 그 뒤에 놓는다)
+pub const PTT_TAIL_MS: i64 = 300;
 /// getUserMedia 대기 상한(프롬프트 방치 포함)
 pub const DEVICE_ACQUIRE_TIMEOUT_MS: i64 = 30000;
 /// 1pc 에서 PeerLink 단위로 굳는 opus fmtp 선호
