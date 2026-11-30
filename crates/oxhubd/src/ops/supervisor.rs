@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · 정:RULE-BUS-FATE · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-BUS-FAULTS · 운영:RULE-CTL-SUPERVISOR · 정:CAND-OPS-SUPERVISOR-DEFAULTS · 정:CAND-OPS-SHUTDOWN-NO-RESTART · 정:CAND-OPS-SUPERVISOR-EXTRA-TRANSITIONS · 정:CAND-OPS-ZENOH-UNIT-DOWN · 정:CAND-OPS-UNIT-STATE-LINE · 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-LOGGER · model: claude-opus-5-5
-//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(녹음 유닛도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 띄울 때마다 녹화 참가자 토큰) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 녹음 유닛 토큰은 수명의 3분의 1 마다 새로 서명해 `Call` 로 넘긴다 · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다.
+// spec: v1.14 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · 정:RULE-BUS-FATE · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-BUS-FAULTS · 운영:RULE-CTL-SUPERVISOR · 정:CAND-OPS-SUPERVISOR-DEFAULTS · 정:CAND-OPS-SHUTDOWN-NO-RESTART · 정:CAND-OPS-SUPERVISOR-EXTRA-TRANSITIONS · 정:CAND-OPS-ZENOH-UNIT-DOWN · 정:CAND-OPS-UNIT-STATE-LINE · 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-LOGGER · model: claude-opus-5-5
+//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(녹음 유닛도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 토큰은 넘기지 않는다 — 유닛이 시스템 파일의 녹음 계정으로 스스로 받는다) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,6 @@ use common::envelope::handle::handle_client::HandleClient;
 use common::envelope::handle::{CallReq, HelloReq};
 use common::envelope::{CallKind, Envelope, Reply};
 use common::system::{Unit, UnitKind};
-use oxsig::Code;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::bus::{Bus, Local};
@@ -53,8 +52,6 @@ pub enum Role {
 
 pub struct RecLaunch {
     pub args: Vec<String>,
-    pub accounts: crate::ses::token::Accounts,
-    pub ttl_secs: u32,
 }
 
 pub struct UnitRec {
@@ -192,6 +189,7 @@ impl Supervisor {
             addr: None,
             cmd: Vec::new(),
             enabled: true,
+            api_key: None,
         };
         units.push(mk(z, Role::Bus));
         let mut rest: Vec<&Unit> = units_cfg.iter().filter(|u| u.role != "log").collect();
@@ -305,11 +303,6 @@ impl Supervisor {
             Role::Rec => {
                 let r = self.cfg.rec.as_ref()?;
                 c.args(&r.args);
-                let Some(tok) = r.accounts.sign_unit(&rec_user(&self.cfg.node), r.ttl_secs) else {
-                    tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", unit = %u.id, "rec unit token not signed — no unit key (os random unavailable), unit not started");
-                    return None;
-                };
-                c.args(["--token", &tok]);
             }
             _ => {
                 c.args(&self.cfg.sfu_args);
@@ -531,19 +524,9 @@ impl Supervisor {
             }
         };
         let _parent_channel = child.stdin.take();
-        let mut renew = match (u.role, self.cfg.rec.as_ref()) {
-            (Role::Rec, Some(r)) => {
-                let every = renew_every(r.ttl_secs);
-                let mut t = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-                t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                Some(t)
-            }
-            _ => None,
-        };
         loop {
             tokio::select! {
                 _ = child.wait() => return Outcome::Exited,
-                _ = next_tick(&mut renew) => self.hand_token(u),
                 c = rx.recv() => match c {
                     Some(Cmd::Stop(ack)) => {
                         let from = u.set(UnitState::Stopping, "stop");
@@ -566,36 +549,6 @@ impl Supervisor {
                 }
             }
         }
-    }
-
-    fn hand_token(&self, u: &UnitHandle) {
-        let Some(r) = self.cfg.rec.as_ref() else { return };
-        let Some(tok) = r.accounts.sign_unit(&rec_user(&self.cfg.node), r.ttl_secs) else {
-            tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", unit = %u.id, "rec unit token not signed — no unit key (os random unavailable), token not handed");
-            return;
-        };
-        let Some(mut client) = u.handle.lock().ok().and_then(|h| h.as_ref().map(|l| l.client.clone())) else { return };
-        let mut env = Envelope::new(CallKind::Admin);
-        env.method = Some("POST".into());
-        env.path = Some(format!("/{}", common::system::REC_TOKEN_PATH));
-        env.body = serde_json::json!({ "token": tok });
-        let id = u.id.clone();
-        tokio::spawn(async move {
-            let req = CallReq { envelope: env.encode() };
-            let why = match tokio::time::timeout(crate::bus::LOCAL_CALL_TIMEOUT, client.call(req)).await {
-                Ok(Ok(r)) => match Reply::decode(&r.into_inner().reply) {
-                    Ok(Reply::Ok { .. }) => None,
-                    Ok(other) => Some(format!("refused {other:?}")),
-                    Err(e) => Some(format!("bad reply {e}")),
-                },
-                Ok(Err(e)) => Some(format!("call failed {:?}", e.code())),
-                Err(_) => Some("call timed out".to_string()),
-            };
-            match why {
-                None => common::log::emit(common::log::Line::diag("SV-IMPL-OPS-REC-UNIT").key("unit", &id).msg("rec unit token handed")),
-                Some(w) => tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", unit = %id, "rec unit token not handed — {w} — the next period tries again"),
-            }
-        });
     }
 
     pub fn record_kinds(&self) -> Option<Vec<String>> {
@@ -669,37 +622,6 @@ impl Supervisor {
                 let _ = self.request(&u.id, "stop").await;
             }
         }
-    }
-}
-
-pub fn rec_user(node: &str) -> String {
-    format!("rec-{node}")
-}
-
-pub fn rec_room_user(node: &str, room: &str) -> String {
-    format!("rec-{node}-{room}")
-}
-
-pub fn grant_room_session(node: &str, unit_user: &str, room: &str, room_node: Option<&str>) -> Result<String, Code> {
-    if unit_user != rec_user(node) {
-        return Err(Code::TokenInvalid);
-    }
-    if room_node != Some(node) {
-        return Err(Code::RoomNotFound);
-    }
-    Ok(rec_room_user(node, room))
-}
-
-pub fn renew_every(ttl_secs: u32) -> Duration {
-    Duration::from_secs(u64::from(ttl_secs / 3).max(1))
-}
-
-async fn next_tick(t: &mut Option<tokio::time::Interval>) {
-    match t {
-        Some(t) => {
-            t.tick().await;
-        }
-        None => std::future::pending::<()>().await,
     }
 }
 

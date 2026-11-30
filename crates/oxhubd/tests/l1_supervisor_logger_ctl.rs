@@ -22,7 +22,7 @@ async fn the_logger_unit_refuses_stop_kill_and_load_and_keeps_running() {
         sfu_args: Vec::new(),
         rec: None,
     };
-    let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true };
+    let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true, api_key: None };
     let s = Supervisor::new(&[log], cfg, tx);
     s.mark_state(Role::Bus, UnitState::Running, "l1");
     s.mark_state(Role::Log, UnitState::Running, "bound");

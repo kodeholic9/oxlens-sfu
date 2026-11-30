@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · SDK:RULE-PLAT-REC-API · model: claude-opus-5-5
-//! 방 작업 — 방마다 하나가 파이프라인 · 결과물 소비자 · 원시 기록기 · 세션(Client)의 주인(수명 = 그 방 버스 토큰의 한 차례 — 차례 번호가 바뀌면 새 작업) · 방 세션 신원 `rec-{node}-{room}`(BIND 마다 방 세션 토큰 · 토큰 받기는 레코드 소비를 막지 않는다) · 다시 붙기는 같은 세션 손잡이로 사다리 · 소비자 하나의 실패는 그 소비자만(같은 backoff · intensity 로 다시 짓고 넘으면 그 종류만 멈춤) · 방 작업의 패닉 · 되돌릴 수 없는 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림) · 작업이 끝날 때마다 그 실행 폴더를 회수 · 같은 방의 새 방 작업은 옛 작업이 끝난 뒤 · 쓰는 중 폴더 오류는 프로세스 전체의 실패.
+//! 방 작업 — 방마다 하나가 파이프라인 · 결과물 소비자 · 원시 기록기 · 세션(Client)의 주인(수명 = 그 방 버스 토큰의 한 차례 — 차례 번호가 바뀌면 새 작업) · 방 세션 신원 `rec-{node}-{room}`(방 상세 · BIND 마다 녹음 계정으로 `/auth/token` 에서 그 방의 토큰을 받는다 · 토큰 받기는 레코드 소비를 막지 않는다) · 다시 붙기는 같은 세션 손잡이로 사다리 · 소비자 하나의 실패는 그 소비자만(같은 backoff · intensity 로 다시 짓고 넘으면 그 종류만 멈춤) · 방 작업의 패닉 · 되돌릴 수 없는 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림) · 작업이 끝날 때마다 그 실행 폴더를 회수 · 같은 방의 새 방 작업은 옛 작업이 끝난 뒤 · 쓰는 중 폴더 오류는 프로세스 전체의 실패.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,7 +23,8 @@ pub struct Env {
     pub hub: Hub,
     pub hub_base: String,
     pub ca: Option<Vec<u8>>,
-    pub token: watch::Receiver<String>,
+    pub node: String,
+    pub account: crate::Account,
     pub reports: mpsc::UnboundedSender<Report>,
     pub registry: Arc<Registry>,
     pub restart: Restart,
@@ -122,16 +123,9 @@ async fn park(want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
 async fn session_token(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<String> {
     let mut attempt = 0u32;
     loop {
-        let node = env.token.borrow().clone();
-        match crate::request_json(&env.hub, "POST", "/rec_unit/session_token", &node, Some(&serde_json::json!({ "room_id": room }))).await {
-            Some((200, body)) => {
-                if let Some(t) = body.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                    return Some(t.to_string());
-                }
-                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token answer without a token");
-            }
-            Some((status, _)) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, status, "room session token refused by the local gateway"),
-            None => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token not read from the local gateway"),
+        match crate::room_token(&env.hub, &env.account, &env.node, room).await {
+            Ok(t) => return Some(t),
+            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}"),
         }
         if wait_or_gone(rung(attempt.max(1)), want, turn).await {
             return None;
@@ -143,8 +137,14 @@ async fn session_token(env: &Env, room: &str, want: &mut watch::Receiver<Presenc
 async fn room_detail(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<Vec<String>> {
     let mut attempt = 0u32;
     loop {
-        let node = env.token.borrow().clone();
-        match crate::get_json(&env.hub, &format!("/rooms/{room}"), &node).await {
+        let read = match crate::room_token(&env.hub, &env.account, &env.node, room).await {
+            Ok(t) => crate::get_json(&env.hub, &format!("/rooms/{room}"), &t).await,
+            Err(e) => {
+                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}");
+                None
+            }
+        };
+        match read {
             Some((200, body)) if body.is_object() => return Some(kinds_of(&body)),
             Some((200, _)) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room detail body not read — asked again"),
             Some((status, _)) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, status, "room detail refused by the local gateway — asked again"),

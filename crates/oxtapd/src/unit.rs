@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-OPS-SUPERVISOR · 정:RULE-BUS-FATE · 정:RULE-BUS-KEYSPACE · 정:RULE-BUS-SHAPE · 정:IMPL-FLR-TALK-REPORT · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
-//! 녹음 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--rec-keep-days` · `--token` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 기동 회수(제 node 의 쓰는 중 조각 · 방 작업을 열기 전) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 보관 지우기(기동 때 · 하루 한 번) · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 정상으로 닫고 끝낸다.
+//! 녹음 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--rec-keep-days` · `--system` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 녹음 계정(시스템 파일 rec 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 기동 회수(제 node 의 쓰는 중 조각 · 방 작업을 열기 전) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 보관 지우기(기동 때 · 하루 한 번) · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 정상으로 닫고 끝낸다.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -31,14 +31,14 @@ pub struct Args {
     pub log_socket: Option<PathBuf>,
     pub root: PathBuf,
     pub keep_days: u32,
-    pub token: String,
+    pub system: PathBuf,
     pub hub_base: String,
     pub hub_ca: Option<PathBuf>,
     pub grpc: std::net::SocketAddr,
     pub restart: crate::Restart,
 }
 
-pub const ARGS: [&str; 15] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "token", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
+pub const ARGS: [&str; 15] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "system", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
 
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut m: HashMap<String, String> = HashMap::new();
@@ -61,7 +61,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         log_socket: m.get("log-socket").map(PathBuf::from),
         root: PathBuf::from(need("data-root")?),
         keep_days: m.get("rec-keep-days").map(|v| v.parse().map_err(|_| "--rec-keep-days".to_string())).transpose()?.unwrap_or(common::system::REC_KEEP_DAYS_DEFAULT),
-        token: need("token")?,
+        system: PathBuf::from(need("system")?),
         hub_base: need("hub-base")?,
         hub_ca: m.get("hub-ca").map(PathBuf::from),
         grpc: need("grpc-listen")?.parse().map_err(|e| format!("--grpc-listen: {e}"))?,
@@ -106,6 +106,19 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
         },
         None => None,
     };
+    let account = match common::system::System::load(&a.system) {
+        Ok(sys) => match sys.rec_account() {
+            Some(k) => crate::Account { key: k.key.clone(), secret: k.secret.clone() },
+            None => {
+                eprintln!("oxtapd: --system {}: no enabled rec unit with an api_key in the account list", a.system.display());
+                return 2;
+            }
+        },
+        Err(e) => {
+            eprintln!("oxtapd: --system {e}");
+            return 2;
+        }
+    };
     let Some(hub) = crate::hub_of(&a.hub_base, ca.as_deref()) else {
         eprintln!("oxtapd: --hub-base must be http(s)://host:port/base (https needs --hub-ca)");
         return 2;
@@ -116,8 +129,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
         return 2;
     }
     let drops = Arc::new(AtomicU64::new(0));
-    let (tok_tx, tok_rx) = watch::channel(a.token.clone());
-    let svc = crate::Svc { epoch, build: common::ident::build_id(common::ident::COMPILED, Some(&a.build)), drops: drops.clone(), token: tok_tx, kinds };
+    let svc = crate::Svc { epoch, build: common::ident::build_id(common::ident::COMPILED, Some(&a.build)), drops: drops.clone(), kinds };
     let addr = a.grpc;
     tokio::spawn(async move {
         if let Err(e) = tonic::transport::Server::builder().add_service(common::envelope::handle::handle_server::HandleServer::new(svc)).serve(addr).await {
@@ -177,7 +189,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
     });
     let registry = Arc::new(registry);
     registry.recover(&RecoverCtx { layout: layout.clone(), runs: layout.runs(), reports: rep_tx.clone(), reason: "crash" });
-    let env = Arc::new(Env { layout, hub, hub_base: a.hub_base.clone(), ca, token: tok_rx, reports: rep_tx, registry, restart: a.restart.clone(), fatal: stop_tx.clone() });
+    let env = Arc::new(Env { layout, hub, hub_base: a.hub_base.clone(), ca, node: a.node.clone(), account, reports: rep_tx, registry, restart: a.restart.clone(), fatal: stop_tx.clone() });
     let (room_tx, mut room_rx) = mpsc::unbounded_channel::<RoomCmd>();
     if let Err(e) = discover(&bus, room_tx).await {
         eprintln!("oxtapd: bus watch: {e}");

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · model: claude-opus-5-5
+// spec: v1.14 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · model: claude-opus-5-5
 //! hub 의 값 — 인자(strict) · 시스템 파일 · 정책 파일을 한 번 읽어 최종값으로 · 배너 칸은 출처 이름 그대로.
 
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ pub const ARGS: &[&str] = &["system", "policy", "id", "build", "listen", "log-di
 pub struct HubCfg {
     pub args: Args,
     pub system: System,
+    pub system_path: PathBuf,
     pub policy: Policy,
     pub node: String,
     pub listen: String,
@@ -31,6 +32,7 @@ impl HubCfg {
         let system_path = args.get("system").unwrap_or("system.toml").to_string();
         let policy_path = args.get("policy").unwrap_or("policy.toml").to_string();
         let system = System::load(std::path::Path::new(&system_path)).map_err(|e| e.to_string())?;
+        let system_path = std::fs::canonicalize(&system_path).unwrap_or_else(|_| PathBuf::from(&system_path));
         let policy = Policy::load(std::path::Path::new(&policy_path)).map_err(|e| e.to_string())?;
         let node = match args.get("id") {
             Some(n) => n.to_string(),
@@ -43,7 +45,7 @@ impl HubCfg {
         let log_dir = args.get("log-dir").map(PathBuf::from).or_else(|| system.hub.log_dir.as_ref().map(PathBuf::from));
         let log_socket = args.get("log-socket").map(PathBuf::from).or_else(|| system.hub.log_socket.as_ref().map(PathBuf::from));
         let build_label = args.get("build").map(|s| s.to_string());
-        Ok(HubCfg { args, system, policy, node, listen, log_dir, log_socket, build_label })
+        Ok(HubCfg { args, system, system_path, policy, node, listen, log_dir, log_socket, build_label })
     }
 
     pub fn build_id(&self) -> String {
@@ -79,7 +81,7 @@ impl HubCfg {
     }
 
     pub fn rec_args(&self) -> Vec<String> {
-        let mut a = Vec::new();
+        let mut a = vec!["--system".to_string(), self.system_path.display().to_string()];
         if let Some(r) = self.system.data_root() {
             a.push("--data-root".into());
             a.push(r.to_string());

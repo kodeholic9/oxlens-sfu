@@ -52,7 +52,7 @@ fn ready_is_false_while_the_logger_is_starting() {
         sfu_args: Vec::new(),
         rec: None,
     };
-    let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true };
+    let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true, api_key: None };
     let s = Supervisor::new(&[log], cfg, tx);
     s.mark_state(Role::Bus, UnitState::Running, "l1");
     s.mark_state(Role::Log, UnitState::Starting, "start");

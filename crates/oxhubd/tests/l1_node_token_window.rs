@@ -46,7 +46,7 @@ fn the_node_token_stands_only_after_the_media_server_runs_and_ready_is_false_bef
         sfu_args: Vec::new(),
         rec: None,
     };
-    let unit = Unit { id: "n1".into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled: true };
+    let unit = Unit { id: "n1".into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled: true, api_key: None };
     let sv = Supervisor::new(&[unit], cfg, tx);
     sv.mark_state(Role::Bus, UnitState::Running, "l1");
     for st in [UnitState::Inactive, UnitState::Starting] {

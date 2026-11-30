@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CHAT-TALK · 정:IMPL-FLR-TALK-REPORT · 정:RULE-OPS-DROPS · 정:RULE-BUS-KEYSPACE · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.CREATE_ROOM · model: claude-opus-5-5
-//! 녹음 유닛 라이브러리 — 얇은 실행 파일이 `unit::run(인자, 등록부)` 를 부른다 · 결과물 소비자 등록부(`consumer`) · 방 작업(`job`) · 파일 자리(`files`) · 로컬 게이트웨이 HTTP(`--hub-base` · TLS 면 `--hub-ca` 인증서 하나로 검증 · 방 상세 · 방 세션 토큰) · 닫은 녹취의 `rec` 알림 한 줄(일시 실패는 백오프로 다시 · 상한을 넘기면 버리고 센다) · 운영 표면(Handle `Call` 은 `/admin/drops` · 감독자의 토큰 넘김 `POST /unit/token` · 지원 종류 `GET /unit/record_kinds` = 등록된 이름 전부) · 방 작업 되살림 값(`Restart` — rec 유닛 인자 `--backoff-ms` · `--intensity-max` · `--intensity-window-secs`).
+//! 녹음 유닛 라이브러리 — 얇은 실행 파일이 `unit::run(인자, 등록부)` 를 부른다 · 결과물 소비자 등록부(`consumer`) · 방 작업(`job`) · 파일 자리(`files`) · 로컬 게이트웨이 HTTP(`--hub-base` · TLS 면 `--hub-ca` 인증서 하나로 검증 · 방 토큰은 녹음 계정으로 `/auth/token` · 방 상세) · 닫은 녹취의 `rec` 알림 한 줄(일시 실패는 백오프로 다시 · 상한을 넘기면 버리고 센다) · 운영 표면(Handle `Call` 은 `/admin/drops` · 지원 종류 `GET /unit/record_kinds` = 등록된 이름 전부) · 방 작업 되살림 값(`Restart` — rec 유닛 인자 `--backoff-ms` · `--intensity-max` · `--intensity-window-secs`).
 
 pub mod bus;
 pub mod consumer;
@@ -92,6 +92,28 @@ pub fn hub_of(base: &str, ca_pem: Option<&[u8]>) -> Option<Hub> {
     Some(Hub { host, port, path, tls })
 }
 
+#[derive(Clone)]
+pub struct Account {
+    pub key: String,
+    pub secret: String,
+}
+
+pub fn rec_room_user(node: &str, room: &str) -> String {
+    format!("rec-{node}-{room}")
+}
+
+pub fn room_token_request(acct: &Account, node: &str, room: &str) -> Value {
+    serde_json::json!({ "api_key": acct.key, "api_secret": acct.secret, "user_id": rec_room_user(node, room), "participant_type": 1, "hidden": true })
+}
+
+pub async fn room_token(hub: &Hub, acct: &Account, node: &str, room: &str) -> Result<String, String> {
+    match request_json(hub, "POST", "/auth/token", "", Some(&room_token_request(acct, node, room))).await {
+        Some((200, body)) => body.get("token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string).ok_or_else(|| "token answer without a token".to_string()),
+        Some((status, body)) => Err(format!("refused {status} {}", body.get("name").and_then(Value::as_str).unwrap_or(""))),
+        None => Err("not read".to_string()),
+    }
+}
+
 pub async fn get_json(hub: &Hub, path: &str, token: &str) -> Option<(u16, Value)> {
     request_json(hub, "GET", path, token, None).await
 }
@@ -106,7 +128,8 @@ async fn request_once(hub: &Hub, method: &str, path: &str, token: &str, body: Op
     let tcp = tokio::net::TcpStream::connect((hub.host.as_str(), hub.port)).await.ok()?;
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let typed = if body.is_some() { format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len()) } else { String::new() };
-    let req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n{typed}Connection: close\r\n\r\n{payload}", hub.path, hub.host);
+    let auth = if token.is_empty() { String::new() } else { format!("Authorization: Bearer {token}\r\n") };
+    let req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\n{auth}{typed}Connection: close\r\n\r\n{payload}", hub.path, hub.host);
     let mut buf = Vec::new();
     match &hub.tls {
         None => {
@@ -128,16 +151,7 @@ pub struct Svc {
     pub epoch: String,
     pub build: String,
     pub drops: std::sync::Arc<AtomicU64>,
-    pub token: tokio::sync::watch::Sender<String>,
     pub kinds: Vec<String>,
-}
-
-pub fn handed_token(env: &common::envelope::Envelope) -> Option<String> {
-    let post = env.method.as_deref() == Some("POST");
-    match (&env.kind, post, env.path.as_deref().map(|p| p.trim_matches('/'))) {
-        (common::envelope::CallKind::Admin, true, Some(common::system::REC_TOKEN_PATH)) => env.body.get("token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string),
-        _ => None,
-    }
 }
 
 #[tonic::async_trait]
@@ -150,11 +164,6 @@ impl common::envelope::handle::handle_server::Handle for Svc {
 
     async fn call(&self, req: tonic::Request<common::envelope::handle::CallReq>) -> Result<tonic::Response<common::envelope::handle::CallRes>, tonic::Status> {
         let env = common::envelope::Envelope::decode(&req.into_inner().envelope).map_err(|e| tonic::Status::invalid_argument(e.to_string()))?;
-        if let Some(t) = handed_token(&env) {
-            self.token.send_replace(t);
-            tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", "rec unit token renewed");
-            return Ok(tonic::Response::new(common::envelope::handle::CallRes { reply: common::envelope::Reply::ok(serde_json::json!({})).encode() }));
-        }
         let log = common::log::global().map(|l| (l.counters.queue_full.load(Ordering::Relaxed), l.counters.spool_full.load(Ordering::Relaxed)));
         let reply = admin_answer(&env, self.drops.load(Ordering::Relaxed), log, &self.kinds);
         Ok(tonic::Response::new(common::envelope::handle::CallRes { reply: reply.encode() }))

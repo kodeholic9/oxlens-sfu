@@ -14,6 +14,15 @@ hidden_allowed = true
 ops_allowed = true
 hook_allowed = false
 
+[[hub.auth.api_keys]]
+key = "ox_k_rec"
+secret = "ox_s_rec"
+name = "rec"
+participant_types = [1]
+hidden_allowed = true
+ops_allowed = false
+hook_allowed = false
+
 [[unit]]
 id = "node-a"
 kind = "process"

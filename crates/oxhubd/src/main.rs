@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-BUS-FATE · 정:RULE-OPS-SURFACE · 정:RULE-OPS-LOGGER · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
+// spec: v1.14 · 정:RULE-BUS-FATE · 정:RULE-OPS-SURFACE · 정:RULE-OPS-LOGGER · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
 //! oxhubd — 기동(로거 → 버스 → sfu) · 정지(클라 `LEAVE 5004` → 유닛 → 버스 → hub).
 
 use std::sync::Arc;
@@ -76,11 +76,7 @@ async fn run(cfg: HubCfg) -> i32 {
             hello_timeout: Duration::from_millis(cfg.system.supervisor.hello_timeout_ms),
             extra_args: cfg.child_args(),
             sfu_args: cfg.sfu_args(),
-            rec: Some(RecLaunch {
-                args: cfg.rec_args(),
-                accounts: Accounts { keys: cfg.system.hub.auth.api_keys.clone(), jwt_secret: cfg.system.hub.auth.jwt_secret.clone() },
-                ttl_secs: cfg.policy.hub.token_ttl_secs,
-            }),
+            rec: Some(RecLaunch { args: cfg.rec_args() }),
         },
         fatal_tx.clone(),
     );

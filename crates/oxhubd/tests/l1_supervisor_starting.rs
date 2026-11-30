@@ -57,7 +57,7 @@ fn ready_is_false_until_the_unit_is_running() {
         sfu_args: Vec::new(),
         rec: None,
     };
-    let unit = Unit { id: "n1".into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled: true };
+    let unit = Unit { id: "n1".into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled: true, api_key: None };
     let s = Supervisor::new(&[unit], cfg, tx);
     s.mark_state(Role::Bus, UnitState::Running, "l1");
     assert_eq!(s.unit("n1").map(|u| u.state()), Some(UnitState::Inactive), "stand check — a unit never started is Inactive");

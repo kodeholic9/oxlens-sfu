@@ -8,7 +8,7 @@ use common::system::{Unit, UnitKind};
 use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState};
 
 fn unit(id: &str, enabled: bool) -> Unit {
-    Unit { id: id.into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled }
+    Unit { id: id.into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled, api_key: None }
 }
 
 fn sup(units: &[Unit]) -> std::sync::Arc<Supervisor> {

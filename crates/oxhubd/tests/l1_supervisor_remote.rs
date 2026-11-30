@@ -83,7 +83,7 @@ async fn a_remote_unit_attaches_watches_and_detaches() {
         sfu_args: Vec::new(),
         rec: None,
     };
-    let r = Unit { id: "r1".into(), kind: UnitKind::Remote, order: 1, role: "sfu".into(), addr: Some(addr.to_string()), cmd: Vec::new(), enabled: true };
+    let r = Unit { id: "r1".into(), kind: UnitKind::Remote, order: 1, role: "sfu".into(), addr: Some(addr.to_string()), cmd: Vec::new(), enabled: true, api_key: None };
     let s = Supervisor::new(&[r], cfg, fatal);
     s.mark_state(Role::Bus, UnitState::Running, "l1");
     s.start_sfu(bus.clone());

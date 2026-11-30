@@ -46,6 +46,15 @@ ops_allowed = false
 hook_allowed = true
 facts = ["*"]
 
+[[hub.auth.api_keys]]
+key = "ox_k_rec"
+secret = "ox_s_rec"
+name = "rec"
+participant_types = [1]
+hidden_allowed = true
+ops_allowed = false
+hook_allowed = false
+
 [[unit]]
 id = "log-node-a"
 kind = "inproc"
@@ -67,6 +76,7 @@ order = 3
 role = "rec"
 addr = "127.0.0.1:50161"
 cmd = ["./target/debug/oxtapd", "--grpc-listen", "127.0.0.1:50161"]
+api_key = "ox_k_rec"
 
 [data]
 root = "/tmp/oxlens/data"

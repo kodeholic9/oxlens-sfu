@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-CFG-THREE-PLACES · 정:RULE-BUS-SHAPE · 정:RULE-BUS-KEYSPACE · 정:RULE-MESH-SHAPE · 정:RULE-CHAT-GATEWAY-MODULE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-OPS-REC-UNIT · 정:RULE-CHAT-EXT-SUB · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-HOOK-DIRECT · model: claude-opus-5-5
+// spec: v1.14 · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-CFG-THREE-PLACES · 정:RULE-BUS-SHAPE · 정:RULE-BUS-KEYSPACE · 정:RULE-MESH-SHAPE · 정:RULE-CHAT-GATEWAY-MODULE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-OPS-REC-UNIT · 정:RULE-CHAT-EXT-SUB · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-HOOK-DIRECT · model: claude-opus-5-5
 //! 시스템 파일(hub 전용) — 키 전량 strict(모르는 키 = 기동 실패) · `[bus]` 는 oxmesh router 의 접속 좌표와 배포 이름공간 · `[chat] db` 값의 꼴이 채팅 저장소를 고른다(모르는 꼴 = 기동 실패 · 배너는 비밀번호를 가린다) · `[data]` 는 남아야 할 파일의 뿌리(녹음 유닛이 있으면 필수) · 계정 `subscribe`(꼴이 틀린 항목 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 · 채팅 없음 = 기동 실패) · 계정 `facts`(카탈로그 밖 이름 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 = 기동 실패) · `[[hook.webhooks]]`(url http · https · secret `whsec_` + base64 · 풀린 24 ~ 64 바이트 · 연동 허용 계정 key 하나에 하나) · `[hook] zenoh_*`(zenoh 입구 — `tls/` 꼴 · 인증서 · 키 · CA 넷이 함께 · `[chat]` 없이 선다) · `facts_bundle_max_bytes`.
 
 use serde::Deserialize;
@@ -36,7 +36,6 @@ pub struct System {
 
 pub const REC_KEEP_DAYS_DEFAULT: u32 = 30;
 pub const ROLE_REC: &str = "rec";
-pub const REC_TOKEN_PATH: &str = "unit/token";
 pub const REC_KINDS_PATH: &str = "unit/record_kinds";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -278,6 +277,8 @@ pub struct Unit {
     pub cmd: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 fn default_role() -> String {
@@ -465,6 +466,23 @@ impl System {
         if self.unit.iter().any(|u| u.role == ROLE_REC && u.enabled) && self.data_root().is_none() {
             return Err(SystemError("role = rec 유닛이 있는데 [data] root 가 없다".into()));
         }
+        for u in &self.unit {
+            if u.role != ROLE_REC && u.api_key.is_some() {
+                return Err(SystemError(format!("unit {} — api_key 는 rec 유닛만 읽는다", u.id)));
+            }
+            if u.role != ROLE_REC || !u.enabled {
+                continue;
+            }
+            let Some(key) = u.api_key.as_deref() else {
+                return Err(SystemError(format!("unit {} — rec 유닛에 녹음 계정 api_key 가 없다", u.id)));
+            };
+            let Some(acc) = self.hub.auth.api_keys.iter().find(|k| k.key == key) else {
+                return Err(SystemError(format!("unit {} — api_key {key:?} 가 계정 목록에 없다", u.id)));
+            };
+            if !acc.participant_types.contains(&1) || !acc.hidden_allowed {
+                return Err(SystemError(format!("unit {} — 녹음 계정 {key:?} 는 participant_types 에 1 · hidden_allowed 가 있어야 한다", u.id)));
+            }
+        }
         for k in &self.hub.auth.api_keys {
             if let Some(bad) = k.facts.iter().flatten().find(|f| !crate::envelope::facts_item_ok(f)) {
                 return Err(SystemError(format!("계정 {:?} — facts 항목 {bad:?} 는 사실 카탈로그에 없다", k.key)));
@@ -520,6 +538,11 @@ impl System {
 
     pub fn first_sfu_unit(&self) -> Option<&Unit> {
         self.unit.iter().find(|u| u.role == "sfu")
+    }
+
+    pub fn rec_account(&self) -> Option<&ApiKey> {
+        let key = self.unit.iter().find(|u| u.role == ROLE_REC && u.enabled)?.api_key.as_deref()?;
+        self.hub.auth.api_keys.iter().find(|k| k.key == key)
     }
 
     pub fn data_root(&self) -> Option<&str> {
@@ -579,6 +602,7 @@ impl System {
             v.push((format!("{p}.addr"), opt(&u.addr)));
             v.push((format!("{p}.cmd"), if u.cmd.is_empty() { "-".into() } else { u.cmd.join(" ") }));
             v.push((format!("{p}.enabled"), u.enabled.to_string()));
+            v.push((format!("{p}.api_key"), opt(&u.api_key)));
         }
         let b = &self.bus;
         v.push(("bus.listen".into(), b.listen.join(",")));
@@ -654,8 +678,32 @@ mod tests {
     }
 
     #[test]
+    fn a_rec_unit_names_its_recording_account() {
+        let acct = |pts: &str, hidden: bool| format!("[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"rec-secret\"\nparticipant_types = {pts}\nhidden_allowed = {hidden}\n");
+        let unit = |role: &str, key: Option<&str>| {
+            let k = key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default();
+            format!("[[unit]]\nid = \"u-{role}\"\nkind = \"process\"\norder = 3\nrole = \"{role}\"\ncmd = [\"x\"]\n{k}")
+        };
+        let data = "[data]\nroot = \"/d\"\n";
+        let ok = System::parse(&format!("{MIN}{}{}{data}", acct("[1]", true), unit("rec", Some("ox_k_rec")))).expect("정:IMPL-CFG-SYSTEM-FILE rec 유닛 칸 api_key = 녹음 계정");
+        assert_eq!(ok.rec_account().map(|a| (a.key.as_str(), a.secret.as_str())), Some(("ox_k_rec", "rec-secret")), "정:IMPL-OPS-REC-UNIT 신원 — 유닛은 같은 파일의 계정 목록에서 그 key 의 secret 을 찾는다");
+        assert!(ok.banner_fields().iter().any(|(k, v)| k == "unit[0].api_key" && v == "ox_k_rec"), "정:RULE-CFG-THREE-PLACES 배너 전량 — unit[i].api_key");
+        for (why, text) in [
+            ("rec 유닛에 api_key 가 없음", format!("{MIN}{}{}{data}", acct("[1]", true), unit("rec", None))),
+            ("api_key 가 계정 목록에 없음", format!("{MIN}{}{}{data}", acct("[1]", true), unit("rec", Some("ox_k_other")))),
+            ("녹음 계정에 participant_type 1 이 없음", format!("{MIN}{}{}{data}", acct("[0]", true), unit("rec", Some("ox_k_rec")))),
+            ("녹음 계정이 hidden_allowed 가 아님", format!("{MIN}{}{}{data}", acct("[1]", false), unit("rec", Some("ox_k_rec")))),
+            ("rec 가 아닌 유닛의 api_key", format!("{MIN}{}{}", acct("[1]", true), unit("sfu", Some("ox_k_rec")))),
+        ] {
+            assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 녹음 계정의 기동 실패 — {why}");
+        }
+        let off = format!("{MIN}{}enabled = false\n", unit("rec", None));
+        assert!(System::parse(&off).is_ok_and(|s| s.rec_account().is_none()), "a disabled rec unit is not read for an account");
+    }
+
+    #[test]
     fn rec_unit_needs_data_root_and_process() {
-        let rec = "[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"oxtapd\"]\n";
+        let rec = "[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"oxtapd\"]\napi_key = \"ox_k_rec\"\n";
         assert!(System::parse(&format!("{MIN}{rec}")).is_err());
         let s = System::parse(&format!("{MIN}{rec}[data]\nroot = \"/d\"\n")).unwrap();
         assert_eq!((s.data_root(), s.rec_keep_days()), (Some("/d"), 30));

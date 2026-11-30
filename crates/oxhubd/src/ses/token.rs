@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-SES-TOKEN-ISSUE · 정:RULE-OPS-TOKEN · 연:SES.http.TOKEN · 연:RULE-SES-TOKEN-ACCOUNT-ALLOW · 연:RULE-SES-TOKEN-CLAIMS · 정:CAND-SES-TOKEN-CLAIM-NAMES · 연:RULE-SES-TOKEN-AXES-SEPARATE · 연:RULE-SES-TOKEN-NO-FLOOR-POLICY · 연:RULE-SES-TOKEN-BY-BACKEND · model: claude-opus-5-5
-//! 토큰 — 발급(계정 비밀로 HS256 · 계정 허용 검사 · `metadata` 상한) · 녹음 유닛 토큰(hub 프로세스 안에서만 사는 유닛 열쇠로 서명 — 감독자의 node 토큰 · 방 세션 토큰) · A 평면 검증(유닛 열쇠 + 계정 비밀 전부 + `jwt_secret`) · 유닛 열쇠로만 풀리는 node 토큰 검증 · 운영 토큰 검증(`iss` 계정 · `ops`).
+// spec: v1.14 · 정:IMPL-SES-TOKEN-ISSUE · 정:RULE-OPS-TOKEN · 연:SES.http.TOKEN · 연:RULE-SES-TOKEN-ACCOUNT-ALLOW · 연:RULE-SES-TOKEN-CLAIMS · 정:CAND-SES-TOKEN-CLAIM-NAMES · 연:RULE-SES-TOKEN-AXES-SEPARATE · 연:RULE-SES-TOKEN-NO-FLOOR-POLICY · 연:RULE-SES-TOKEN-BY-BACKEND · model: claude-opus-5-5
+//! 토큰 — 발급(계정 비밀로 HS256 · 계정 허용 검사 · `metadata` 상한 · 녹음 유닛도 제 녹음 계정으로 이 발급을 부른다) · A 평면 검증(계정 비밀 전부 + `jwt_secret`) · 운영 토큰 검증(`iss` 계정 · `ops`).
 
 use common::envelope::Claims;
 use common::system::ApiKey;
@@ -8,7 +8,6 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use oxsig::msg::{Permission, TokenReq, TokenRes};
 use oxsig::{Code, Failure};
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
 
 #[derive(Debug, Clone)]
 pub struct Accounts {
@@ -33,8 +32,6 @@ pub struct UserClaims {
     pub iat: u64,
     pub exp: u64,
 }
-
-static UNIT_KEY: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| common::os_random_bytes(32));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpsClaims {
@@ -119,9 +116,8 @@ impl Accounts {
 
     pub fn verify_user(&self, token: &str) -> Result<Identity, Code> {
         let mut expired = false;
-        let keys = UNIT_KEY.as_deref().into_iter().chain(self.secrets().into_iter().map(str::as_bytes));
-        for s in keys {
-            match decode::<UserClaims>(token, &DecodingKey::from_secret(s), &validation()) {
+        for s in self.secrets() {
+            match decode::<UserClaims>(token, &DecodingKey::from_secret(s.as_bytes()), &validation()) {
                 Ok(d) => {
                     let c = d.claims;
                     let Some(user) = c.sub.clone().or(c.user_id.clone()).filter(|u| common::keyspace::valid_piece(u)) else {
@@ -158,19 +154,6 @@ impl Accounts {
             return Err(Code::NotAuthorized);
         }
         Ok(iss)
-    }
-
-    pub fn sign_unit(&self, user: &str, ttl_secs: u32) -> Option<String> {
-        let key = UNIT_KEY.as_deref()?;
-        let now = secs_now();
-        let c = UserClaims { sub: Some(user.to_string()), user_id: None, participant_type: 1, hidden: true, metadata: None, permission: None, iat: now, exp: now + ttl_secs as u64 };
-        encode(&Header::new(Algorithm::HS256), &c, &EncodingKey::from_secret(key)).ok()
-    }
-
-    pub fn verify_unit(&self, token: &str) -> Result<String, Code> {
-        let key = UNIT_KEY.as_deref().ok_or(Code::TokenInvalid)?;
-        let d = decode::<UserClaims>(token, &DecodingKey::from_secret(key), &validation()).map_err(|_| Code::TokenInvalid)?;
-        d.claims.sub.or(d.claims.user_id).filter(|u| common::keyspace::valid_piece(u)).ok_or(Code::TokenInvalid)
     }
 
     pub fn sign_ops(&self, iss: &str, ttl_secs: u64) -> Option<String> {

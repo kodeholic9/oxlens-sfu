@@ -476,7 +476,7 @@ fn the_unit_answers_its_record_kinds_and_takes_the_supervisor_restart_values() {
     for bad in [(Some("x"), None, None), (Some(""), None, None), (None, Some("-1"), None), (None, None, Some("w"))] {
         assert!(oxtapd::Restart::parse(bad.0, bad.1, bad.2).is_err(), "틀린 값은 거절 {bad:?}");
     }
-    let base: Vec<String> = ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--token", "x", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1"].iter().map(|s| s.to_string()).collect();
+    let base: Vec<String> = ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--system", "/s.toml", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1"].iter().map(|s| s.to_string()).collect();
     assert!(oxtapd::unit::parse(base.clone()).is_ok());
     let mut bad = base;
     bad.extend(["--nope".to_string(), "1".to_string()]);
@@ -493,25 +493,43 @@ fn a_hub_base_is_parsed_and_a_chunked_body_read_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_room_session_token_is_asked_with_the_node_token() {
+async fn the_room_token_is_asked_at_the_front_door_with_the_recording_account() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = l.local_addr().expect("addr").port();
     let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
-        let Ok((mut s, _)) = l.accept().await else { return };
-        let mut buf = vec![0u8; 4096];
-        let n = s.read(&mut buf).await.unwrap_or(0);
-        let _ = seen_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
-        let body = br#"{"token":"room-tok"}"#;
-        let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await;
-        let _ = s.write_all(body).await;
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { return };
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = seen_tx.send(req.clone());
+            let (status, body) = if req.starts_with("POST /media/auth/token ") {
+                ("200 OK", r#"{"token":"room-tok","expires_in":60}"#.to_string())
+            } else if req.starts_with("GET /media/rooms/ch-1 ") && req.contains("Authorization: Bearer room-tok\r\n") {
+                ("200 OK", r#"{"room_id":"ch-1","record":["talk"]}"#.to_string())
+            } else {
+                ("401 Unauthorized", r#"{"code":2002,"name":"TOKEN_INVALID"}"#.to_string())
+            };
+            let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+        }
     });
     let hub = oxtapd::hub_of(&format!("http://127.0.0.1:{port}/media"), None).expect("hub");
-    let (st, body) = oxtapd::request_json(&hub, "POST", "/rec_unit/session_token", "node-tok", Some(&serde_json::json!({ "room_id": "ch-1" }))).await.expect("answer");
-    assert_eq!((st, body["token"].as_str()), (200, Some("room-tok")));
+    let acct = oxtapd::Account { key: "ox_k_rec".into(), secret: "rec-secret".into() };
+    let tok = oxtapd::room_token(&hub, &acct, "n1", "ch-1").await.expect("S-sym-IMPL-OPS-REC-UNIT-4① the unit gets the room token itself — no token is handed to it");
+    assert_eq!(tok, "room-tok");
     let req = seen_rx.recv().await.expect("request");
-    assert!(req.starts_with("POST /media/rec_unit/session_token HTTP/1.1") && req.contains("Authorization: Bearer node-tok") && req.ends_with(r#"{"room_id":"ch-1"}"#), "정:IMPL-SES-TOKEN-ISSUE 녹음 유닛 방 세션 토큰 — node 토큰 Bearer · {{room_id}}: {req}");
+    let (head, body) = req.split_once("\r\n\r\n").expect("head · body");
+    assert!(head.starts_with("POST /media/auth/token HTTP/1.1") && !head.contains("Authorization:"), "정:IMPL-SES-TOKEN-ISSUE 발급 경로는 이것 하나 — {{base}}/auth/token · Bearer 없이 계정 비밀로: {head}");
+    let sent: serde_json::Value = serde_json::from_str(body).expect("json body");
+    assert_eq!(
+        sent,
+        serde_json::json!({ "api_key": "ox_k_rec", "api_secret": "rec-secret", "user_id": "rec-n1-ch-1", "participant_type": 1, "hidden": true }),
+        "정:IMPL-OPS-REC-UNIT 신원 — 녹음 계정 · user_id rec-{{node}}-{{room_id}} · participant_type 1 · hidden"
+    );
+    let (st, detail) = oxtapd::get_json(&hub, "/rooms/ch-1", &tok).await.expect("detail");
+    assert!(st == 200 && oxtapd::job::kinds_of(&detail) == vec!["talk"], "S-sym-IMPL-OPS-REC-UNIT-4① the room detail is read with the token the unit got itself");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -564,8 +582,7 @@ async fn the_unit_answers_hello_and_drops_over_its_handle() {
     let addr = probe.local_addr().expect("addr");
     drop(probe);
     let drops = std::sync::Arc::new(AtomicU64::new(0));
-    let (tok_tx, mut tok_rx) = tokio::sync::watch::channel("t0".to_string());
-    let svc = oxtapd::Svc { epoch: "e-rec".into(), build: "b1".into(), drops: drops.clone(), token: tok_tx, kinds: Registry::defaults().names() };
+    let svc = oxtapd::Svc { epoch: "e-rec".into(), build: "b1".into(), drops: drops.clone(), kinds: Registry::defaults().names() };
     tokio::spawn(tonic::transport::Server::builder().add_service(HandleServer::new(svc)).serve(addr));
     let mut c = None;
     for _ in 0..50 {
@@ -592,11 +609,7 @@ async fn the_unit_answers_hello_and_drops_over_its_handle() {
     give.path = Some("/unit/token".into());
     give.body = serde_json::json!({ "token": "t1" });
     let r = Reply::decode(&c.call(CallReq { envelope: give.encode() }).await.expect("call").into_inner().reply).expect("reply");
-    assert!(matches!(r, Reply::Ok { .. }) && tok_rx.has_changed().unwrap_or(false), "S-sym-IMPL-OPS-REC-UNIT-4① the supervisor's token handover is the one more Call path the unit takes: {r:?}");
-    assert_eq!(tok_rx.borrow_and_update().as_str(), "t1", "S-sym-IMPL-OPS-REC-UNIT-4① the handed token replaces the one the unit reads rooms and asks room session tokens with");
-    give.body = serde_json::json!({ "token": "" });
-    let r = Reply::decode(&c.call(CallReq { envelope: give.encode() }).await.expect("call").into_inner().reply).expect("reply");
-    assert!(matches!(r, Reply::Fail { .. }) && tok_rx.borrow().as_str() == "t1", "S-sym-IMPL-OPS-REC-UNIT-4① an empty token is not a handover — it fails and the held token stays");
+    assert!(matches!(r, Reply::Fail { .. }), "정:IMPL-OPS-REC-UNIT 운영 표면 — the unit takes no token over its handle (it asks the front door itself): {r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

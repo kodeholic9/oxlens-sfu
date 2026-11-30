@@ -1,7 +1,7 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 운영:RULE-AUTH-THREE · 정:IMPL-CFG-SYSTEM-FILE · 연:RULE-TRN-ENDPOINTS · 정:IMPL-SES-TOKEN-ISSUE · model: claude-opus-5-5
 //! 1층 — 운영 경로는 hub 의 루트에만 있다: `base_path`(`/media`)가 있는 hub 의 라우터에 loopback 요청을 넣어 `{base}/admin/*` · `{base}/healthz/*` 가 라우트 없음(404 · 빈 본문)이고,
-//! 루트 `/admin/*` · `/healthz/*` 와 `{base}` 밑 클라 경로 · 녹음 유닛 방 세션 토큰 경로는 라우트가 있음(404 아님)을 본다 — 접두를 통째 넘기는 리버스 프록시가 운영 API 를 밖에 열지 않게.
+//! 루트 `/admin/*` · `/healthz/*` 와 `{base}` 밑 클라 경로는 라우트가 있음(404 아님) · `{base}` 밑 그 밖의 경로(`/rec_unit/session_token`)는 404 임을 본다 — 접두를 통째 넘기는 리버스 프록시가 운영 API 를 밖에 열지 않게.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -136,7 +136,6 @@ async fn ops_paths_live_only_at_the_root_not_under_the_client_base() {
         (Method::GET, "/rooms"),
         (Method::GET, "/rooms/r1"),
         (Method::GET, "/rec/s1/f1.ogg"),
-        (Method::POST, "/rec_unit/session_token"),
     ];
     let mut gone = Vec::new();
     for (m, p) in client {
@@ -145,5 +144,7 @@ async fn ops_paths_live_only_at_the_root_not_under_the_client_base() {
             gone.push(format!("{m} {BASE}{p} → 404"));
         }
     }
-    assert!(gone.is_empty(), "O-sym-RULE-AUTH-THREE-3③ — 클라 경로 · 녹음 유닛 방 세션 토큰 경로는 {{base}} 밑에 있다:\n{}", gone.join("\n"));
+    assert!(gone.is_empty(), "O-sym-RULE-AUTH-THREE-3③ — 클라 경로는 {{base}} 밑에 있다:\n{}", gone.join("\n"));
+    let (st, len) = call(&app, Method::POST, &format!("{BASE}/rec_unit/session_token")).await;
+    assert_eq!((st, len), (404, 0), "O-sym-RULE-AUTH-THREE-3③ 정:IMPL-SES-TOKEN-ISSUE — {{base}} 밑에는 클라 경로만 · 녹음 유닛도 {{base}}/auth/token 을 부르므로 따로 둔 토큰 경로가 없다(404)");
 }

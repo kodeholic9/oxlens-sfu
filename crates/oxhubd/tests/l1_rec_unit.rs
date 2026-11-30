@@ -1,18 +1,18 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 정:IMPL-ROOM-LIFE · 정:RULE-OPS-SURFACE · 정:IMPL-CFG-SYSTEM-FILE · 연:ROOM.http.CREATE_ROOM · model: claude-opus-5-5
-//! 1층 녹음 유닛의 감독 — `role = "rec"` 유닛은 `/healthz/ready` 에 세지 않는다(미디어 서버는 센다 — 대조) · 슈퍼바이저가 띄우고 멈추는 유닛 목록에는 든다 · 게이트웨이가 node 토큰(`rec-{node}` · 참가자 종류 1 · 투명 · 유닛 열쇠)을 지어 넘긴다 · 방 세션 토큰(`rec-{node}-{room}`)은 유닛 열쇠로 풀린 그 node 의 node 토큰 · 그 node 의 방에만 · 지원 종류(rec 유닛 없음 = 빈 집합 · 못 읽음 = 기본 셋 · 읽음 = 그 집합) · 방 생성의 `record` 가르기(모르는 이름 1002 · 중복 없이 요청 차례).
+//! 1층 녹음 유닛의 감독 — `role = "rec"` 유닛은 `/healthz/ready` 에 세지 않는다(미디어 서버는 센다 — 대조) · 슈퍼바이저가 띄우고 멈추는 유닛 목록에는 든다 · ★게이트웨이는 녹음 유닛에 토큰을 넘기지 않고 시스템 파일 경로(`--system`)를 넘긴다 — 유닛이 그 파일의 녹음 계정으로 `/auth/token` 을 스스로 부른다 · 녹음 계정 토큰(`rec-{node}-{room}` · 참가자 종류 1 · 투명)은 계정 비밀로 발급되고 검증된다 · 지원 종류(rec 유닛 없음 = 빈 집합 · 못 읽음 = 기본 셋 · 읽음 = 그 집합) · 방 생성의 `record` 가르기(모르는 이름 1002 · 중복 없이 요청 차례).
 
 use std::time::Duration;
 
 use common::system::{ApiKey, Unit, UnitKind};
-use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState, grant_room_session, rec_room_user, rec_user, supported_kinds};
+use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState, supported_kinds};
 use oxhubd::room::record_kinds_of;
 use oxhubd::ses::token::Accounts;
 use oxsig::Code;
 use serde_json::json;
 
 fn unit(id: &str, role: &str) -> Unit {
-    Unit { id: id.into(), kind: UnitKind::Process, order: 3, role: role.into(), addr: None, cmd: vec!["true".into()], enabled: true }
+    Unit { id: id.into(), kind: UnitKind::Process, order: 3, role: role.into(), addr: None, cmd: vec!["true".into()], enabled: true, api_key: None }
 }
 
 fn sup(units: &[Unit]) -> std::sync::Arc<Supervisor> {
@@ -56,42 +56,33 @@ fn the_hub_base_is_the_listen_and_base_path_with_loopback_for_any() {
 }
 
 #[test]
-fn the_gateway_signs_a_hidden_node_token_that_only_the_unit_key_opens() {
-    let acc = accounts(None);
-    let tok = acc.sign_unit(&rec_user("n1"), 3_600).expect("signed");
-    let id = acc.verify_user(&tok).expect("valid");
-    assert_eq!((id.user_id.as_str(), id.claims.participant_type, id.claims.hidden), ("rec-n1", 1, true), "정:IMPL-OPS-REC-UNIT 신원 — node 토큰 rec-{{node}} · participant_type 1 · hidden");
-    assert_eq!(acc.verify_unit(&tok), Ok("rec-n1".to_string()), "정:IMPL-SES-TOKEN-ISSUE 유닛 열쇠로 풀리는 node 토큰");
-    let none = Accounts { keys: Vec::new(), jwt_secret: None };
-    let bare = none.sign_unit("rec-n1", 60).expect("the unit key lives in the hub process — no account secret is needed to sign");
-    assert_eq!(acc.verify_unit(&bare), Ok("rec-n1".to_string()), "any verifier in the same hub process opens the unit-signed token");
+fn the_gateway_hands_the_rec_unit_its_system_file_and_no_token() {
+    let dir = std::env::temp_dir().join(format!("oxhubd-l1-rec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sys = dir.join("system.toml");
+    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\n[bus]\nnamespace = \"ox\"\n";
+    std::fs::write(&sys, text).expect("write");
+    let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
+    let cfg = oxhubd::cfg::HubCfg::load(vec!["--system".into(), sys.display().to_string(), "--policy".into(), policy.display().to_string()]).expect("load");
+    let args = cfg.rec_args();
+    let at = args.iter().position(|a| a == "--system").expect("정:IMPL-CFG-SYSTEM-FILE — hub 가 rec 유닛에 --system 을 덧붙인다");
+    let handed = std::path::PathBuf::from(&args[at + 1]);
+    assert_eq!(std::fs::canonicalize(&handed).ok(), std::fs::canonicalize(&sys).ok(), "정:IMPL-OPS-REC-UNIT 신원 — the path is the system file the hub read");
+    let read = common::system::System::load(&handed).expect("the unit reads the same file");
+    assert_eq!(read.rec_account().map(|a| a.key.as_str()), Some("ox_k_rec"), "the rec unit finds its recording account there");
+    assert!(!args.iter().any(|a| a == "--token"), "정:IMPL-SES-TOKEN-ISSUE 발급 경로는 하나 — the gateway signs no token for the rec unit: {args:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn an_account_signed_token_is_not_a_node_token() {
-    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+fn a_recording_account_token_binds_as_a_hidden_recorder_of_that_room() {
     let acc = accounts(Some("j"));
-    let now = common::now_ms() / 1000;
-    let forged = json!({ "sub": "rec-n1", "participant_type": 1, "hidden": true, "iat": now, "exp": now + 60 });
-    for (who, secret) in [("account secret", "s"), ("jwt_secret", "j")] {
-        let t = encode(&Header::new(Algorithm::HS256), &forged, &EncodingKey::from_secret(secret.as_bytes())).expect("signed");
-        assert!(acc.verify_user(&t).is_ok(), "stand check — the {who} token is still a valid user token");
-        assert_eq!(acc.verify_unit(&t), Err(Code::TokenInvalid), "정:IMPL-SES-TOKEN-ISSUE 녹음 유닛 방 세션 토큰 — a token signed with the {who} that names rec-n1 is not a node token (TOKEN_INVALID)");
-    }
-}
-
-#[test]
-fn a_room_session_token_is_granted_to_the_node_token_for_a_room_on_that_node_only() {
-    assert_eq!(grant_room_session("n1", "rec-n1", "r1", Some("n1")), Ok("rec-n1-r1".to_string()), "정:IMPL-SES-TOKEN-ISSUE 녹음 유닛 방 세션 토큰 — sub rec-{{node}}-{{room_id}}");
-    assert_eq!(rec_room_user("n1", "r1"), "rec-n1-r1");
-    assert_eq!(grant_room_session("n1", "rec-n2", "r1", Some("n1")), Err(Code::TokenInvalid), "another node's token is refused");
-    assert_eq!(grant_room_session("n1", "alice", "r1", Some("n1")), Err(Code::TokenInvalid), "a user token is refused");
-    assert_eq!(grant_room_session("n1", "rec-n1", "r1", Some("n2")), Err(Code::RoomNotFound), "a room that lives on another node is ROOM_NOT_FOUND");
-    assert_eq!(grant_room_session("n1", "rec-n1", "r1", None), Err(Code::RoomNotFound), "a room that does not exist is ROOM_NOT_FOUND");
-    let acc = accounts(None);
-    let tok = acc.sign_unit(&rec_room_user("n1", "r1"), 60).expect("signed");
-    let id = acc.verify_user(&tok).expect("the room session token binds");
+    let req = oxsig::msg::TokenReq { api_key: "k".into(), api_secret: "s".into(), user_id: "rec-n1-r1".into(), participant_type: Some(1), hidden: Some(true), metadata: None, permission: None };
+    let t = acc.issue(&req, 60, 2048).expect("정:IMPL-SES-TOKEN-ISSUE — the recording account issues at the front door");
+    let id = acc.verify_user(&t.token).expect("it binds");
     assert_eq!((id.user_id.as_str(), id.claims.participant_type, id.claims.hidden), ("rec-n1-r1", 1, true), "정:IMPL-OPS-REC-UNIT 방마다 신원 — participant_type 1 · hidden");
+    let other = Accounts { keys: Vec::new(), jwt_secret: None };
+    assert_eq!(other.verify_user(&t.token).map(|i| i.user_id), Err(Code::TokenInvalid), "정:IMPL-SES-TOKEN-ISSUE 검증 비밀 = 계정 비밀 전부 + jwt_secret — nothing else opens a token");
 }
 
 #[test]
