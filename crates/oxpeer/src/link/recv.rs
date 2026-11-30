@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-//! 수신 정리층(SDK:RULE-PLAT-SERVER 수신 정리층) — 브라우저에서는 libwebrtc 수신 쪽이 하던 일이다. 다운링크 스트림(줄 ssrc)마다:
+//! 수신 정리층(SDK:RULE-PLAT-SERVER 수신 정리층 · 패딩만 든 RTP) — 브라우저에서는 libwebrtc 수신 쪽이 하던 일이다. 다운링크 스트림(줄 ssrc)마다:
 //! 재정렬 · ★영상만 NACK(재전송은 RTX 로 와서 원래 seq 로 푼다) · 포기한 손실 뒤 키프레임까지 기다리고 PLI · 층을 바꾼 뒤 키프레임이 없으면 PLI · RR · SR 로 벽시계 잇기.
 //! 무엇을 보낼지는 그 줄의 `rtcp_fb` 가 정한다(연:RULE-LINK-SDP-SUB-MLINE — 오디오에는 NACK 이 없다). 앱은 RTCP 를 짓지 않는다.
 //! 전송 하나의 수신 태스크가 이것 하나를 쥔다(잠금 없음) · 시각은 부르는 쪽이 준다(1층이 시계 없이 돈다).
@@ -129,6 +129,12 @@ pub(crate) struct Rtp {
     pub source: Option<Source>,
     /// 복호한 패킷 원본(녹음 원시 기록을 켰을 때만 — SDK:RULE-PLAT-REC-TAP) · RTX 는 원래 패킷으로 다시 지은 것
     pub raw: Option<Bytes>,
+}
+
+impl Rtp {
+    fn carries_media(&self) -> bool {
+        !self.payload.is_empty()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -356,7 +362,7 @@ impl Stream {
             }
             return;
         };
-        if p.rtp.payload.is_empty() {
+        if !p.rtp.carries_media() {
             return;
         }
         if self.asm.as_ref().is_some_and(|a| a.ts != p.rtp.ts)
@@ -544,7 +550,7 @@ impl Recv {
             s.received += 1;
             s.jitter_on(&r, now);
         }
-        if s.route.unit == Unit::Packet {
+        if s.route.unit == Unit::Packet && r.carries_media() {
             out.push(Out::Packet(s.packet(&r, now)));
         }
         if ext < s.base {
@@ -1095,6 +1101,56 @@ mod tests {
         let (_, fb) = r.tick(t0 + HOLD_NO_NACK);
         assert!(!split(&fb.unwrap()).iter().any(|x| x.0 == 205 || x.0 == 206));
         assert_eq!(c.lost.load(Ordering::Relaxed), 1);
+    }
+
+    fn padded_run(unit: Unit) -> (Vec<Out>, Arc<Counters>, Recv) {
+        let c = Arc::new(Counters::default());
+        let mut r = Recv::new(9, c.clone());
+        r.record = true;
+        let rt = route("audio", "opus", unit);
+        let t0 = Instant::now();
+        let w = SystemTime::now();
+        let mut out = Vec::new();
+        let pkt = |seq: u16, ts: u32, payload: &[u8], recovered: bool| {
+            let mut x = rtp(seq, ts, false, payload);
+            x.recovered = recovered;
+            x.raw = Some(Bytes::from(vec![seq as u8]));
+            x
+        };
+        for x in [pkt(10, 9_600, &[0xf8, 1], false), pkt(11, 9_600, &[], false), pkt(12, 10_560, &[0xf8, 2], false), pkt(14, 12_480, &[0xf8, 4], false), pkt(13, 11_520, &[], true)] {
+            out.extend(r.on_rtp(&rt, x, t0, w));
+        }
+        out.extend(r.tick(t0 + HOLD_NO_NACK * 2).0);
+        (out, c, r)
+    }
+
+    #[test]
+    fn padding_only_rtp_never_reaches_the_app() {
+        let (out, c, r) = padded_run(Unit::Packet);
+        let app: Vec<(u16, usize)> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Packet(p) => Some((p.sequence, p.payload.len())),
+                _ => None,
+            })
+            .collect();
+        assert!(app.iter().all(|&(s, _)| s != 11), "K-sym-RULE-PLAT-SERVER-1① a padding-only packet is not media for the app: {app:?}");
+        assert!(app.iter().all(|&(s, _)| s != 13), "K-sym-RULE-PLAT-SERVER-1③ a recovered packet with no payload is not media either: {app:?}");
+        assert_eq!(app, vec![(10, 2), (12, 2), (14, 2)], "K-sym-RULE-PLAT-SERVER-1① only speech packets in arrival order");
+        assert_eq!(c.lost.load(Ordering::Relaxed), 0, "K-sym-RULE-PLAT-SERVER-1② the padding seq is received — not given up");
+        assert!(!out.iter().any(|o| matches!(o, Out::Gap(_))), "K-sym-RULE-PLAT-SERVER-1② no gap event for the padding seq");
+        assert_eq!(r.stats()[0].received, 4, "K-sym-RULE-PLAT-SERVER-1② RR counts the padding packet as received");
+        let raw: Vec<u8> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Raw { data, .. } => data.first().copied(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(raw, vec![10, 11, 12, 13, 14], "K-sym-RULE-PLAT-SERVER-1④ the raw record keeps the padding packet as received");
+        let (out, _, _) = padded_run(Unit::Frame);
+        let f = frames(&out);
+        assert_eq!(f.iter().map(|x| (x.0, x.2.is_empty())).collect::<Vec<_>>(), vec![(9_600, false), (10_560, false), (12_480, false)], "K-sym-RULE-PLAT-SERVER-1⑤ no empty frame either");
     }
 
     #[test]
