@@ -97,7 +97,7 @@ pub fn claim_run(layout: &Layout, now: SystemTime) -> std::io::Result<(String, O
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free run folder"))
 }
 
-async fn wait_or_gone(d: Duration, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
+pub async fn wait_or_gone(d: Duration, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
     if !want.borrow().live(turn) {
         return true;
     }
@@ -111,7 +111,7 @@ async fn wait_or_gone(d: Duration, want: &mut watch::Receiver<Presence>, turn: u
     }
 }
 
-async fn park(want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
+pub async fn park(want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
     while want.borrow().live(turn) {
         if want.changed().await.is_err() {
             return false;

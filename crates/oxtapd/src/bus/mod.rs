@@ -14,7 +14,11 @@ pub struct Bus {
 
 impl Bus {
     pub async fn open(node: &str, ns: &str, connect: &str) -> Result<Bus, String> {
-        let session = Client::open(node, "rec", connect).await?;
+        Bus::open_as(node, "rec", ns, connect).await
+    }
+
+    pub async fn open_as(node: &str, role: &str, ns: &str, connect: &str) -> Result<Bus, String> {
+        let session = Client::open(node, role, connect).await?;
         Ok(Bus { keys: Keys::new(ns), node: node.to_string(), session })
     }
 

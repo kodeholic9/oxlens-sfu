@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::log::{Setup, Sink};
 use oxhubd::bus::{Bus, BusCfg};
 use oxhubd::cfg::HubCfg;
-use oxhubd::ops::supervisor::{RecLaunch, Role, SupCfg, Supervisor, UnitState};
+use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState};
 use oxhubd::ops::{self, Hub};
 use oxhubd::ses::{self, token::Accounts};
 
@@ -76,7 +76,7 @@ async fn run(cfg: HubCfg) -> i32 {
             hello_timeout: Duration::from_millis(cfg.system.supervisor.hello_timeout_ms),
             extra_args: cfg.child_args(),
             sfu_args: cfg.sfu_args(),
-            rec: Some(RecLaunch { args: cfg.rec_args() }),
+            launch: cfg.launches(),
         },
         fatal_tx.clone(),
     );

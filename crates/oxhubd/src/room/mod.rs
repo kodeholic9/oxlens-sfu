@@ -1,12 +1,14 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-BUS-PLACEMENT · 정:RULE-BUS-REQUEST · 정:IMPL-ROOM-LIFE · 연:ROOM.http.CREATE_ROOM · 연:ROOM.http.GET_ROOM · 연:ROOM.http.LIST_ROOMS · 연:RULE-ROOM-CREATE-FORM · 정:CAND-ROOM-CREATE-WAITS-TOKEN · 정:CAND-ROOM-TTL-PERMANENT-MARK · 정:RULE-HOOK-STATUS · model: claude-opus-5-5
-//! hub 의 방 HTTP — 생성은 배치(HRW) 뒤 그 node 로 · 맵에 보일 때까지 응답을 미룬다 · 상세는 방 → node 맵으로 · 목록은 전 node 병합(클라 길은 못 닿은 node 를 경고하고 나머지로 · ★대외 현황 조회는 엄격 — 못 닿은 node 가 하나라도 있으면 그 Call 의 실패 코드 그대로).
+// spec: v1.6 · 정:RULE-BUS-PLACEMENT · 정:RULE-BUS-REQUEST · 정:IMPL-ROOM-LIFE · 연:ROOM.http.CREATE_ROOM · 연:ROOM.http.GET_ROOM · 연:ROOM.http.LIST_ROOMS · 연:RULE-ROOM-CREATE-FORM · 정:CAND-ROOM-CREATE-WAITS-TOKEN · 정:CAND-ROOM-TTL-PERMANENT-MARK · 정:RULE-HOOK-STATUS · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-OPS-BOT-UNIT · model: claude-opus-5-5
+//! hub 의 방 HTTP — 생성은 배치(HRW) 뒤 그 node 로 · 맵에 보일 때까지 응답을 미룬다 · 봇 방은 미디어 서버에 넘기기 전에 가른다(`room_id` · `capacity` · 두 TTL · 지원 종류 밖 = `1002`) · 서버가 uuid 를 짓고 봇 방 TTL 을 싣는다 · 상세는 방 → node 맵으로 · 목록은 전 node 병합(클라 길은 못 닿은 node 를 경고하고 나머지로 · ★대외 현황 조회는 엄격 — 못 닿은 node 가 하나라도 있으면 그 Call 의 실패 코드 그대로).
+
+pub mod bot;
 
 use std::time::Duration;
 
 use common::envelope::{CallKind, Envelope, Reply};
 use common::policy::Policy;
-use oxsig::msg::{ListRoomsRes, RoomSummary};
+use oxsig::msg::{CreateRoomReq, ListRoomsRes, RoomSummary};
 use oxsig::{Code, Failure};
 
 use crate::bus::Bus;
@@ -14,6 +16,8 @@ use crate::bus::Bus;
 pub const CREATE_VISIBLE_WAIT: Duration = Duration::from_secs(1);
 pub const PERMANENT_TTL: u32 = u32::MAX;
 pub const MAX_CAPACITY: u32 = 1_000;
+pub const BOT_ROOM_UNUSED_TTL_SECS: u32 = 60;
+pub const BOT_ROOM_DEPARTURE_TTL_SECS: u32 = 0;
 
 pub fn valid_room_id(r: &str) -> bool {
     !r.is_empty() && r.len() <= 255 && common::keyspace::valid_piece(r)
@@ -46,12 +50,85 @@ pub fn record_kinds_of(req: Option<&serde_json::Value>, supported: Option<&[Stri
     Ok(out)
 }
 
-pub async fn create(bus: &Bus, policy: &Policy, record_kinds: Option<&[String]>, mut body: serde_json::Value) -> Result<serde_json::Value, Failure> {
-    let Some(obj) = body.as_object_mut() else {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Supported<'a> {
+    pub record: Option<&'a [String]>,
+    pub bot: Option<&'a [String]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotRoom {
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotRefusal {
+    RoomId,
+    Capacity,
+    UnusedTtl,
+    DepartureTtl,
+    UnknownKind,
+}
+
+impl BotRefusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotRefusal::RoomId => "room_id",
+            BotRefusal::Capacity => "capacity",
+            BotRefusal::UnusedTtl => "unused_ttl_secs",
+            BotRefusal::DepartureTtl => "departure_ttl_secs",
+            BotRefusal::UnknownKind => "bot",
+        }
+    }
+}
+
+pub fn bot_room_of(req: &CreateRoomReq, supported: Option<&[String]>) -> Result<Option<BotRoom>, BotRefusal> {
+    let Some(kind) = req.bot.as_deref().filter(|k| !k.is_empty()) else { return Ok(None) };
+    if req.room_id.as_deref().is_some_and(|r| !r.is_empty()) {
+        return Err(BotRefusal::RoomId);
+    }
+    if req.capacity.is_some() {
+        return Err(BotRefusal::Capacity);
+    }
+    if req.unused_ttl_secs.is_some() {
+        return Err(BotRefusal::UnusedTtl);
+    }
+    if req.departure_ttl_secs.is_some() {
+        return Err(BotRefusal::DepartureTtl);
+    }
+    if supported.is_some_and(|s| !s.iter().any(|x| x == kind)) {
+        return Err(BotRefusal::UnknownKind);
+    }
+    Ok(Some(BotRoom { kind: kind.to_string() }))
+}
+
+pub fn settle(mut req: CreateRoomReq, record: Vec<String>, bot: Option<BotRoom>, policy: &Policy) -> CreateRoomReq {
+    let permanent = |v: u32| if v == 0 { PERMANENT_TTL } else { v };
+    req.record = Some(record);
+    match bot {
+        Some(b) => {
+            req.room_id = Some(uuid::Uuid::new_v4().to_string());
+            req.unused_ttl_secs = Some(BOT_ROOM_UNUSED_TTL_SECS);
+            req.departure_ttl_secs = Some(BOT_ROOM_DEPARTURE_TTL_SECS);
+            req.bot = Some(b.kind);
+        }
+        None => {
+            req.bot = None;
+            if req.room_id.as_deref().is_none_or(str::is_empty) {
+                req.room_id = Some(uuid::Uuid::new_v4().to_string());
+            }
+            req.unused_ttl_secs.get_or_insert(permanent(policy.hub.room_unused_ttl_secs));
+            req.departure_ttl_secs.get_or_insert(permanent(policy.hub.room_departure_ttl_secs));
+        }
+    }
+    req
+}
+
+pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: serde_json::Value) -> Result<serde_json::Value, Failure> {
+    let Some(obj) = body.as_object() else {
         return Err(Code::InvalidPayload.failure());
     };
-    let record = record_kinds_of(obj.get("record"), record_kinds)?;
-    obj.insert("record".into(), serde_json::json!(record));
+    let record = record_kinds_of(obj.get("record"), supported.record)?;
     match obj.get("name") {
         Some(serde_json::Value::String(n)) if !n.is_empty() => {}
         Some(serde_json::Value::String(_)) | None | Some(serde_json::Value::Null) => {
@@ -59,25 +136,27 @@ pub async fn create(bus: &Bus, policy: &Policy, record_kinds: Option<&[String]>,
         }
         Some(_) => return Err(Code::InvalidPayload.failure().with_message("name")),
     }
-    let room = match obj.get("room_id") {
-        Some(serde_json::Value::String(r)) if !r.is_empty() => r.clone(),
-        None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => uuid::Uuid::new_v4().to_string(),
+    match obj.get("room_id") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
         Some(_) => return Err(Code::InvalidPayload.failure().with_message("room_id")),
-    };
-    match oxsig::code::field::<u32>(&serde_json::Value::Object(obj.clone()), "capacity")? {
+    }
+    match oxsig::code::field::<u32>(&body, "capacity")? {
         Some(c) if c > MAX_CAPACITY => return Err(Code::InvalidPayload.failure().with_message("capacity")),
         _ => {}
     }
+    let mut ask = obj.clone();
+    ask.remove("record");
+    let ask: CreateRoomReq = serde_json::from_value(serde_json::Value::Object(ask)).map_err(|_| Code::InvalidPayload.failure())?;
+    let bot = bot_room_of(&ask, supported.bot).map_err(|r| {
+        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", "in.refused" = r.as_str(), "bot room refused");
+        Code::InvalidPayload.failure().with_message(r.as_str())
+    })?;
+    let req = settle(ask, record, bot, policy);
+    let room = req.room_id.clone().unwrap_or_default();
     if !valid_room_id(&room) {
         return Err(Code::InvalidPayload.failure().with_message("room_id"));
     }
-    obj.insert("room_id".into(), serde_json::Value::String(room.clone()));
-    let permanent = |v: u32| if v == 0 { PERMANENT_TTL } else { v };
-    for (k, v) in [("unused_ttl_secs", policy.hub.room_unused_ttl_secs), ("departure_ttl_secs", policy.hub.room_departure_ttl_secs)] {
-        if obj.get(k).map(|x| x.is_null()).unwrap_or(true) {
-            obj.insert(k.into(), serde_json::json!(permanent(v)));
-        }
-    }
+    let body = serde_json::to_value(&req).map_err(|_| Code::InternalError.failure())?;
     if policy.quota.max_rooms > 0 {
         let n = bus.view.lock().map(|v| v.routing.len()).unwrap_or(0) as u32;
         if n >= policy.quota.max_rooms && bus.room_route(&room).is_none() {

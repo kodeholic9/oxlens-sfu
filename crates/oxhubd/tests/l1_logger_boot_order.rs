@@ -50,7 +50,7 @@ fn ready_is_false_while_the_logger_is_starting() {
         hello_timeout: Duration::from_secs(1),
         extra_args: Vec::new(),
         sfu_args: Vec::new(),
-        rec: None,
+        launch: Vec::new(),
     };
     let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true, api_key: None };
     let s = Supervisor::new(&[log], cfg, tx);

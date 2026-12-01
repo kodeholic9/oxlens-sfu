@@ -89,6 +89,7 @@ pub fn room_with(id: &str, capacity: u32) -> Arc<Room> {
         epoch: s.epoch.clone(),
         floor: Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     }));
     assert!(fresh, "stand check — room {id} is new in the room set");
     r

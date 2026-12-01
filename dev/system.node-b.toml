@@ -55,6 +55,15 @@ hidden_allowed = true
 ops_allowed = false
 hook_allowed = false
 
+[[hub.auth.api_keys]]
+key = "ox_k_bot"
+secret = "ox_s_bot"
+name = "bot"
+participant_types = [2]
+hidden_allowed = false
+ops_allowed = false
+hook_allowed = false
+
 [[unit]]
 id = "log-node-b"
 kind = "inproc"
@@ -77,6 +86,15 @@ role = "rec"
 addr = "127.0.0.1:50162"
 cmd = ["./target/debug/oxtapd", "--grpc-listen", "127.0.0.1:50162"]
 api_key = "ox_k_rec"
+
+[[unit]]
+id = "bot-node-b"
+kind = "process"
+order = 3
+role = "bot"
+addr = "127.0.0.1:50262"
+cmd = ["./target/debug/oxbotd", "--grpc-listen", "127.0.0.1:50262"]
+api_key = "ox_k_bot"
 
 [data]
 root = "/tmp/oxlens/data"

@@ -129,7 +129,7 @@ fn user_media(u: &str) -> Result<Value, Failure> {
     }]}))
 }
 
-fn forced(p: &Arc<Peer>, room: &str, cause: AffiliationEventCause) {
+pub(crate) fn forced(p: &Arc<Peer>, room: &str, cause: AffiliationEventCause) {
     let a = crate::aff::affiliation(p);
     let body = RoomEventBody::Affiliation { room_id: room.to_string(), affiliation: a, cause };
     super::user_notice(&p.user, Op::RoomEvent, &body, Some(room));
@@ -154,16 +154,7 @@ fn destroy(rid: &str, body: &Value) -> Result<Value, Failure> {
         return Err(Code::PreconditionFailed.failure().with_details(json!({ "expected": want, "actual": have })));
     }
     room.close();
-    let mut notified = 0u32;
-    for u in room.users() {
-        if let Some(p) = s.peer(&u) {
-            crate::gc::leave(&p, rid, Why::Destroy, false);
-            forced(&p, rid, AffiliationEventCause::RoomClosed);
-            notified += 1;
-        } else {
-            room.remove(&u);
-        }
-    }
+    let notified = super::rooms::send_out(&room);
     let r = room.clone();
     super::spawn(async move { super::rooms::destroy_room(&r, "OP-PATH-ADMIN-ROOMS-ROOM-ID-DESTROY", "destroy").await });
     Ok(json!({ "room_id": rid, "destroyed": true, "notified": notified }))

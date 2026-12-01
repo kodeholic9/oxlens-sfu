@@ -50,7 +50,7 @@ fn no_path_reaps_a_peer_for_media_silence() {
         "ops/rooms.rs leave",
         "ops/rooms.rs session_gone",
         "ops/admin.rs reap",
-        "ops/admin.rs destroy",
+        "ops/rooms.rs send_out",
         "ops/timers.rs home_lost",
     ]
     .into_iter()

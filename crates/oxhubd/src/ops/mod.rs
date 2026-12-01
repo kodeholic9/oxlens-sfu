@@ -112,6 +112,10 @@ async fn answer(hub: &Arc<Hub>, q: Query) {
             let user = String::from_utf8_lossy(&payload).to_string();
             serde_json::to_vec(&admin::probe_local(hub, &user).await).unwrap_or_default()
         }
+        "bot" => match Envelope::decode(&payload) {
+            Ok(env) => crate::room::bot::local_unit(&hub.sup, &env).await.encode(),
+            Err(_) => Reply::fail(Code::InvalidPayload).encode(),
+        },
         crate::chat::FANOUT_WHAT => ses::deliver_chat(&hub.ses, &payload).await,
         common::talk::WHAT => ses::talk(&hub.ses, &payload).await,
         crate::hook::zgate::send::WHAT => crate::hook::zgate::send::serve_ext(hub.hook.zgate.get(), &payload).await,

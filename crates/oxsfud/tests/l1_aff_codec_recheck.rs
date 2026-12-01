@@ -26,6 +26,7 @@ fn vp8_room(id: &str) -> Arc<Room> {
         epoch: s.epoch.clone(),
         floor: Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     }));
     assert!(fresh, "stand check — room {id} is new");
     r

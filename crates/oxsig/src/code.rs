@@ -14,6 +14,7 @@ pub enum Code {
     CodecMismatch,
     FieldConflict,
     ProtocolError,
+    UnknownMethod,
     NotBound,
     TokenInvalid,
     TokenExpired,
@@ -40,6 +41,8 @@ pub enum Code {
     RefDeleted,
     NotRefSender,
     RecNotFound,
+    BotNotJoined,
+    NotBotRoom,
     RoomFull,
     TrackLimit,
     QuotaExceeded,
@@ -53,6 +56,8 @@ pub enum Code {
     SfuError,
     InternalError,
     ServerShutdown,
+    BotTimeout,
+    BotError,
 }
 
 pub const RETIRED: &[u16] = &[2007, 3003, 3007];
@@ -67,6 +72,7 @@ impl Code {
         Code::CodecMismatch,
         Code::FieldConflict,
         Code::ProtocolError,
+        Code::UnknownMethod,
         Code::NotBound,
         Code::TokenInvalid,
         Code::TokenExpired,
@@ -93,6 +99,8 @@ impl Code {
         Code::RefDeleted,
         Code::NotRefSender,
         Code::RecNotFound,
+        Code::BotNotJoined,
+        Code::NotBotRoom,
         Code::RoomFull,
         Code::TrackLimit,
         Code::QuotaExceeded,
@@ -106,6 +114,8 @@ impl Code {
         Code::SfuError,
         Code::InternalError,
         Code::ServerShutdown,
+        Code::BotTimeout,
+        Code::BotError,
     ];
 
     pub fn num(self) -> u16 {
@@ -130,6 +140,7 @@ impl Code {
             Code::CodecMismatch => (1006, "CODEC_MISMATCH", Some(true)),
             Code::FieldConflict => (1007, "FIELD_CONFLICT", Some(true)),
             Code::ProtocolError => (1008, "PROTOCOL_ERROR", Some(true)),
+            Code::UnknownMethod => (1009, "UNKNOWN_METHOD", Some(true)),
             Code::NotBound => (2001, "NOT_BOUND", Some(false)),
             Code::TokenInvalid => (2002, "TOKEN_INVALID", Some(true)),
             Code::TokenExpired => (2003, "TOKEN_EXPIRED", Some(false)),
@@ -156,6 +167,8 @@ impl Code {
             Code::RefDeleted => (3017, "REF_DELETED", Some(true)),
             Code::NotRefSender => (3018, "NOT_REF_SENDER", Some(true)),
             Code::RecNotFound => (3019, "REC_NOT_FOUND", Some(true)),
+            Code::BotNotJoined => (3020, "BOT_NOT_JOINED", Some(false)),
+            Code::NotBotRoom => (3021, "NOT_BOT_ROOM", Some(true)),
             Code::RoomFull => (4001, "ROOM_FULL", Some(false)),
             Code::TrackLimit => (4002, "TRACK_LIMIT", Some(false)),
             Code::QuotaExceeded => (4003, "QUOTA_EXCEEDED", Some(false)),
@@ -169,6 +182,8 @@ impl Code {
             Code::SfuError => (5002, "SFU_ERROR", Some(false)),
             Code::InternalError => (5003, "INTERNAL_ERROR", Some(false)),
             Code::ServerShutdown => (5004, "SERVER_SHUTDOWN", None),
+            Code::BotTimeout => (5005, "BOT_TIMEOUT", Some(false)),
+            Code::BotError => (5006, "BOT_ERROR", Some(false)),
         }
     }
 

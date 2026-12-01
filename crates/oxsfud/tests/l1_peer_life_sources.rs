@@ -18,7 +18,7 @@ fn only_room_leave_and_session_events_end_a_peer_never_media_silence() {
         "gc/mod.rs::leave",
         "gc/mod.rs::evict",
         "ops/admin.rs::reap",
-        "ops/admin.rs::destroy",
+        "ops/rooms.rs::send_out",
         "ops/rooms.rs::join",
         "ops/rooms.rs::back_out",
         "ops/rooms.rs::leave",

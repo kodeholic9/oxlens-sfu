@@ -20,6 +20,7 @@ fn room(unused: u32, departure: u32) -> Arc<Room> {
         epoch: "ep-1".into(),
         floor: Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     })
 }
 

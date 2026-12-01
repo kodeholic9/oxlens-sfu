@@ -37,6 +37,61 @@ pub struct System {
 pub const REC_KEEP_DAYS_DEFAULT: u32 = 30;
 pub const ROLE_REC: &str = "rec";
 pub const REC_KINDS_PATH: &str = "unit/record_kinds";
+pub const ROLE_BOT: &str = "bot";
+pub const BOT_KINDS_PATH: &str = "unit/bot_kinds";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RoomUnit {
+    Rec,
+    Bot,
+}
+
+impl RoomUnit {
+    pub const ALL: [RoomUnit; 2] = [RoomUnit::Rec, RoomUnit::Bot];
+
+    pub fn of(role: &str) -> Option<RoomUnit> {
+        RoomUnit::ALL.into_iter().find(|r| r.role() == role)
+    }
+
+    pub fn role(self) -> &'static str {
+        match self {
+            RoomUnit::Rec => ROLE_REC,
+            RoomUnit::Bot => ROLE_BOT,
+        }
+    }
+
+    pub fn kinds_path(self) -> &'static str {
+        match self {
+            RoomUnit::Rec => REC_KINDS_PATH,
+            RoomUnit::Bot => BOT_KINDS_PATH,
+        }
+    }
+
+    pub fn participant_type(self) -> u8 {
+        match self {
+            RoomUnit::Rec => 1,
+            RoomUnit::Bot => 2,
+        }
+    }
+
+    pub fn needs_hidden(self) -> bool {
+        match self {
+            RoomUnit::Rec => true,
+            RoomUnit::Bot => false,
+        }
+    }
+
+    pub fn account_fits(self, acc: &ApiKey) -> bool {
+        acc.participant_types.contains(&self.participant_type()) && (!self.needs_hidden() || acc.hidden_allowed)
+    }
+
+    pub fn writes_files(self) -> bool {
+        match self {
+            RoomUnit::Rec => true,
+            RoomUnit::Bot => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -459,28 +514,34 @@ impl System {
             if u.kind == UnitKind::Process && u.cmd.is_empty() {
                 return Err(SystemError(format!("unit {} process 인데 cmd 가 없다", u.id)));
             }
-            if u.role == ROLE_REC && u.kind != UnitKind::Process {
-                return Err(SystemError(format!("unit {} role = rec 는 kind = process 다", u.id)));
+            if let Some(r) = RoomUnit::of(&u.role)
+                && u.kind != UnitKind::Process
+            {
+                return Err(SystemError(format!("unit {} role = {} 는 kind = process 다", u.id, r.role())));
             }
         }
-        if self.unit.iter().any(|u| u.role == ROLE_REC && u.enabled) && self.data_root().is_none() {
+        if self.unit.iter().any(|u| RoomUnit::of(&u.role).is_some_and(RoomUnit::writes_files) && u.enabled) && self.data_root().is_none() {
             return Err(SystemError("role = rec 유닛이 있는데 [data] root 가 없다".into()));
         }
         for u in &self.unit {
-            if u.role != ROLE_REC && u.api_key.is_some() {
-                return Err(SystemError(format!("unit {} — api_key 는 rec 유닛만 읽는다", u.id)));
-            }
-            if u.role != ROLE_REC || !u.enabled {
+            let Some(r) = RoomUnit::of(&u.role) else {
+                if u.api_key.is_some() {
+                    return Err(SystemError(format!("unit {} — api_key 는 rec · bot 유닛만 읽는다", u.id)));
+                }
+                continue;
+            };
+            if !u.enabled {
                 continue;
             }
             let Some(key) = u.api_key.as_deref() else {
-                return Err(SystemError(format!("unit {} — rec 유닛에 녹음 계정 api_key 가 없다", u.id)));
+                return Err(SystemError(format!("unit {} — {} 유닛에 계정 api_key 가 없다", u.id, r.role())));
             };
             let Some(acc) = self.hub.auth.api_keys.iter().find(|k| k.key == key) else {
                 return Err(SystemError(format!("unit {} — api_key {key:?} 가 계정 목록에 없다", u.id)));
             };
-            if !acc.participant_types.contains(&1) || !acc.hidden_allowed {
-                return Err(SystemError(format!("unit {} — 녹음 계정 {key:?} 는 participant_types 에 1 · hidden_allowed 가 있어야 한다", u.id)));
+            if !r.account_fits(acc) {
+                let need = if r.needs_hidden() { format!("participant_types 에 {} · hidden_allowed", r.participant_type()) } else { format!("participant_types 에 {}", r.participant_type()) };
+                return Err(SystemError(format!("unit {} — {} 유닛 계정 {key:?} 는 {need} 가 있어야 한다", u.id, r.role())));
             }
         }
         for k in &self.hub.auth.api_keys {
@@ -541,8 +602,16 @@ impl System {
     }
 
     pub fn rec_account(&self) -> Option<&ApiKey> {
-        let key = self.unit.iter().find(|u| u.role == ROLE_REC && u.enabled)?.api_key.as_deref()?;
+        self.unit_account(RoomUnit::Rec)
+    }
+
+    pub fn unit_account(&self, r: RoomUnit) -> Option<&ApiKey> {
+        let key = self.unit.iter().find(|u| u.role == r.role() && u.enabled)?.api_key.as_deref()?;
         self.hub.auth.api_keys.iter().find(|k| k.key == key)
+    }
+
+    pub fn has_unit(&self, r: RoomUnit) -> bool {
+        self.unit.iter().any(|u| u.role == r.role())
     }
 
     pub fn data_root(&self) -> Option<&str> {
@@ -699,6 +768,29 @@ mod tests {
         }
         let off = format!("{MIN}{}enabled = false\n", unit("rec", None));
         assert!(System::parse(&off).is_ok_and(|s| s.rec_account().is_none()), "a disabled rec unit is not read for an account");
+    }
+
+    #[test]
+    fn a_bot_unit_names_its_bot_account() {
+        let acct = |pts: &str| format!("[[hub.auth.api_keys]]\nkey = \"ox_k_bot\"\nsecret = \"bot-secret\"\nparticipant_types = {pts}\nhidden_allowed = false\n");
+        let unit = |role: &str, kind: &str, key: Option<&str>| {
+            let k = key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default();
+            format!("[[unit]]\nid = \"u-{role}\"\nkind = \"{kind}\"\norder = 3\nrole = \"{role}\"\ncmd = [\"x\"]\n{k}")
+        };
+        let ok = System::parse(&format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", Some("ox_k_bot")))).expect("정:IMPL-CFG-SYSTEM-FILE bot 유닛 칸 api_key = 봇 계정 · [data] 없이 선다");
+        assert_eq!(ok.unit_account(RoomUnit::Bot).map(|a| (a.key.as_str(), a.secret.as_str())), Some(("ox_k_bot", "bot-secret")), "정:IMPL-OPS-BOT-UNIT 신원");
+        assert!(ok.has_unit(RoomUnit::Bot) && !ok.has_unit(RoomUnit::Rec));
+        for (why, text) in [
+            ("bot 유닛에 api_key 가 없음", format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", None))),
+            ("api_key 가 계정 목록에 없음", format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", Some("ox_k_other")))),
+            ("봇 계정에 participant_type 2 가 없음", format!("{MIN}{}{}", acct("[0, 1]"), unit("bot", "process", Some("ox_k_bot")))),
+            ("bot 유닛이 process 가 아님", format!("{MIN}{}{}", acct("[2]"), unit("bot", "inproc", Some("ox_k_bot")))),
+        ] {
+            assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 봇 계정의 기동 실패 — {why}");
+        }
+        assert_eq!(RoomUnit::of("bot"), Some(RoomUnit::Bot));
+        assert_eq!(RoomUnit::Bot.kinds_path(), BOT_KINDS_PATH);
+        assert_eq!(RoomUnit::of("sfu"), None);
     }
 
     #[test]

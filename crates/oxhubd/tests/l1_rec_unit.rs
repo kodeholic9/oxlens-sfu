@@ -27,7 +27,7 @@ fn sup(units: &[Unit]) -> std::sync::Arc<Supervisor> {
         hello_timeout: Duration::from_secs(1),
         extra_args: Vec::new(),
         sfu_args: Vec::new(),
-        rec: None,
+        launch: Vec::new(),
     };
     let s = Supervisor::new(units, cfg, tx);
     s.mark_state(Role::Bus, UnitState::Running, "l1");

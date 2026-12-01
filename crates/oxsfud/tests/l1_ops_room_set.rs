@@ -45,6 +45,7 @@ fn fresh(id: &str) -> Arc<Room> {
         epoch: sfu().epoch.clone(),
         floor: Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     })
 }
 

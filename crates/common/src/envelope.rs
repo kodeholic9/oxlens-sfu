@@ -142,6 +142,19 @@ pub struct Home {
     pub inst: String,
 }
 
+pub const UNIT_COMMAND_PATH: &str = "unit/command";
+pub const BOT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub const BOT_COMMAND_MAX_BYTES: usize = 15_360;
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UnitCommand {
+    pub room_id: String,
+    pub caller: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Claims {
     pub participant_type: u8,
@@ -285,7 +298,7 @@ mod tests {
 
     #[test]
     fn material_marker_and_shape() {
-        let room = RoomSummary { room_id: "r1".into(), name: "r1".into(), capacity: 10, user_count: 0, created_at: 1, rec: false, record: Vec::new() };
+        let room = RoomSummary { room_id: "r1".into(), name: "r1".into(), capacity: 10, user_count: 0, created_at: 1, rec: false, record: Vec::new(), bot: None };
         let m = Material::RoomCreated(room);
         let n = m.notice("r1", "e1");
         assert_eq!(n.op, 0xF001, "정:RULE-BUS-EVENTS hub 만 읽는 갈래 — 재료 표지 0xF001");
@@ -299,7 +312,7 @@ mod tests {
         let other = Notice { op: 0xF002, body: v, exclude: Vec::new(), room_id: None, sfu_id: None };
         assert_eq!(Material::of_notice(&other), None, "정:RULE-BUS-EVENTS — 구간의 다른 번호는 재료가 아님");
         for (m, name) in [
-            (Material::RoomClosed(RoomSummary { room_id: "r".into(), name: "r".into(), capacity: 1, user_count: 0, created_at: 0, rec: false, record: Vec::new() }), "room_closed"),
+            (Material::RoomClosed(RoomSummary { room_id: "r".into(), name: "r".into(), capacity: 1, user_count: 0, created_at: 0, rec: false, record: Vec::new(), bot: None }), "room_closed"),
             (Material::FloorRevoked(FloorRevoke { cause: 1, reason: None, room: "r".into() }), "floor_revoked"),
         ] {
             assert_eq!(m.name(), name);

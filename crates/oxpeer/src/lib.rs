@@ -36,3 +36,4 @@ pub use api::{floor, new_msg_id, ChatSource, Client, Config, Duplex, Event, Even
 pub use error::{Category, Error};
 pub use token::{issue_token, issue_token_with_root};
 pub use generated::session_client::{LADDER as SESSION_LADDER, Ladder};
+pub use generated::ws_wire::Source as TrackSource;

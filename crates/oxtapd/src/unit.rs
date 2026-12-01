@@ -80,7 +80,7 @@ pub async fn main_with(registry: Registry) -> ! {
     std::process::exit(run(a, registry).await);
 }
 
-enum RoomCmd {
+pub enum RoomCmd {
     Up(String),
     Down(String),
     BusGone,
@@ -254,7 +254,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
     code
 }
 
-async fn discover(bus: &Bus, tx: mpsc::UnboundedSender<RoomCmd>) -> Result<(), String> {
+pub async fn discover(bus: &Bus, tx: mpsc::UnboundedSender<RoomCmd>) -> Result<(), String> {
     let mut sub = bus.rooms().await?;
     let keys = bus.keys.clone();
     tokio::spawn(async move {

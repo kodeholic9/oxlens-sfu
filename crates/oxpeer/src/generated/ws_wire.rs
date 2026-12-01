@@ -36,6 +36,7 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (1006, "CODEC_MISMATCH", Some(true)),
     (1007, "FIELD_CONFLICT", Some(true)),
     (1008, "PROTOCOL_ERROR", Some(true)),
+    (1009, "UNKNOWN_METHOD", Some(true)),
     (2001, "NOT_BOUND", Some(false)),
     (2002, "TOKEN_INVALID", Some(true)),
     (2003, "TOKEN_EXPIRED", Some(false)),
@@ -62,6 +63,8 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (3017, "REF_DELETED", Some(true)),
     (3018, "NOT_REF_SENDER", Some(true)),
     (3019, "REC_NOT_FOUND", Some(true)),
+    (3020, "BOT_NOT_JOINED", Some(false)),
+    (3021, "NOT_BOT_ROOM", Some(true)),
     (4001, "ROOM_FULL", Some(false)),
     (4002, "TRACK_LIMIT", Some(false)),
     (4003, "QUOTA_EXCEEDED", Some(false)),
@@ -75,6 +78,8 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (5002, "SFU_ERROR", Some(false)),
     (5003, "INTERNAL_ERROR", Some(false)),
     (5004, "SERVER_SHUTDOWN", None),
+    (5005, "BOT_TIMEOUT", Some(false)),
+    (5006, "BOT_ERROR", Some(false)),
 ];
 pub const RETIRED: &[u16] = &[2007, 3003, 3007];
 
@@ -355,6 +360,8 @@ pub struct RoomSummary {
     pub created_at: u64,
     pub rec: bool,
     pub record: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// ROOM.type.MemberInfo — `MemberInfo` (§[ROOM.type.MemberInfo])
@@ -491,6 +498,8 @@ pub struct CreateRoomReq {
     pub media_codecs: Option<MediaCodecs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// ROOM.http.CREATE_ROOM.res — POST /rooms 방 생성
@@ -501,6 +510,8 @@ pub struct CreateRoomRes {
     pub capacity: u32,
     pub created_at: u64,
     pub record: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
     pub media_codecs: MediaCodecs,
 }
 
@@ -529,10 +540,33 @@ pub struct GetRoomRes {
     pub me: Option<MemberInfo>,
     pub created_at: u64,
     pub record: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
     pub media_codecs: MediaCodecs,
     pub version: Version,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracks: Option<Vec<TrackEntry>>,
+}
+
+/// ROOM.http.BOT_COMMAND.params — POST /rooms/{room_id}/bot 봇 명령
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotCommandParams {
+    pub room_id: String,
+}
+
+/// ROOM.http.BOT_COMMAND.req — POST /rooms/{room_id}/bot 봇 명령
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotCommandReq {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
+}
+
+/// ROOM.http.BOT_COMMAND.res — POST /rooms/{room_id}/bot 봇 명령
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotCommandRes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
 }
 
 /// SES.http.TOKEN.req — POST /auth/token 토큰 발급

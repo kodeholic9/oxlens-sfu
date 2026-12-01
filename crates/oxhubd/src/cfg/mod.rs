@@ -1,12 +1,14 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · model: claude-opus-5-5
+// spec: v1.14 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-OPS-BOT-UNIT · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · model: claude-opus-5-5
 //! hub 의 값 — 인자(strict) · 시스템 파일 · 정책 파일을 한 번 읽어 최종값으로 · 배너 칸은 출처 이름 그대로.
 
 use std::path::PathBuf;
 
 use common::args::Args;
 use common::policy::Policy;
-use common::system::System;
+use common::system::{RoomUnit, System};
+
+use crate::ops::supervisor::UnitLaunch;
 
 pub const ARGS: &[&str] = &["system", "policy", "id", "build", "listen", "log-dir", "log-socket"];
 
@@ -81,13 +83,23 @@ impl HubCfg {
     }
 
     pub fn rec_args(&self) -> Vec<String> {
+        self.unit_args(RoomUnit::Rec)
+    }
+
+    pub fn launches(&self) -> Vec<UnitLaunch> {
+        RoomUnit::ALL.into_iter().map(|unit| UnitLaunch { unit, args: self.unit_args(unit) }).collect()
+    }
+
+    pub fn unit_args(&self, ru: RoomUnit) -> Vec<String> {
         let mut a = vec!["--system".to_string(), self.system_path.display().to_string()];
-        if let Some(r) = self.system.data_root() {
-            a.push("--data-root".into());
-            a.push(r.to_string());
+        if ru.writes_files() {
+            if let Some(r) = self.system.data_root() {
+                a.push("--data-root".into());
+                a.push(r.to_string());
+            }
+            a.push("--rec-keep-days".into());
+            a.push(self.system.rec_keep_days().to_string());
         }
-        a.push("--rec-keep-days".into());
-        a.push(self.system.rec_keep_days().to_string());
         let sv = &self.system.supervisor;
         a.push("--backoff-ms".into());
         a.push(sv.backoff_ms.iter().map(u64::to_string).collect::<Vec<_>>().join(","));

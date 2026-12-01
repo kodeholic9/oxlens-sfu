@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::handle::Ctx;
 use crate::gc::Why;
 use crate::link::{Peer, Role, Transport};
-use crate::room::{Member, PERMANENT, Room, RoomInit};
+use crate::room::{Member, PERMANENT, Purpose, Refusal, Room, RoomInit, Seat};
 use crate::sub::Table;
 
 pub const MAX_ROOMS: usize = 20;
@@ -146,8 +146,10 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         }
     }
     let hidden = c.hidden();
-    if !rejoin && room.full_for(hidden) {
-        return Err(Code::RoomFull.failure().with_details(serde_json::json!({ "capacity": room.capacity })));
+    let participant_type = c.claims.as_ref().map(|k| k.participant_type).unwrap_or_default();
+    if !rejoin && let Seat::Full { capacity, why } = room.seat_for(hidden, participant_type) {
+        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-JOIN", room = %room.id, user = %c.user, "in.why" = why, capacity, "join refused — room full");
+        return Err(Code::RoomFull.failure().with_details(serde_json::json!({ "capacity": capacity })));
     }
     let existing = s.peer(&c.user);
     if let Some(p) = &existing
@@ -193,10 +195,16 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         metadata: claims.metadata.clone(),
         permission: Permission::default(),
     };
-    if let Err(code) = room.join(member, claims.permission) {
+    if let Err(refused) = room.join(member, claims.permission) {
         back_out(&peer, &req.room_id);
-        let f = code.failure();
-        return Err(if code == Code::RoomFull { f.with_details(serde_json::json!({ "capacity": room.capacity })) } else { f });
+        let f = refused.code().failure();
+        return Err(match refused {
+            Refusal::Full { capacity, why } => {
+                tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-JOIN", room = %room.id, user = %c.user, "in.why" = why, capacity, "join refused at registration — room full");
+                f.with_details(serde_json::json!({ "capacity": capacity }))
+            }
+            Refusal::Closed | Refusal::Internal => f,
+        });
     }
     super::media::resync_peer(&peer, false);
     let me = room.member(&c.user).ok_or_else(|| Code::InternalError.failure())?;
@@ -330,7 +338,7 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
     let req: CreateRoomReq = parse(&env.body)?;
     let id = req.room_id.clone().filter(|x| !x.is_empty()).ok_or_else(|| Code::MissingField.failure().with_message("room_id"))?;
     if let Some(r) = s.rooms.get(&id) {
-        return ok(&CreateRoomRes { room_id: r.id.clone(), name: r.name.clone(), capacity: r.capacity, created_at: r.created_at, record: r.record.clone(), media_codecs: r.media_codecs.clone() });
+        return ok(&created(&r));
     }
     let codecs = crate::trk::resolve_room_codecs(req.media_codecs.as_ref())
         .ok_or_else(|| Code::CodecRequired.failure().with_details(json!({ "supported": crate::trk::supported_list() })))?;
@@ -346,6 +354,7 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
         epoch: s.epoch.clone(),
         floor: crate::flr::core::Floor::new(s.policy.floor.queue_max as usize, s.policy.floor.t2_stop_talking_secs as u32),
         record: req.record.clone().unwrap_or_default(),
+        purpose: Purpose::of(req.bot.as_deref()),
     });
     let (room, fresh) = s.rooms.insert(room);
     if fresh {
@@ -356,9 +365,16 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
             room.hold_token(t);
         }
         crate::bus::room_material(&room.id, &Material::RoomCreated(room.summary()));
-        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "room created");
+        match room.purpose.bot() {
+            Some(bot) => tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "in.bot" = %bot, "room created"),
+            None => tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "room created"),
+        }
     }
-    ok(&CreateRoomRes { room_id: room.id.clone(), name: room.name.clone(), capacity: room.capacity, created_at: room.created_at, record: room.record.clone(), media_codecs: room.media_codecs.clone() })
+    ok(&created(&room))
+}
+
+fn created(r: &Room) -> CreateRoomRes {
+    CreateRoomRes { room_id: r.id.clone(), name: r.name.clone(), capacity: r.capacity, created_at: r.created_at, record: r.record.clone(), bot: r.purpose.bot(), media_codecs: r.media_codecs.clone() }
 }
 
 pub fn get(env: &Envelope) -> Result<Value, Failure> {
@@ -377,6 +393,7 @@ pub fn get(env: &Envelope) -> Result<Value, Failure> {
         me,
         created_at: room.created_at,
         record: room.record.clone(),
+        bot: room.purpose.bot(),
         media_codecs: room.media_codecs.clone(),
         version: room.version(),
         tracks: if tracks { Some(tracks_of(&room)) } else { None },
@@ -393,6 +410,30 @@ pub fn list() -> Result<Value, Failure> {
     rooms.sort_by(|a, b| a.room_id.cmp(&b.room_id));
     let total = rooms.len() as u32;
     ok(&ListRoomsRes { rooms, total })
+}
+
+pub fn send_out(room: &Arc<Room>) -> u32 {
+    let Some(s) = super::sfu() else { return 0 };
+    let mut notified = 0u32;
+    for u in room.users() {
+        if let Some(p) = s.peer(&u) {
+            crate::gc::leave(&p, &room.id, Why::Destroy, false);
+            super::admin::forced(&p, &room.id, AffiliationEventCause::RoomClosed);
+            notified += 1;
+        } else {
+            room.remove(&u);
+        }
+    }
+    notified
+}
+
+pub async fn expire_room(room: &Arc<Room>) {
+    let left = room.users().len();
+    if left > 0 {
+        let sent = send_out(room);
+        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, left, sent, "room expired with members left — sent out");
+    }
+    destroy_room(room, "SV-IMPL-ROOM-LIFE", "ttl").await;
 }
 
 pub async fn destroy_room(room: &Arc<Room>, spec: &str, why: &str) {

@@ -56,6 +56,7 @@ pub(crate) enum Cmd {
     Publish(String, TrackSpec, Vec<mpsc::Receiver<OutFrame>>, PublishReply),
     Unpublish(u64),
     SetDuplex(u64, bool, oneshot::Sender<Result<(), Error>>),
+    SetMuted(u64, bool, oneshot::Sender<Result<(), Error>>),
     /// 송신 시계 — 게이트가 열린 뒤 첫 패킷이 나갔다
     RtpTx(u64),
     PttPress(String, u8, oneshot::Sender<Result<(), Error>>),
@@ -568,6 +569,7 @@ impl Core {
             Cmd::Publish(room, spec, frames, tx) => self.publish(room, spec, frames, tx),
             Cmd::Unpublish(id) => self.unpublish(id),
             Cmd::SetDuplex(id, half, tx) => self.set_duplex(id, half, tx),
+            Cmd::SetMuted(id, muted, tx) => self.set_muted(id, muted, tx),
             Cmd::RtpTx(id) => self.rtp_tx(id),
             Cmd::PttPress(room, p, tx) => {
                 let _ = tx.send(self.ptt_press(&room, p));
@@ -687,6 +689,7 @@ impl Core {
             Purpose::Publish { track, pid } => self.publish_reply(track, pid, o),
             Purpose::Unpublish => {}
             Purpose::TrackSet { track } => self.track_set_reply(track, o),
+            Purpose::Mute { track } => self.mute_reply(track, o),
             Purpose::Affiliation { server } => self.affiliation_reply(server, o),
             Purpose::Message { id } => self.message_reply(id, o),
         }

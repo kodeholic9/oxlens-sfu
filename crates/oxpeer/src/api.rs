@@ -335,6 +335,12 @@ impl LocalTrack {
     }
 
     /// 발행을 내린다(`LocalTrack.stop()`)
+    pub async fn set_muted(&self, muted: bool) -> Result<(), Error> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd.send(Cmd::SetMuted(self.id, muted, tx)).map_err(|_| Error::closed("CLOSED"))?;
+        rx.await.map_err(|_| Error::closed("CLOSED"))?
+    }
+
     pub fn unpublish(self) {
         let _ = self.cmd.send(Cmd::Unpublish(self.id));
     }

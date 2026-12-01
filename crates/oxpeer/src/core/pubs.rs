@@ -116,6 +116,7 @@ pub(crate) struct PubTrack {
     /// 마지막 거절 응답(앱에 실패 사유로 준다)
     fault: Option<Error>,
     dup_waiters: Vec<oneshot::Sender<Result<(), Error>>>,
+    mute_waiters: std::collections::VecDeque<oneshot::Sender<Result<(), Error>>>,
     /// 층마다 송신 시계
     pacers: Vec<AbortHandle>,
     /// 협상 이음매를 그 방이 다시 설 때까지 미뤘다(재구축 — 새 세션은 방보다 먼저 선다 · 20261108d)
@@ -307,6 +308,7 @@ impl Core {
             waiters: vec![tx],
             fault: None,
             dup_waiters: Vec::new(),
+            mute_waiters: std::collections::VecDeque::new(),
             pacers,
             nego_wait: false,
             tried: SsrcTry::First,
@@ -602,6 +604,38 @@ impl Core {
             Outcome::Transport | Outcome::Closed => return,
         };
         self.pub_enter(id, "setDuplexRes", |s| Some(pc::set_duplex_res(s, &m)), "TRACK_SET");
+    }
+
+    pub(super) fn set_muted(&mut self, id: u64, muted: bool, tx: oneshot::Sender<Result<(), Error>>) {
+        let Some(t) = self.pubs.get(&id) else {
+            let _ = tx.send(Err(Error::sdk("NO_TRACK", Category::State)));
+            return;
+        };
+        if t.half {
+            let _ = tx.send(Err(Error::sdk("STATE_HALF_DUPLEX_NO_MUTE", Category::State)));
+            return;
+        }
+        let (Some(tid), Some(join_id)) = (t.track_id.clone(), self.rooms.get(&t.room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string)) else {
+            let _ = tx.send(Err(Error::sdk("NOT_PUBLISHED", Category::State)));
+            return;
+        };
+        let req = TrackSetReq { room_id: t.room.clone(), join_id, track_id: Some(tid), ssrc: None, muted: Some(muted), duplex: None };
+        if let Some(t) = self.pubs.get_mut(&id) {
+            t.mute_waiters.push_back(tx);
+        }
+        self.request(Op::TrackSet, super::to_body(&req), Purpose::Mute { track: id });
+    }
+
+    pub(super) fn mute_reply(&mut self, id: u64, o: Outcome) {
+        let r = match o {
+            Outcome::Ok(_) => Ok(()),
+            Outcome::Fail(b) => Err(Error::from_failure(&b)),
+            Outcome::Expired => Err(Error::sdk("REQ_EXPIRED", Category::State)),
+            Outcome::Transport | Outcome::Closed => Err(Error::closed("CLOSED")),
+        };
+        if let Some(w) = self.pubs.get_mut(&id).and_then(|t| t.mute_waiters.pop_front()) {
+            let _ = w.send(r);
+        }
     }
 
     pub(super) fn set_duplex(&mut self, id: u64, half: bool, tx: oneshot::Sender<Result<(), Error>>) {

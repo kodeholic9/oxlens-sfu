@@ -134,13 +134,13 @@ pub async fn drops(hub: &Hub) -> Value {
     }
     let mut units = vec![mine];
     units.extend(per_sfu_unit(hub, "/admin/drops").await);
-    units.extend(per_rec_unit(hub, "/admin/drops").await);
+    units.extend(per_room_unit(hub, "/admin/drops").await);
     json!({ "units": units })
 }
 
-async fn per_rec_unit(hub: &Hub, path: &str) -> Vec<Value> {
+async fn per_room_unit(hub: &Hub, path: &str) -> Vec<Value> {
     let mut out = Vec::new();
-    for u in hub.sup.rec_units() {
+    for u in hub.sup.room_units() {
         if u.state() == UnitState::Disabled {
             continue;
         }

@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · 정:RULE-BUS-FATE · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-BUS-FAULTS · 운영:RULE-CTL-SUPERVISOR · 정:CAND-OPS-SUPERVISOR-DEFAULTS · 정:CAND-OPS-SHUTDOWN-NO-RESTART · 정:CAND-OPS-SUPERVISOR-EXTRA-TRANSITIONS · 정:CAND-OPS-ZENOH-UNIT-DOWN · 정:CAND-OPS-UNIT-STATE-LINE · 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-LOGGER · model: claude-opus-5-5
-//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(녹음 유닛도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 토큰은 넘기지 않는다 — 유닛이 시스템 파일의 녹음 계정으로 스스로 받는다) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다.
+// spec: v1.14 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · 정:RULE-BUS-FATE · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-BUS-FAULTS · 운영:RULE-CTL-SUPERVISOR · 정:CAND-OPS-SUPERVISOR-DEFAULTS · 정:CAND-OPS-SHUTDOWN-NO-RESTART · 정:CAND-OPS-SUPERVISOR-EXTRA-TRANSITIONS · 정:CAND-OPS-ZENOH-UNIT-DOWN · 정:CAND-OPS-UNIT-STATE-LINE · 정:IMPL-OPS-REC-UNIT · 정:IMPL-OPS-BOT-UNIT · 정:RULE-OPS-LOGGER · model: claude-opus-5-5
+//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(방 유닛 — 녹음 · 봇 — 도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 토큰은 넘기지 않는다 — 유닛이 시스템 파일의 제 계정으로 스스로 받는다 · 지원 종류는 `Running` 마다 그 유닛의 종류 경로로 읽는다) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::envelope::handle::handle_client::HandleClient;
 use common::envelope::handle::{CallReq, HelloReq};
 use common::envelope::{CallKind, Envelope, Reply};
-use common::system::{Unit, UnitKind};
+use common::system::{RoomUnit, Unit, UnitKind};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::bus::{Bus, Local};
@@ -48,9 +48,29 @@ pub enum Role {
     Bus,
     Sfu,
     Rec,
+    Bot,
 }
 
-pub struct RecLaunch {
+impl Role {
+    pub fn of_unit(role: &str) -> Role {
+        match RoomUnit::of(role) {
+            Some(RoomUnit::Rec) => Role::Rec,
+            Some(RoomUnit::Bot) => Role::Bot,
+            None => Role::Sfu,
+        }
+    }
+
+    pub fn room_unit(self) -> Option<RoomUnit> {
+        match self {
+            Role::Rec => Some(RoomUnit::Rec),
+            Role::Bot => Some(RoomUnit::Bot),
+            Role::Log | Role::Bus | Role::Sfu => None,
+        }
+    }
+}
+
+pub struct UnitLaunch {
+    pub unit: RoomUnit,
     pub args: Vec<String>,
 }
 
@@ -92,8 +112,10 @@ pub struct SupCfg {
     pub hello_timeout: Duration,
     pub extra_args: Vec<String>,
     pub sfu_args: Vec<String>,
-    pub rec: Option<RecLaunch>,
+    pub launch: Vec<UnitLaunch>,
 }
+
+type KindsRead = Arc<Mutex<Option<Vec<String>>>>;
 
 pub struct Supervisor {
     pub units: Vec<Arc<UnitHandle>>,
@@ -101,14 +123,21 @@ pub struct Supervisor {
     pub stopping: AtomicBool,
     pub node_declared: AtomicBool,
     pub fatal: mpsc::UnboundedSender<String>,
-    record_kinds: Arc<Mutex<Option<Vec<String>>>>,
+    kinds: [(RoomUnit, KindsRead); 2],
 }
 
-pub fn supported_kinds(has_rec_unit: bool, read: Option<&[String]>) -> Option<Vec<String>> {
-    match (has_rec_unit, read) {
+pub fn supported_kinds(has_unit: bool, read: Option<&[String]>) -> Option<Vec<String>> {
+    match (has_unit, read) {
         (false, _) => Some(Vec::new()),
         (true, Some(k)) => Some(k.to_vec()),
         (true, None) => None,
+    }
+}
+
+pub fn kinds_after(last: Option<Vec<String>>, got: Result<Vec<String>, String>) -> Option<Vec<String>> {
+    match got {
+        Ok(k) => Some(k),
+        Err(_) => last,
     }
 }
 
@@ -195,8 +224,7 @@ impl Supervisor {
         let mut rest: Vec<&Unit> = units_cfg.iter().filter(|u| u.role != "log").collect();
         rest.sort_by_key(|u| u.order);
         for u in rest {
-            let role = if u.role == common::system::ROLE_REC { Role::Rec } else { Role::Sfu };
-            units.push(mk(u.clone(), role));
+            units.push(mk(u.clone(), Role::of_unit(&u.role)));
         }
         Arc::new(Supervisor {
             units,
@@ -204,7 +232,7 @@ impl Supervisor {
             stopping: AtomicBool::new(false),
             node_declared: AtomicBool::new(false),
             fatal,
-            record_kinds: Arc::default(),
+            kinds: RoomUnit::ALL.map(|r| (r, KindsRead::default())),
         })
     }
 
@@ -220,14 +248,18 @@ impl Supervisor {
         self.units.iter().filter(|u| u.role == Role::Rec).cloned().collect()
     }
 
+    pub fn room_units(&self) -> Vec<Arc<UnitHandle>> {
+        self.units.iter().filter(|u| u.role.room_unit().is_some()).cloned().collect()
+    }
+
     pub fn process_units(&self) -> Vec<Arc<UnitHandle>> {
-        self.units.iter().filter(|u| matches!(u.role, Role::Sfu | Role::Rec)).cloned().collect()
+        self.units.iter().filter(|u| u.role == Role::Sfu || u.role.room_unit().is_some()).cloned().collect()
     }
 
     pub fn down_units(&self) -> Vec<String> {
         self.units
             .iter()
-            .filter(|u| u.role != Role::Rec)
+            .filter(|u| u.role.room_unit().is_none())
             .filter(|u| !matches!(u.state(), UnitState::Running | UnitState::Disabled))
             .map(|u| u.id.clone())
             .collect()
@@ -299,12 +331,12 @@ impl Supervisor {
         c.args(["--id", &self.cfg.node]);
         c.args(["--build", self.cfg.build_label.as_deref().unwrap_or("")]);
         c.args(&self.cfg.extra_args);
-        match u.role {
-            Role::Rec => {
-                let r = self.cfg.rec.as_ref()?;
-                c.args(&r.args);
+        match u.role.room_unit() {
+            Some(ru) => {
+                let l = self.cfg.launch.iter().find(|l| l.unit == ru)?;
+                c.args(&l.args);
             }
-            _ => {
+            None => {
                 c.args(&self.cfg.sfu_args);
             }
         }
@@ -406,7 +438,7 @@ impl Supervisor {
                 },
                 _ => None,
             };
-            if u.role == Role::Rec {
+            if let Some(ru) = u.role.room_unit() {
                 let Some((local, build)) = self.hello(&u).await else {
                     if let Some(mut c) = child {
                         let _ = c.start_kill();
@@ -423,7 +455,7 @@ impl Supervisor {
                     let _ = h.replace(local);
                 }
                 u.set(UnitState::Running, "hello");
-                self.read_kinds(&u);
+                self.read_kinds(&u, ru);
                 let outcome = self.supervise(&u, child, &mut rx, None).await;
                 if let Ok(mut h) = u.handle.lock() {
                     let _ = h.take();
@@ -552,18 +584,34 @@ impl Supervisor {
     }
 
     pub fn record_kinds(&self) -> Option<Vec<String>> {
-        let has_rec = self.units.iter().any(|u| u.role == Role::Rec);
-        let read = self.record_kinds.lock().ok().and_then(|g| g.clone());
-        supported_kinds(has_rec, read.as_deref())
+        self.kinds_of(RoomUnit::Rec)
     }
 
-    fn read_kinds(&self, u: &UnitHandle) {
+    pub fn bot_kinds(&self) -> Option<Vec<String>> {
+        self.kinds_of(RoomUnit::Bot)
+    }
+
+    pub fn kinds_of(&self, ru: RoomUnit) -> Option<Vec<String>> {
+        let has = self.units.iter().any(|u| u.role.room_unit() == Some(ru));
+        let read = self.kinds_store(ru).and_then(|s| s.lock().ok().and_then(|g| g.clone()));
+        supported_kinds(has, read.as_deref())
+    }
+
+    fn kinds_store(&self, ru: RoomUnit) -> Option<KindsRead> {
+        self.kinds.iter().find(|(r, _)| *r == ru).map(|(_, s)| s.clone())
+    }
+
+    fn read_kinds(&self, u: &UnitHandle, ru: RoomUnit) {
         let Some(mut client) = u.handle.lock().ok().and_then(|h| h.as_ref().map(|l| l.client.clone())) else { return };
+        let Some(store) = self.kinds_store(ru) else { return };
         let mut env = Envelope::new(CallKind::Admin);
         env.method = Some("GET".into());
-        env.path = Some(format!("/{}", common::system::REC_KINDS_PATH));
+        env.path = Some(format!("/{}", ru.kinds_path()));
         let id = u.id.clone();
-        let store = self.record_kinds.clone();
+        let (spec, read_msg, keep_msg) = match ru {
+            RoomUnit::Rec => ("SV-IMPL-OPS-REC-UNIT", "rec unit record kinds read", "rec unit record kinds not read"),
+            RoomUnit::Bot => ("SV-IMPL-OPS-BOT-UNIT", "bot unit bot kinds read", "bot unit bot kinds not read"),
+        };
         tokio::spawn(async move {
             let req = CallReq { envelope: env.encode() };
             let got = match tokio::time::timeout(crate::bus::LOCAL_CALL_TIMEOUT, client.call(req)).await {
@@ -575,14 +623,12 @@ impl Supervisor {
                 Ok(Err(e)) => Err(format!("call failed {:?}", e.code())),
                 Err(_) => Err("call timed out".to_string()),
             };
-            match got {
-                Ok(k) => {
-                    common::log::emit(common::log::Line::diag("SV-IMPL-OPS-REC-UNIT").key("unit", &id).key("kinds", k.join(",")).msg("rec unit record kinds read"));
-                    if let Ok(mut g) = store.lock() {
-                        let _ = g.replace(k);
-                    }
-                }
-                Err(w) => tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", unit = %id, "rec unit record kinds not read — {w} — the last read set stays"),
+            match &got {
+                Ok(k) => common::log::emit(common::log::Line::diag(spec).key("unit", &id).key("kinds", k.join(",")).msg(read_msg)),
+                Err(w) => tracing::warn!(kind = "diag", spec = spec, unit = %id, "{keep_msg} — {w} — the last read set stays"),
+            }
+            if let Ok(mut g) = store.lock() {
+                *g = kinds_after(g.take(), got);
             }
         });
     }

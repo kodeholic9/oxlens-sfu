@@ -1,0 +1,31 @@
+[package]
+name = "oxbotd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oxbotd"
+path = "src/main.rs"
+
+[dependencies]
+oxsig = { workspace = true }
+common = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tonic = { workspace = true }
+bytes = { workspace = true }
+oxpeer = { path = "../oxpeer" }
+oxtapd = { path = "../oxtapd" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -82,6 +82,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/auth/token", post(token))
         .route("/rooms", any(rooms))
         .route("/rooms/:room", any(room))
+        .route("/rooms/:room/bot", any(bot_command))
         .route("/rec/:space/:file", any(rec_file));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
     r.with_state(hub)
@@ -185,7 +186,8 @@ async fn rooms(State(hub): St, method: Method, headers: HeaderMap, body: Bytes) 
                 Ok(v) => v,
                 Err(_) => return cors(&hub, &headers, fail(Code::InvalidPayload.failure())),
             };
-            match crate::room::create(&hub.bus, &hub.policy, hub.sup.record_kinds().as_deref(), v).await {
+            let (record, bot) = (hub.sup.record_kinds(), hub.sup.bot_kinds());
+            match crate::room::create(&hub.bus, &hub.policy, crate::room::Supported { record: record.as_deref(), bot: bot.as_deref() }, v).await {
                 Ok(v) => (StatusCode::CREATED, axum::Json(v)).into_response(),
                 Err(f) => fail(f),
             }
@@ -220,6 +222,49 @@ async fn room(
                 Ok(v) => ok(v),
                 Err(f) => fail(f),
             }
+        }
+    };
+    cors(&hub, &headers, r)
+}
+
+async fn caller(hub: &Hub, headers: &HeaderMap) -> Result<String, Failure> {
+    let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    match who(hub, headers).await? {
+        Who::Session(u) => Ok(u),
+        Who::Bearer => {
+            let tok = bearer.ok_or_else(|| Code::TokenInvalid.failure())?;
+            hub.ses.accounts.verify_user(tok).map(|id| id.user_id).map_err(|c| c.failure())
+        }
+    }
+}
+
+pub fn bot_status(f: &Failure) -> u16 {
+    match Code::from_num(f.code) {
+        Some(Code::NotInRoom) => 403,
+        Some(Code::BotTimeout) => 504,
+        Some(Code::BotError) => 502,
+        _ => status_of(f.code).as_u16(),
+    }
+}
+
+async fn bot_command(State(hub): St, method: Method, Path(room): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if method == Method::OPTIONS {
+        return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
+    }
+    if method != Method::POST {
+        return cors(&hub, &headers, StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+    let done = async {
+        let user = caller(&hub, &headers).await?;
+        let req = crate::room::bot::parse(&body)?;
+        crate::room::bot::command(&hub.bus, &hub.sup, &room, &user, req).await
+    }
+    .await;
+    let r = match done {
+        Ok(res) => ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(f) => {
+            let st = bot_status(&f);
+            fail_status(st, f)
         }
     };
     cors(&hub, &headers, r)

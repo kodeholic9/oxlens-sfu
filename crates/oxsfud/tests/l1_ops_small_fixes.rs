@@ -507,6 +507,7 @@ fn t61_4_expiry_closes_in_the_same_step() {
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     });
     assert!(r.ttl_due(common::now_ms(), 5_000), "stand check — the empty room is due");
     assert!(r.join(member("a"), None).is_err(), "정:IMPL-ROOM-LIFE 정:IMPL-ROOM-JOIN a closed room refuses the registration");
@@ -552,6 +553,7 @@ fn t62_3_rejoin_flag_does_not_skip_capacity_for_one_not_in_the_roster() {
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     });
     r.join(member("x"), None).expect("x registered");
     assert!(r.join(member("u"), None).is_err(), "정:IMPL-ROOM-JOIN S-sym-IMPL-ROOM-JOIN-3 the registration of one not in the roster sees the full room");
@@ -575,6 +577,7 @@ fn t62_4_one_in_the_roster_and_hidden_are_not_counted() {
             epoch: "e".into(),
             floor: oxsfud::flr::core::Floor::new(10, 30),
             record: Vec::new(),
+            purpose: oxsfud::room::Purpose::Common,
         })
     };
     let r = mk("t624");
@@ -599,6 +602,7 @@ fn t62_5_registration_after_a_kick_announces_joined() {
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
         record: Vec::new(),
+        purpose: oxsfud::room::Purpose::Common,
     });
     r.join(member("u"), None).expect("registered");
     let again = r.version().seq;
@@ -733,14 +737,24 @@ fn t6_audit_registration_and_closing_owners() {
     let destroy: Vec<&Src> = src.iter().filter(|l| l.text.contains("destroy_room(") && !l.text.contains("fn destroy_room(")).collect();
     let mut by: Vec<&str> = destroy.iter().map(|l| l.func.as_str()).collect();
     by.sort();
-    if by != ["destroy", "sweep"] {
-        bad.push(format!("destroy_room is called by the admin destroy and the sweep: {:?}", destroy.iter().map(|l| at(l)).collect::<Vec<_>>()));
+    if by != ["destroy", "expire_room"] {
+        bad.push(format!("destroy_room is called by the admin destroy and the expiry: {:?}", destroy.iter().map(|l| at(l)).collect::<Vec<_>>()));
+    }
+    let expire: Vec<&Src> = src.iter().filter(|l| l.text.contains("expire_room(") && !l.text.contains("fn expire_room(")).collect();
+    if expire.iter().map(|l| l.func.as_str()).collect::<Vec<_>>() != ["sweep"] {
+        bad.push(format!("the expiry runs only after the sweep's ttl_due closed the room: {:?}", expire.iter().map(|l| at(l)).collect::<Vec<_>>()));
     }
     let d: Vec<&Src> = src.iter().filter(|l| l.file == "ops/admin.rs" && l.func == "destroy").collect();
     let close = d.iter().position(|l| l.text.contains(".close()"));
-    let users = d.iter().position(|l| l.text.contains(".users()"));
-    if !matches!((close, users), (Some(c), Some(u)) if c < u) {
-        bad.push(format!("the admin destroy closes the room before it reads the roster: close at {close:?} · users at {users:?}"));
+    let out = d.iter().position(|l| l.text.contains("send_out("));
+    if !matches!((close, out), (Some(c), Some(u)) if c < u) {
+        bad.push(format!("the admin destroy closes the room before it reads the roster to send it out: close at {close:?} · send_out at {out:?}"));
+    }
+    let readers: Vec<&Src> = src.iter().filter(|l| l.text.contains("send_out(") && !l.text.contains("fn send_out(")).collect();
+    let mut rby: Vec<&str> = readers.iter().map(|l| l.func.as_str()).collect();
+    rby.sort();
+    if rby != ["destroy", "expire_room"] {
+        bad.push(format!("the send-out of a closed room is called by the admin destroy and the expiry only: {:?}", readers.iter().map(|l| at(l)).collect::<Vec<_>>()));
     }
     assert!(bad.is_empty(), "정:IMPL-ROOM-JOIN 정:IMPL-ROOM-LIFE S-sym-IMPL-ROOM-JOIN-4 one registration owner · closing comes first: {bad:#?}");
 }

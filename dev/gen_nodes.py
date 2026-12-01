@@ -9,6 +9,7 @@
 포트 — hub HTTP 1974+i · sfu gRPC 50061+i · sfu UDP 20000+i · sfu TCP 20000+i(정:IMPL — TCP 전송로 · 설정됐을 때만 광고) · 버스 7447+i · 녹음 유닛 gRPC 50161+i(50071+i 는 용량 측정기 oxcap 몫 — 20261120 겹침)
 zenoh 입구 — node 마다 하나 · tls/127.0.0.1:{7547+i}(정:RULE-CHAT-EXT-SUB) · 시험용 PKI dev/pki(bash dev/gen_pki.sh) · 3rd 계정 ox_3rd(구독 "" · "talk" · 사실 "*" — zenoh 사실 구독)
 webhook — 3rd 계정 ox_hook(사실 "*")의 운반 · 수신처 = 2층 하네스의 수신 봇 http://127.0.0.1:19790/hook(정:RULE-HOOK-WEBHOOK · 하네스가 서버와 함께 띄운다)
+봇 유닛 — node 마다 하나(정:IMPL-OPS-BOT-UNIT · role = "bot" · Handle addr = --grpc-listen 50261+i · 봇 계정 ox_k_bot — 유닛이 이 계정으로 방마다 /auth/token 을 스스로 부른다)
 녹음 유닛 — node 마다 하나(정:IMPL-OPS-REC-UNIT · role = "rec" · Handle addr = --grpc-listen · 녹음 계정 ox_k_rec — 유닛이 이 계정으로 /auth/token 을 스스로 부른다) · [data] root = {DATA_ROOT} — 2층 하네스는 회차마다 이 자리를 ~/oxlens-data/runs/<회차 ID>/ 로 가리키는 링크로 바꾼다(20261118v §8)
 """
 import sys
@@ -72,6 +73,15 @@ participant_types = [1]
 hidden_allowed = true
 ops_allowed = false
 hook_allowed = false
+
+[[hub.auth.api_keys]]
+key = "ox_k_bot"
+secret = "ox_s_bot"
+name = "bot"
+participant_types = [2]
+hidden_allowed = false
+ops_allowed = false
+hook_allowed = false
 '''
 
 WEBHOOK_SINK = "http://127.0.0.1:19790/hook"
@@ -114,6 +124,15 @@ role = "rec"
 addr = "127.0.0.1:{50161 + i}"
 cmd = ["./target/debug/oxtapd", "--grpc-listen", "127.0.0.1:{50161 + i}"]
 api_key = "ox_k_rec"
+
+[[unit]]
+id = "bot-{me}"
+kind = "process"
+order = 3
+role = "bot"
+addr = "127.0.0.1:{50261 + i}"
+cmd = ["./target/debug/oxbotd", "--grpc-listen", "127.0.0.1:{50261 + i}"]
+api_key = "ox_k_bot"
 
 [data]
 root = "{DATA_ROOT}"

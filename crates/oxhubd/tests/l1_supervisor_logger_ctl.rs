@@ -20,7 +20,7 @@ async fn the_logger_unit_refuses_stop_kill_and_load_and_keeps_running() {
         hello_timeout: Duration::from_secs(1),
         extra_args: Vec::new(),
         sfu_args: Vec::new(),
-        rec: None,
+        launch: Vec::new(),
     };
     let log = Unit { id: "log".into(), kind: UnitKind::Inproc, order: 0, role: "log".into(), addr: None, cmd: Vec::new(), enabled: true, api_key: None };
     let s = Supervisor::new(&[log], cfg, tx);

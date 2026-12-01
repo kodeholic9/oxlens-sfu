@@ -44,7 +44,7 @@ fn the_node_token_stands_only_after_the_media_server_runs_and_ready_is_false_bef
         hello_timeout: Duration::from_secs(1),
         extra_args: Vec::new(),
         sfu_args: Vec::new(),
-        rec: None,
+        launch: Vec::new(),
     };
     let unit = Unit { id: "n1".into(), kind: UnitKind::Process, order: 3, role: "sfu".into(), addr: None, cmd: vec!["true".into()], enabled: true, api_key: None };
     let sv = Supervisor::new(&[unit], cfg, tx);

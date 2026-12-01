@@ -107,6 +107,7 @@ pub(crate) enum Purpose {
     Publish { track: u64, pid: i64 },
     Unpublish,
     TrackSet { track: u64 },
+    Mute { track: u64 },
     Affiliation { server: Option<String> },
     Message { id: u64 },
 }

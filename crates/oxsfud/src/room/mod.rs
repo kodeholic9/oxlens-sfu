@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-ROOM-LIFE · 정:IMPL-ROOM-DERIVED · 정:IMPL-ROOM-VERSION-ISSUE · 정:IMPL-ROOM-EMIT · 정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-HIDDEN · 연:ROOM.type.MemberInfo · 정:RULE-ROOM-SERVER-SCOPE · 연:RULE-ROOM-LISTENERS-IN-ROSTER · 연:RULE-ROOM-PARTICIPANT-TYPE · 정:RULE-DOC-SCOPE-SERVER · 정:IMPL-ROOM-JOIN · 정:IMPL-FWD-ROOM · 정:IMPL-FLR-LOCK · 정:RULE-BUS-PUBLIC · model: claude-opus-5-5
-//! 방 — 정체 · 명단(등록 기준 — 투명 포함) · 권한 오버라이드 표 · version(seq 증가와 통지 enqueue 를 한 임계 구역에서) · 수명(TTL 둘 · 영구 표지) · 발언권 판정 로직 · 집행 재료 · 슬롯 둘 · `room` 토큰. 방 집합은 넣기 · 빼기가 그 잠금 안에서 패킷 길의 방 → 슬롯 사본까지 고치고, 빼기는 그 방일 때만 뺀다.
+// spec: v1.6 · 정:IMPL-ROOM-LIFE · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-DERIVED · 정:IMPL-ROOM-VERSION-ISSUE · 정:IMPL-ROOM-EMIT · 정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-HIDDEN · 연:ROOM.type.MemberInfo · 정:RULE-ROOM-SERVER-SCOPE · 연:RULE-ROOM-LISTENERS-IN-ROSTER · 연:RULE-ROOM-PARTICIPANT-TYPE · 정:RULE-DOC-SCOPE-SERVER · 정:IMPL-ROOM-JOIN · 정:IMPL-FWD-ROOM · 정:IMPL-FLR-LOCK · 정:RULE-BUS-PUBLIC · model: claude-opus-5-5
+//! 방 — 정체 · 쓰임(보통 방 · 봇 방 — 봇 방은 사람 정원 하나 · 수명은 사람 등록만 센다) · 명단(등록 기준 — 투명 포함) · 정원 판정(순수 함수 `seat` — 입장 앞 판정 · 등록 임계 구역이 같은 것을 부른다) · 권한 오버라이드 표 · version(seq 증가와 통지 enqueue 를 한 임계 구역에서) · 수명(TTL 둘 · 영구 표지) · 발언권 판정 로직 · 집행 재료 · 슬롯 둘 · `room` 토큰. 방 집합은 넣기 · 빼기가 그 잠금 안에서 패킷 길의 방 → 슬롯 사본까지 고치고, 빼기는 그 방일 때만 뺀다.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,80 @@ use crate::fwd::SlotFan;
 
 pub const PERMANENT: u32 = u32::MAX;
 pub const SWEEP_MS: u64 = 5_000;
+pub const PERSON: u8 = 0;
+pub const BOT_ROOM_PEOPLE: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    Common,
+    Bot(String),
+}
+
+impl Purpose {
+    pub fn of(bot: Option<&str>) -> Purpose {
+        match bot.filter(|k| !k.is_empty()) {
+            Some(k) => Purpose::Bot(k.to_string()),
+            None => Purpose::Common,
+        }
+    }
+
+    pub fn bot(&self) -> Option<String> {
+        match self {
+            Purpose::Common => None,
+            Purpose::Bot(k) => Some(k.clone()),
+        }
+    }
+
+    pub fn keeps_alive(&self, participant_type: u8) -> bool {
+        match self {
+            Purpose::Common => true,
+            Purpose::Bot(_) => participant_type == PERSON,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seat {
+    Free,
+    Full { capacity: u32, why: &'static str },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Internal,
+    Closed,
+    Full { capacity: u32, why: &'static str },
+}
+
+impl Refusal {
+    pub fn code(self) -> Code {
+        match self {
+            Refusal::Internal => Code::InternalError,
+            Refusal::Closed => Code::RoomNotFound,
+            Refusal::Full { .. } => Code::RoomFull,
+        }
+    }
+}
+
+pub fn seat<'a>(purpose: &Purpose, capacity: u32, members: impl Iterator<Item = &'a Member>, hidden: bool, participant_type: u8) -> Seat {
+    if hidden {
+        return Seat::Free;
+    }
+    let (mut visible, mut people) = (0u32, 0u32);
+    for m in members.filter(|m| !m.hidden) {
+        visible += 1;
+        if m.participant_type == PERSON {
+            people += 1;
+        }
+    }
+    if visible >= capacity {
+        return Seat::Full { capacity, why: "capacity" };
+    }
+    match purpose {
+        Purpose::Bot(_) if participant_type == PERSON && people >= BOT_ROOM_PEOPLE => Seat::Full { capacity: BOT_ROOM_PEOPLE, why: "bot_room_people" },
+        _ => Seat::Free,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Member {
@@ -68,6 +142,7 @@ pub struct Room {
     pub departure_ttl: u32,
     pub media_codecs: MediaCodecs,
     pub record: Vec<String>,
+    pub purpose: Purpose,
     pub epoch: String,
     pub st: Mutex<RoomState>,
     pub floor: Mutex<Floor>,
@@ -86,6 +161,7 @@ pub struct RoomInit {
     pub epoch: String,
     pub floor: Floor,
     pub record: Vec<String>,
+    pub purpose: Purpose,
 }
 
 impl Room {
@@ -100,6 +176,7 @@ impl Room {
             departure_ttl: i.departure_ttl,
             media_codecs: i.media_codecs,
             record: i.record,
+            purpose: i.purpose,
             epoch: i.epoch,
             st: Mutex::new(RoomState { seq: 0, empty_since: now, ..Default::default() }),
             floor: Mutex::new(i.floor),
@@ -230,6 +307,7 @@ impl Room {
             created_at: self.created_at,
             rec: rec_of(s),
             record: self.record.clone(),
+            bot: self.purpose.bot(),
         }
     }
 
@@ -242,24 +320,29 @@ impl Room {
             .unwrap_or_default()
     }
 
-    pub fn full_for(&self, hidden: bool) -> bool {
-        !hidden && self.user_count() >= self.capacity
+    pub fn seat_for(&self, hidden: bool, participant_type: u8) -> Seat {
+        match self.st.lock() {
+            Ok(s) => seat(&self.purpose, self.capacity, s.members.values(), hidden, participant_type),
+            Err(_) => Seat::Free,
+        }
     }
 
-    pub fn join(&self, mut m: Member, token_perm: Option<Permission>) -> Result<u64, Code> {
-        let Ok(mut s) = self.st.lock() else { return Err(Code::InternalError) };
+    pub fn join(&self, mut m: Member, token_perm: Option<Permission>) -> Result<u64, Refusal> {
+        let Ok(mut s) = self.st.lock() else { return Err(Refusal::Internal) };
         if s.closed {
-            return Err(Code::RoomNotFound);
+            return Err(Refusal::Closed);
         }
         let fresh = !s.members.contains_key(&m.user);
-        if !m.hidden && fresh && s.members.values().filter(|x| !x.hidden).count() as u32 >= self.capacity {
-            return Err(Code::RoomFull);
+        if fresh && let Seat::Full { capacity, why } = seat(&self.purpose, self.capacity, s.members.values(), m.hidden, m.participant_type) {
+            return Err(Refusal::Full { capacity, why });
         }
         m.permission = s.overrides.get(&m.user).copied().or(token_perm).unwrap_or_default();
-        s.ever_joined = true;
-        s.empty_since = 0;
-        s.empty_ticks = 0;
-        s.empty_seen = false;
+        if self.purpose.keeps_alive(m.participant_type) {
+            s.ever_joined = true;
+            s.empty_since = 0;
+            s.empty_ticks = 0;
+            s.empty_seen = false;
+        }
         let notify = fresh && !m.hidden;
         let info = m.info();
         let user = m.user.clone();
@@ -317,7 +400,7 @@ impl Room {
 
     pub fn ttl_due(&self, now: u64, period_ms: u64) -> bool {
         let Ok(mut s) = self.st.lock() else { return false };
-        if !s.members.is_empty() {
+        if s.members.values().any(|m| self.purpose.keeps_alive(m.participant_type)) {
             s.empty_since = 0;
             s.empty_ticks = 0;
             s.empty_seen = false;

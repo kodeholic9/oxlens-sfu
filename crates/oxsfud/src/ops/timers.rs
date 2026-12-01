@@ -59,8 +59,8 @@ async fn sweep() {
     let Some(s) = super::sfu() else { return };
     let now = common::now_ms();
     for r in s.rooms.all() {
-        if r.registered() == 0 && r.ttl_due(now, SWEEP_MS) {
-            super::rooms::destroy_room(&r, "SV-IMPL-ROOM-LIFE", "ttl").await;
+        if r.ttl_due(now, SWEEP_MS) {
+            super::rooms::expire_room(&r).await;
         }
     }
 }
@@ -351,6 +351,7 @@ mod tests {
             epoch: "e".into(),
             floor: crate::flr::core::Floor::new(10, 30),
             record: Vec::new(),
+            purpose: crate::room::Purpose::Common,
         })
     }
 

@@ -103,8 +103,8 @@ fn the_entered_set_the_room_roster_and_the_floor_roster_never_part() {
     roster.dedup();
     assert_eq!(
         roster,
-        vec!["gc/mod.rs::leave".to_string(), "ops/admin.rs::destroy".to_string(), "ops/rooms.rs::join".to_string()],
-        "S-sym-RULE-AFF-ONE-SET-1 the room roster is written only on the join and leave paths (and the destroy sweep)"
+        vec!["gc/mod.rs::leave".to_string(), "ops/rooms.rs::join".to_string(), "ops/rooms.rs::send_out".to_string()],
+        "S-sym-RULE-AFF-ONE-SET-1 the room roster is written only on the join and leave paths (and the send-out of a closed room — admin destroy · bot room expiry)"
     );
     let aff: Vec<&str> = lines.iter().filter(|l| l.file == "aff/mod.rs" && l.func == "affiliation").map(|l| l.text.as_str()).collect();
     assert!(aff.iter().any(|t| t.contains("sub_rooms: p.rooms()")), "S-sym-RULE-AFF-ONE-SET-1 sub_rooms is answered from the entered set — no separate listen set: {aff:?}");

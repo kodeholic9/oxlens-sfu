@@ -2335,6 +2335,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxbotd"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "common",
+ "oxpeer",
+ "oxsig",
+ "oxtapd",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
+]
+
+[[package]]
 name = "oxhubd"
 version = "0.1.0"
 dependencies = [
