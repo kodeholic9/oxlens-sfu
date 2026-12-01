@@ -52,6 +52,8 @@ pub const MASS_JITTER_MS: i64 = 5000;
 pub const UNREACHABLE_AFTER: i64 = 3;
 /// 깨어남 판정 문턱
 pub const WAKE_DETECT_MS: i64 = 2000;
+/// 프레임 단위 측정(진단 — 송수신 인코딩 프레임 통과 변환 · 그려진 프레임)
+pub const FRAME_TAP: bool = true;
 /// diagnostics.stats 주기
 pub const STATS_INTERVAL_MS: i64 = 5000;
 /// 4단 문턱

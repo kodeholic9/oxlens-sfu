@@ -665,7 +665,7 @@ fn bot_diag(c: &Ctx, room: &str, pick: &[(&str, String)]) -> Result<(), String> 
     }
     let t0 = rows.first().map(|r| r.0).unwrap_or(0);
     for (t, node, l) in &rows {
-        println!("{}", diag_row(*t - t0.min(*t), node, l));
+        println!("{}", diag_row(*t - t0.min(*t), t0, node, l));
     }
     Ok(())
 }
@@ -706,7 +706,7 @@ fn bot_cell(b: &Value) -> String {
     out.join(" ")
 }
 
-pub fn person_cell(p: &Value) -> String {
+pub fn person_cell(p: &Value, t0: u64) -> String {
     let user = cell(&p["user_id"]);
     if let Some(e) = p.get("error") {
         return format!("{user}: 못 물음 {}", e);
@@ -730,7 +730,15 @@ pub fn person_cell(p: &Value) -> String {
             if let Some(sr) = t.get("media_source") {
                 x.push_str(&format!(" tx-lvl={} tx-e={}", short(&sr["audioLevel"]), short(&sr["totalAudioEnergy"])));
             }
+            if let Some(fr) = t.get("frames") {
+                x.push_str(&format!(" tx-f={}", frames_cell(fr)));
+            }
             f.push(x);
+        }
+        for t in arr(r, "pub_tracks").iter().filter(|t| t["kind"].as_str() == Some("video")) {
+            if let Some(fr) = t.get("frames") {
+                f.push(format!("tx-vf={}", frames_cell(fr)));
+            }
         }
         for t in arr(r, "sub_tracks") {
             match t["kind"].as_str() {
@@ -742,6 +750,12 @@ pub fn person_cell(p: &Value) -> String {
                         if pl.is_null() { "-".into() } else if pl["paused"].as_bool() == Some(true) { "paused".to_string() } else { "playing".to_string() },
                         short(&pl["muted"]), short(&pl["volume"]), short(&pl["ready_state"]), short(&pl["advancing"])
                     ));
+                    if t.get("insertedSamplesForDeceleration").is_some() || t.get("removedSamplesForAcceleration").is_some() {
+                        f.push(format!("neteq[dec={} acc={}]", short(&t["insertedSamplesForDeceleration"]), short(&t["removedSamplesForAcceleration"])));
+                    }
+                    if let Some(fr) = t.get("frames") {
+                        f.push(format!("rx-f={}", frames_cell(fr)));
+                    }
                 }
                 Some("video") => {
                     let vw = &t["view"];
@@ -751,6 +765,15 @@ pub fn person_cell(p: &Value) -> String {
                         "rx-v[{} dec={} el={} vis={} paused={} ask={}:{}]",
                         short(&t["track_id"]), short(&t["framesDecoded"]), short(&vw["elements"]), if vw.is_null() { "-".into() } else { vis.to_string() }, short(&t["paused"]), short(&ask["by"]), short(&ask["why"])
                     ));
+                    if t.get("freezeCount").is_some() {
+                        f.push(format!("freeze={}/{}s", short(&t["freezeCount"]), short(&t["totalFreezesDuration"])));
+                    }
+                    for rd in arr(vw, "items").iter().filter_map(|e| e.get("render")) {
+                        f.push(format!("paint[fps={} p95={} over66={} mt95={}]", short(&rd["fps"]), short(&rd["interval"]["p95"]), short(&rd["over66"]), short(&rd["media_interval"]["p95"])));
+                    }
+                    if let Some(fr) = t.get("frames") {
+                        f.push(format!("rx-vf={}", frames_cell(fr)));
+                    }
                 }
                 _ => {}
             }
@@ -767,12 +790,49 @@ pub fn person_cell(p: &Value) -> String {
             let sdk: Vec<String> = tr.iter().filter(|t| t["label"].as_str().is_some_and(|l| l.starts_with("SDK."))).map(|t| format!("{}:{}→{}({})", short(&t["label"]), short(&t["from"]), short(&t["to"]), short(&t["cause"]))).collect();
             f.push(format!("tr={}[{}]", tr.len(), sdk.join(" ")));
         }
+        for t in arr(r, "talks") {
+            f.push(talk_cell(t, t0));
+        }
+        for pa in arr(&r["network"], "paths") {
+            f.push(format!("path={}/{}→{} rtt={}", short(&pa["local"]["candidateType"]), short(&pa["local"]["protocol"]), short(&pa["remote"]["candidateType"]), short(&pa["currentRoundTripTime"])));
+        }
+        let pe = arr(r, "page_events");
+        if !pe.is_empty() {
+            f.push(format!("page[{}]", pe.iter().map(|e| format!("{}{}", short(&e["type"]), at_cell(&e["at"], t0))).collect::<Vec<_>>().join(" ")));
+        }
+        let ac = arr(r, "actions");
+        if !ac.is_empty() {
+            f.push(format!("act[{}]", ac.iter().map(|a| format!("{}#{}{}:{}", short(&a["method"]), short(&a["seq"]), at_cell(&a["at"], t0), short(&a["result"]))).collect::<Vec<_>>().join(" ")));
+        }
+        if let Some(h) = r.get("hardware") {
+            f.push(format!("hw[{} {} cores={} mem={} net={}]", short(&h["device"]["model"]), short(&h["device"]["platformVersion"]), short(&h["cores"]), short(&h["memory_gb"]), short(&h["connection"]["effectiveType"])));
+        }
         parts.push(format!("{user}: {}", f.join(" ")));
     }
     parts.join(" ; ")
 }
 
-fn diag_row(dt: u64, node: &str, l: &Value) -> String {
+fn frames_cell(fr: &Value) -> String {
+    format!("{}/{}ms/p95={}/over={}/seq={}/empty={}", short(&fr["n"]), short(&fr["ms"]), short(&fr["arrival"]["p95"]), short(&fr["arrival"]["over"]), short(&fr["seq_breaks"]), short(&fr["empty"]))
+}
+
+fn at_cell(at: &Value, t0: u64) -> String {
+    at.as_f64().map(|a| format!("@+{}", (a as i64) - (t0 as i64))).unwrap_or_default()
+}
+
+fn talk_cell(t: &Value, t0: u64) -> String {
+    let mut x = format!("talk-{}{}~{}[{}", short(&t["dir"]), at_cell(&t["from"], t0), at_cell(&t["to"], t0).trim_start_matches('@'), frames_cell(&t["frames"]));
+    if let Some(d) = t.get("dtx_frames") {
+        x.push_str(&format!(" dtx={}", short(d)));
+    }
+    if let Some(lb) = t.get("loopback") {
+        x.push_str(&format!(" loop={}→{}ms head={} tail={} mid={} extra={}", short(&lb["sent_ms"]), short(&lb["got_ms"]), short(&lb["start_loss_ms"]), short(&lb["end_loss_ms"]), short(&lb["mid_lost_frames"]), short(&lb["extra_after"])));
+    }
+    x.push(']');
+    x
+}
+
+fn diag_row(dt: u64, t0: u64, node: &str, l: &Value) -> String {
     let what = cell(&l["line"]);
     let why = l.get("why").map(cell).unwrap_or_default();
     let mut s = format!("+{dt:>7}ms {node} {what:<5} {why:<9}");
@@ -787,7 +847,7 @@ fn diag_row(dt: u64, node: &str, l: &Value) -> String {
         s.push_str(&format!(" · bot {}", bot_cell(&l["bot"])));
     }
     for p in arr(l, "probes") {
-        s.push_str(&format!(" · {}", person_cell(p)));
+        s.push_str(&format!(" · {}", person_cell(p, t0)));
     }
     s
 }
@@ -805,12 +865,23 @@ mod tests {
             "state": { "audio": { "playback_allowed": true } },
             "transitions": [{ "label": "SDK.adaptive", "from": "shown", "to": "hidden", "cause": "hidden" }]
         } }] });
-        let c = person_cell(&p);
+        let c = person_cell(&p, 0);
         for want in ["mic=cold gate=closed cap=cold", "dev=\"Mic A\"", "warm=412ms@5", "rx-a[t1 pkt=10 lvl=- e=- dur=- conceal=3/1 play=paused mu=n vol=1 rs=4 adv=n]", "rx-v[t2 dec=9 el=1 vis=0 paused=y ask=adaptive:hidden]", "allow=y", "tr=1[SDK.adaptive:shown→hidden(hidden)]"] {
             assert!(c.contains(want), "{want} in {c}");
         }
-        assert_eq!(person_cell(&json!({ "user_id": "u", "sessions": [{ "session": "s", "timeout": true }] })), "u: 무응답");
-        assert!(person_cell(&json!({ "user_id": "u", "error": { "status": 404, "code": 3002 } })).starts_with("u: 못 물음"));
+        let q = json!({ "user_id": "u1", "sessions": [{ "session": "s", "result": {
+            "talks": [{ "dir": "rx", "from": 1000, "to": 2000, "frames": { "n": 41, "ms": 840, "arrival": { "p95": 22.0, "over": 0 }, "seq_breaks": 0, "empty": 0 }, "loopback": { "sent_ms": 1000, "got_ms": 840, "start_loss_ms": 60, "end_loss_ms": 100, "mid_lost_frames": 1, "extra_after": 6 } }],
+            "page_events": [{ "type": "visibilitychange" }],
+            "actions": [{ "seq": 7, "at": 900, "method": "ptt.press", "result": "ok" }],
+            "hardware": { "device": { "model": "SM-S918N", "platformVersion": "14.0.0" }, "cores": 8 },
+            "network": { "paths": [{ "local": { "candidateType": "srflx", "protocol": "udp" }, "remote": { "candidateType": "host" }, "currentRoundTripTime": 0.02 }] }
+        } }] });
+        let d = person_cell(&q, 0);
+        for want in ["talk-rx@+1000~+2000[41/840ms/p95=22/over=0/seq=0/empty=0 loop=1000→840ms head=60 tail=100 mid=1 extra=6]", "page[visibilitychange]", "act[ptt.press#7@+900:ok]", "hw[SM-S918N 14.0.0 cores=8 mem=- net=-]", "path=srflx/udp→host rtt=0.020"] {
+            assert!(d.contains(want), "{want} in {d}");
+        }
+        assert_eq!(person_cell(&json!({ "user_id": "u", "sessions": [{ "session": "s", "timeout": true }] }), 0), "u: 무응답");
+        assert!(person_cell(&json!({ "user_id": "u", "error": { "status": 404, "code": 3002 } }), 0).starts_with("u: 못 물음"));
     }
 }
 

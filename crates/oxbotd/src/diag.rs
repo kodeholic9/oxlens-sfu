@@ -1,7 +1,8 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:RULE-OPS-OBSERVE · 연:ROOM.http.BOT_PROBE · 연:AUX.type.ProbeResult · 정:IMPL-CFG-SYSTEM-FILE · model: claude-opus-5-5
-//! 봇 방 진단 — 방 하나 = 파일 하나(`<root>/bot/{room}/{node}.jsonl` · 덧붙여 씀) · 줄 `open` · `probe` · `close` · 주기는 순수 함수 `next`(사건마다 한 장 · 끝난 뒤 1초 · 활동 1초 · 유휴 5초 · 무거운 칸은 사건 · 5초 장만) · 한 번에 하나만 묻는다(묻는 동안 든 사건은 다음 장) · 묻기는 그 방 세션 신원의 토큰으로 로컬 게이트웨이 봇 방 진단 · 결과로 동작을 바꾸지 않는다 · 쓰기 실패는 경고 줄 하나(방 일은 그대로) · 보관 지우기(`bot_keep_days` · 마지막 쓴 때).
+//! 봇 방 진단 — 방 하나 = 파일 하나(`<root>/bot/{room}/{node}.jsonl` · 덧붙여 씀) · 줄 `open` · `probe` · `close` · 주기는 순수 함수 `next`(사건마다 한 장 · 끝난 뒤 1초 · 활동 1초 · 유휴 5초 · 무거운 칸은 사건 · 5초 장만) · 한 번에 하나만 묻는다(묻는 동안 든 사건은 다음 장) · 묻기는 그 방 세션 신원의 토큰으로 로컬 게이트웨이 봇 방 진단 · 결과로 동작을 바꾸지 않는다 · 사람 세션마다 동작 이력(`actions[]` — 클라가 probe 마다 최근 15건 통째로)은 이미 적은 `seq` 를 거르고 하드웨어(`hardware`)는 처음 · 바뀐 때만 적는다(`thin`) · 쓰기 실패는 경고 줄 하나(방 일은 그대로) · 보관 지우기(`bot_keep_days` · 마지막 쓴 때).
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -169,6 +170,37 @@ pub fn probe_entry(a: Asked, heavy: bool) -> Value {
         (Some(st), Some(b)) => json!({ "user_id": a.user, "error": { "status": st, "code": b.get("code").cloned().unwrap_or(Value::Null) } }),
         (Some(st), None) => json!({ "user_id": a.user, "error": { "status": st } }),
         (None, _) => json!({ "user_id": a.user, "error": { "status": 0 } }),
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Seen {
+    pub action_seq: u64,
+    pub hardware: Option<Value>,
+}
+
+pub fn thin(answer: &mut Value, seen: &mut BTreeMap<String, Seen>) {
+    let user = answer.get("user_id").and_then(Value::as_str).unwrap_or("").to_string();
+    let Some(ss) = answer.get_mut("sessions").and_then(Value::as_array_mut) else { return };
+    for s in ss {
+        let key = format!("{}/{}", user, s.get("session").and_then(Value::as_str).unwrap_or(""));
+        let Some(r) = s.get_mut("result").and_then(Value::as_object_mut) else { continue };
+        let k = seen.entry(key).or_default();
+        if let Some(list) = r.get_mut("actions").and_then(Value::as_array_mut) {
+            let floor = k.action_seq;
+            list.retain(|a| a.get("seq").and_then(Value::as_u64).is_none_or(|q| q > floor));
+            k.action_seq = list.iter().filter_map(|a| a.get("seq").and_then(Value::as_u64)).fold(floor, u64::max);
+            if list.is_empty() {
+                r.remove("actions");
+            }
+        }
+        if let Some(h) = r.get("hardware") {
+            if k.hardware.as_ref() == Some(h) {
+                r.remove("hardware");
+            } else {
+                k.hardware = Some(h.clone());
+            }
+        }
     }
 }
 
@@ -356,6 +388,7 @@ impl Runner {
         let mut persons: Vec<String> = Vec::new();
         let mut speaker: Option<String> = None;
         let mut token: Option<String> = None;
+        let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut open = true;
@@ -394,7 +427,9 @@ impl Runner {
             let mut probes = Vec::new();
             for u in &persons {
                 let a = self.ask(u, &mut token).await;
-                probes.push(probe_entry(a, shot.heavy));
+                let mut e = probe_entry(a, shot.heavy);
+                thin(&mut e, &mut seen);
+                probes.push(e);
             }
             let answered_at = common::now_ms();
             seq += 1;

@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:RULE-OPS-OBSERVE · 연:ROOM.http.BOT_PROBE · 정:IMPL-CFG-SYSTEM-FILE · model: claude-opus-5-5
-//! 1층 봇 방 진단 — 주기 판단(사건 · 끝난 뒤 1초 · 활동 1초 · 유휴 5초 · 무거운 칸 5초) · 명단 · 화자 사건 · 무거운 칸 빼기 · 못 물은 사람 · 파일 하나에 덧붙여 씀 · 쓰기 실패가 방 일을 멈추지 않음 · 한 번에 하나만 묻는다 · 보관 지우기 · 에코 봇 쪽 칸(VP8 키프레임 크기 · 되울림) · 인자 `--data-root` · `--bot-keep-days`.
+//! 1층 봇 방 진단 — 주기 판단(사건 · 끝난 뒤 1초 · 활동 1초 · 유휴 5초 · 무거운 칸 5초) · 명단 · 화자 사건 · 무거운 칸 빼기 · 못 물은 사람 · 동작 이력 seq 거름 · 하드웨어 처음 · 바뀐 때만 · 파일 하나에 덧붙여 씀 · 쓰기 실패가 방 일을 멈추지 않음 · 한 번에 하나만 묻는다 · 보관 지우기 · 에코 봇 쪽 칸(VP8 키프레임 크기 · 되울림) · 인자 `--data-root` · `--bot-keep-days`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,6 +59,30 @@ fn heavy_fields_are_left_out_between_heavy_sheets_and_a_refused_person_keeps_the
     assert_eq!(refused["error"], json!({ "status": 404, "code": 3002 }));
     let unreached = diag::probe_entry(diag::Asked { user: "u".into(), status: None, body: None }, true);
     assert_eq!(unreached["error"]["status"], json!(0));
+}
+
+#[test]
+fn actions_are_written_once_by_seq_and_hardware_only_when_first_seen_or_changed() {
+    let sheet = |acts: &[u64], hw: Value| json!({ "user_id": "u", "sessions": [
+        { "session": "s1", "result": { "actions": acts.iter().map(|q| json!({ "seq": q, "method": "m" })).collect::<Vec<_>>(), "hardware": hw } },
+        { "session": "s2", "result": { "actions": [{ "seq": 1, "method": "m" }] } }
+    ] });
+    let mut seen = std::collections::BTreeMap::new();
+    let mut a = sheet(&[1, 2, 3], json!({ "cores": 8 }));
+    diag::thin(&mut a, &mut seen);
+    let seqs = |v: &Value, i: usize| v["sessions"][i]["result"]["actions"].as_array().map(|l| l.iter().map(|x| x["seq"].as_u64().unwrap()).collect::<Vec<_>>());
+    assert_eq!((seqs(&a, 0), a["sessions"][0]["result"]["hardware"].clone()), (Some(vec![1, 2, 3]), json!({ "cores": 8 })), "S-sym-IMPL-OPS-BOT-UNIT-21 처음 본 것은 그대로");
+    let mut b = sheet(&[2, 3, 4, 5], json!({ "cores": 8 }));
+    diag::thin(&mut b, &mut seen);
+    assert_eq!(seqs(&b, 0), Some(vec![4, 5]), "S-sym-IMPL-OPS-BOT-UNIT-21 적은 seq 는 거른다(클라는 15건 통째로)");
+    assert!(b["sessions"][0]["result"].get("hardware").is_none(), "S-sym-IMPL-OPS-BOT-UNIT-21 같은 하드웨어는 다시 적지 않는다");
+    assert_eq!(seqs(&b, 1), None, "세션마다 따로 — s2 의 seq 1 은 이미 적었다 · 남은 것이 없으면 칸을 뺀다");
+    let mut c = sheet(&[5], json!({ "cores": 4 }));
+    diag::thin(&mut c, &mut seen);
+    assert_eq!((seqs(&c, 0), c["sessions"][0]["result"]["hardware"].clone()), (None, json!({ "cores": 4 })), "S-sym-IMPL-OPS-BOT-UNIT-21 바뀐 하드웨어는 적는다");
+    let mut refused = json!({ "user_id": "u", "error": { "status": 404 } });
+    diag::thin(&mut refused, &mut seen);
+    assert_eq!(refused, json!({ "user_id": "u", "error": { "status": 404 } }));
 }
 
 #[test]
