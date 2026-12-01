@@ -1,13 +1,13 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · model: claude-opus-5-5
-//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
+//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다 · RTP 시각은 받은 프레임의 원본 시각 차로 잇는다 — oxpeer `RtpTime`) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use oxpeer::{Client, Duplex, Event, Kind, Layer, LocalTrack, MediaFrame, MediaPacket, OutFrame, TrackEntry, TrackEntryType, TrackSource, TrackSpec, Unit};
+use oxpeer::{Client, Duplex, Event, Kind, Layer, LocalTrack, MediaFrame, MediaPacket, OutFrame, RtpTime, TrackEntry, TrackEntryType, TrackSource, TrackSpec, Unit};
 use oxsig::{Code, Failure};
 use tokio::time::Instant;
 
@@ -202,14 +202,14 @@ pub fn echo_view(v: &VoiceView, video: Vec<serde_json::Value>, cap: Option<u8>) 
 async fn speak(client: Client, track: Arc<LocalTrack>, room: String, heard: Vec<Heard>) -> Spoken {
     let mut sent = 0usize;
     for (h, d) in heard.iter().zip(gaps(&heard)) {
-        if track.write(OutFrame { data: h.payload.clone(), duration: d, keyframe: true, audio_level: None }).await.is_err() {
+        if track.write(OutFrame { data: h.payload.clone(), duration: d, keyframe: true, audio_level: None, rtp_time: None }).await.is_err() {
             break;
         }
         sent += 1;
     }
     let mut tail = 0usize;
     for f in TAIL {
-        if track.write(OutFrame { data: Bytes::from_static(f), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) }).await.is_err() {
+        if track.write(OutFrame { data: Bytes::from_static(f), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL), rtp_time: None }).await.is_err() {
             break;
         }
         tail += 1;
@@ -409,7 +409,7 @@ async fn relay(mirrors: &mut BTreeMap<String, Mirror>, f: MediaFrame) {
             m.seen.key_size = Some(sz);
         }
     }
-    match m.track.write(OutFrame { data: f.data, duration: Duration::ZERO, keyframe: f.keyframe, audio_level: None }).await {
+    match m.track.write(OutFrame { data: f.data, duration: Duration::ZERO, keyframe: f.keyframe, audio_level: None, rtp_time: Some(RtpTime { ssrc: f.ssrc, timestamp: f.timestamp }) }).await {
         Ok(_) => m.seen.frames_out += 1,
         Err(_) => m.seen.write_fail += 1,
     }

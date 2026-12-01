@@ -287,7 +287,7 @@ async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::
                             let mut sent = 0u32;
                             if granted {
                                 for p in &packets {
-                                    if track.write(OutFrame { data: p.clone(), duration: OPUS_20MS, keyframe: true, audio_level: None }).await.is_err() {
+                                    if track.write(OutFrame { data: p.clone(), duration: OPUS_20MS, keyframe: true, audio_level: None, rtp_time: None }).await.is_err() {
                                         break;
                                     }
                                     sent += 1;
@@ -398,7 +398,7 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
     loop {
         tokio::select! {
             _ = &mut *stop => break,
-            r = audio.write(OutFrame { data: beacon_audio(an), duration: OPUS_20MS, keyframe: true, audio_level: Some(20) }) => {
+            r = audio.write(OutFrame { data: beacon_audio(an), duration: OPUS_20MS, keyframe: true, audio_level: Some(20), rtp_time: None }) => {
                 if r.is_err() { break }
                 an += 1;
             }
@@ -407,7 +407,7 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
                     for k in 0..layers {
                         let key = vn[k] % 30 == 0 || std::mem::take(&mut want_key[k]);
                         let tag = if layers > 1 { [b'l', b'h'][k] } else { 0 };
-                        let f = OutFrame { data: beacon_video(vn[k], key, tag, &v.codec), duration: Duration::from_millis(33), keyframe: key, audio_level: None };
+                        let f = OutFrame { data: beacon_video(vn[k], key, tag, &v.codec), duration: Duration::from_millis(33), keyframe: key, audio_level: None, rtp_time: None };
                         let r = if layers > 1 { v.write_layer(k as u8, f).await } else { v.write(f).await };
                         if r.is_err() {
                             break;
@@ -533,14 +533,14 @@ async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: O
     loop {
         tokio::select! {
             _ = &mut *stop => break,
-            r = audio.write(OutFrame { data: opus.get(ai).cloned().unwrap_or_else(|| Bytes::from_static(&SILENCE)), duration: OPUS_20MS, keyframe: true, audio_level: None }), if !opus.is_empty() => {
+            r = audio.write(OutFrame { data: opus.get(ai).cloned().unwrap_or_else(|| Bytes::from_static(&SILENCE)), duration: OPUS_20MS, keyframe: true, audio_level: None, rtp_time: None }), if !opus.is_empty() => {
                 if r.is_err() { break }
                 ai = (ai + 1) % opus.len();
                 an += 1;
             }
             _ = vt.tick(), if video.is_some() && !frames.is_empty() => {
                 let (data, key) = frames[vi].clone();
-                if let Some(v) = &video && v.write(OutFrame { data, duration: Duration::from_millis(33), keyframe: key, audio_level: None }).await.is_err() {
+                if let Some(v) = &video && v.write(OutFrame { data, duration: Duration::from_millis(33), keyframe: key, audio_level: None, rtp_time: None }).await.is_err() {
                     break;
                 }
                 vi = (vi + 1) % frames.len();

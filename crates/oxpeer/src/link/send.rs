@@ -3,6 +3,8 @@
 //! 확장은 서버 선언 번호(연:RULE-LINK-EGRESS-REWRITE ② — 발행 확장 ID 는 클라 번호로 나가고 `PUBLISH_TRACKS` 의 `*_extmap_id` 로 신고) — mid(첫 패킷들) · 오디오 음량(SDK:RULE-PLAT-SERVER 음량 표시).
 //! 영상만 보낸 기록을 쥐고 NACK 에 RTX(RFC 4588)로 답한다(오디오 NACK 미채택 — 연:RULE-LINK-SDP-SUB-MLINE). SR(RFC 3550 §6.4.1)은 보낸 수 · 바이트와 지금 시각의 NTP · RTP 짝.
 //! 시각은 부르는 쪽이 준다(1층이 시계 없이 돈다).
+//! RTP 시각(`Stamp`) — 줄(송신 시계 = 보낸 때 · 앱이 준 원본 스트림 하나 `RtpTime` — 에코 · 중계처럼 받은 프레임을 다시 낼 때) 안에서는 그 줄 시각에 오프셋 하나를 더한다(서버 RTP 재작성 단일 오프셋과 같은 꼴 · 연:RULE-LINK-EGRESS-REWRITE).
+//! 줄이 바뀌면(첫 프레임 · 원본 SSRC 바뀜 · 송신 시계 ↔ 원본) 오프셋을 다시 잡는다 — 첫 프레임은 송신 시계의 지금 값 · 그 뒤는 앞 시각 + max(앞 프레임 길이 · 지난 시간 · 1 표본). 원본 시계는 트랙 코덱 시계와 같아야 한다.
 
 use std::collections::VecDeque;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -39,6 +41,50 @@ pub struct OutFrame {
     pub keyframe: bool,
     /// 오디오 음량(dBov 0 ~ 127 · 0 이 가장 크다 — RFC 6464) · None 이면 말소리로 싣는다
     pub audio_level: Option<u8>,
+    pub rtp_time: Option<RtpTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RtpTime {
+    pub ssrc: u32,
+    pub timestamp: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Clock,
+    Origin(u32),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Stamp {
+    line: Option<Line>,
+    off: u32,
+    last: Option<(u32, Instant, u32)>,
+}
+
+impl Stamp {
+    pub(crate) fn at(&mut self, clock_ts: u32, due: Instant, covers: u32, origin: Option<RtpTime>, clock: u32) -> u32 {
+        let (line, raw) = match origin {
+            None => (Line::Clock, clock_ts),
+            Some(o) => (Line::Origin(o.ssrc), o.timestamp),
+        };
+        if self.line != Some(line) {
+            let anchor = match self.last {
+                None => clock_ts,
+                Some((ts, at, c)) => ts.wrapping_add(c.max(ticks(due.saturating_duration_since(at), clock)).max(1)),
+            };
+            self.off = anchor.wrapping_sub(raw);
+            self.line = Some(line);
+        }
+        let ts = raw.wrapping_add(self.off);
+        self.last = Some((ts, due, covers));
+        ts
+    }
+}
+
+pub(crate) fn ticks(d: std::time::Duration, clock: u32) -> u32 {
+    (d.as_secs_f64() * f64::from(clock)).round() as u32
 }
 
 /// 말소리로 볼 기본 음량(서버는 50 dBov 보다 작은 값을 「말하는 중」으로 잰다)
@@ -191,7 +237,7 @@ impl SendTrack {
 
     /// 송신 시계가 정한 때 `media` 의 RTP 시각
     pub(crate) fn ts_at(&self, media: std::time::Duration) -> u32 {
-        self.ts_base.wrapping_add((media.as_secs_f64() * f64::from(self.clock)).round() as u32)
+        self.ts_base.wrapping_add(ticks(media, self.clock))
     }
 
     /// 머리 — 확장 차례: ★transport-cc 가 맨 앞(보내는 순간 번호를 채우는 자리가 정해져 있다 — `bwe::stamp`) · mid · 층 이름 · 음량
@@ -362,7 +408,61 @@ mod tests {
     use std::time::Duration;
 
     fn of(data: &[u8], key: bool) -> OutFrame {
-        OutFrame { data: bytes::Bytes::copy_from_slice(data), duration: Duration::from_millis(20), keyframe: key, audio_level: None }
+        OutFrame { data: bytes::Bytes::copy_from_slice(data), duration: Duration::from_millis(20), keyframe: key, audio_level: None, rtp_time: None }
+    }
+
+    #[test]
+    fn stamp_clock_line_is_the_send_time() {
+        let mut st = Stamp::default();
+        let t0 = Instant::now();
+        let t = SendTrack::new(0xA1, 96, None, Codec::Vp8, true, "1".into(), ExtIds::default());
+        for ms in [0u64, 33, 70, 99, 180, 181] {
+            let d = Duration::from_millis(ms);
+            assert_eq!(st.at(t.ts_at(d), t0 + d, ticks(Duration::from_millis(33), 90_000), None, 90_000), t.ts_at(d), "원본 시각이 없으면 옛 길 그대로 — 보낸 때 {ms}ms");
+        }
+    }
+
+    #[test]
+    fn stamp_origin_keeps_the_source_spacing_under_arrival_jitter() {
+        let mut st = Stamp::default();
+        let t0 = Instant::now();
+        let src = 0x1234_5678u32;
+        let arrive = [0u64, 30, 101, 102, 103, 140, 233, 234, 266, 300];
+        let mut out = Vec::new();
+        for (k, ms) in arrive.iter().enumerate() {
+            let o = RtpTime { ssrc: 7, timestamp: src.wrapping_add(3_000 * k as u32) };
+            out.push(st.at(4_242 + ticks(Duration::from_millis(*ms), 90_000), t0 + Duration::from_millis(*ms), 0, Some(o), 90_000));
+        }
+        assert_eq!(out[0], 4_242, "첫 프레임은 송신 시계의 지금 값");
+        let gaps: Vec<u32> = out.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
+        assert_eq!(gaps, vec![3_000; arrive.len() - 1], "K-sym-RULE-PLAT-SERVER-2 도착이 흔들려도 RTP 시각 간격 = 원본 간격");
+    }
+
+    #[test]
+    fn stamp_origin_wraps_like_the_source() {
+        let mut st = Stamp::default();
+        let t0 = Instant::now();
+        let a = st.at(10, t0, 0, Some(RtpTime { ssrc: 1, timestamp: u32::MAX - 1_000 }), 90_000);
+        let b = st.at(99, t0 + Duration::from_millis(5), 0, Some(RtpTime { ssrc: 1, timestamp: 2_000 }), 90_000);
+        assert_eq!(b.wrapping_sub(a), 3_001, "K-sym-RULE-PLAT-SERVER-2 원본이 2³² 를 넘어 돌아도 차 그대로");
+    }
+
+    #[test]
+    fn stamp_line_change_continues_forward() {
+        let mut st = Stamp::default();
+        let t0 = Instant::now();
+        let a = st.at(0, t0, 0, Some(RtpTime { ssrc: 1, timestamp: 500_000 }), 90_000);
+        let b = st.at(0, t0 + Duration::from_millis(33), 0, Some(RtpTime { ssrc: 1, timestamp: 503_000 }), 90_000);
+        let c = st.at(0, t0 + Duration::from_millis(133), 0, Some(RtpTime { ssrc: 2, timestamp: 7 }), 90_000);
+        assert_eq!((b.wrapping_sub(a), c.wrapping_sub(b)), (3_000, 9_000), "원본 스트림이 바뀌면 앞 시각 + 지난 시간(100ms)으로 잇는다");
+        let d = st.at(0, t0 + Duration::from_millis(134), 0, Some(RtpTime { ssrc: 2, timestamp: 3_007 }), 90_000);
+        assert_eq!(d.wrapping_sub(c), 3_000, "새 스트림 안에서는 다시 원본 간격");
+        let e = st.at(1, t0 + Duration::from_millis(135), ticks(Duration::from_millis(33), 90_000), None, 90_000);
+        assert_eq!(e.wrapping_sub(d), 90, "원본 → 송신 시계도 뒤로 가지 않고 지난 시간으로 잇는다");
+        let f = st.at(1 + 2_970, t0 + Duration::from_millis(168), 0, None, 90_000);
+        assert_eq!(f.wrapping_sub(e), 2_970, "송신 시계 줄 안에서는 보낸 때 차");
+        let g = st.at(0, t0 + Duration::from_millis(168), 0, Some(RtpTime { ssrc: 2, timestamp: 9 }), 90_000);
+        assert_eq!(g.wrapping_sub(f), 1, "같은 때에 줄이 바뀌어도 한 표본은 앞으로");
     }
 
     #[test]

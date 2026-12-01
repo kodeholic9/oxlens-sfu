@@ -20,7 +20,7 @@ use crate::error::{Category, Error};
 use crate::generated::ws_wire::{AffiliationReq, AffiliationRes, ChatMessage, Duplex, Kind, MessageReq, Op, PublishTrack, PublishTracksReq, PublishTracksReqAddAction, PublishTracksReqRemoveAction, Source, TrackSetReq};
 use crate::generated::{aff_binding as ab, aff_client as ac, floor_client as fc, pub_binding as pbd, publish_client as pc};
 use crate::link::depack::Codec;
-use crate::link::send::{ExtIds, OutFrame, SendTrack};
+use crate::link::send::{ticks, ExtIds, OutFrame, SendTrack, Stamp};
 use crate::link::transport::PubOut;
 use crate::sig::{Outcome, Purpose};
 
@@ -140,6 +140,7 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
         outs.read().ok()?.get(&server)?.get().cloned()
     };
     let mut t0: Option<Instant> = None;
+    let mut stamp = Stamp::default();
     let mut next: Option<Instant> = None;
     let qa_every: u64 = std::env::var("OXPEER_QA_DROP_SEND_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut qa_n = 0u64;
@@ -168,7 +169,7 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
                 };
                 let pkts = match st.lock() {
                     Ok(mut t) => {
-                        let ts = t.ts_at(due.duration_since(base));
+                        let ts = stamp.at(t.ts_at(due.duration_since(base)), due, ticks(f.duration, t.clock), f.rtp_time, t.clock);
                         t.frame(&f, ts, due, spurt)
                     }
                     Err(_) => continue,
