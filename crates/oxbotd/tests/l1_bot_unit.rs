@@ -119,7 +119,9 @@ fn the_echo_gaps_follow_rtp_time_between_one_frame_and_one_second() {
     let g = echo::gaps(&[h(0), h(960), h(960 + 19_200), h(960 + 19_200), h(100), h(100 + 240_000), h(100 + 240_000 + 960)]);
     let ms: Vec<u128> = g.iter().map(Duration::as_millis).collect();
     assert_eq!(ms, vec![20, 400, 20, 20, 1_000, 20, 20], "S-sym-IMPL-OPS-BOT-UNIT-7 DTX 침묵은 RTP 시각 차 그대로 · 20ms ~ 1s");
-    assert_eq!((echo::TAIL_SILENCE, echo::TAIL_SILENCE_FRAMES, echo::SILENT_LEVEL), ([0xF8, 0xFF, 0xFE], 5, 127), "S-sym-IMPL-OPS-BOT-UNIT-8 Opus 무음 다섯");
+    assert_eq!(echo::SILENT_LEVEL, 127);
+    let tail: Vec<&[u8]> = echo::TAIL.to_vec();
+    assert_eq!(tail, vec![&[0xF8, 0xFF, 0xFE][..], &[0xF8, 0xFF, 0xFE], &[0xF8, 0xFF, 0xFE], &[0xF8, 0xFF, 0xFE], &[0xF8, 0xFF, 0xFE], &[0xF8]], "S-sym-IMPL-OPS-BOT-UNIT-8② · S-sym-IMPL-OPS-BOT-UNIT-15 Opus 무음 다섯 뒤 DTX 표지(TOC 한 바이트 · 프레임 길이 0) 하나로 끝맺는다");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · model: claude-opus-5-5
-//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯을 붙여 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다.
+//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,6 +21,8 @@ pub const PRESS_WAIT: Duration = Duration::from_secs(5);
 pub const MAX_HOLD: Duration = Duration::from_secs(35);
 pub const TAIL_SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE];
 pub const TAIL_SILENCE_FRAMES: usize = 5;
+pub const TAIL_DTX: [u8; 1] = [0xF8];
+pub const TAIL: [&[u8]; TAIL_SILENCE_FRAMES + 1] = [&TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_DTX];
 pub const SILENT_LEVEL: u8 = 127;
 const TICK: Duration = Duration::from_millis(100);
 
@@ -126,14 +128,14 @@ async fn speak(client: Client, track: Arc<LocalTrack>, room: String, heard: Vec<
         }
         sent += 1;
     }
-    for _ in 0..TAIL_SILENCE_FRAMES {
-        if track.write(OutFrame { data: Bytes::from_static(&TAIL_SILENCE), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) }).await.is_err() {
+    for f in TAIL {
+        if track.write(OutFrame { data: Bytes::from_static(f), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) }).await.is_err() {
             break;
         }
     }
     track.drain().await;
     let _ = client.ptt_release(&room).await;
-    tracing::info!(kind = "diag", spec = SPEC, room = %room, heard = heard.len(), sent, tail = TAIL_SILENCE_FRAMES, "echo voice returned");
+    tracing::info!(kind = "diag", spec = SPEC, room = %room, heard = heard.len(), sent, tail = TAIL.len(), "echo voice returned");
 }
 
 async fn echo_room(s: RoomSession) -> Result<(), String> {
