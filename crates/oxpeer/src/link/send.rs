@@ -418,7 +418,7 @@ mod tests {
         let t = SendTrack::new(0xA1, 96, None, Codec::Vp8, true, "1".into(), ExtIds::default());
         for ms in [0u64, 33, 70, 99, 180, 181] {
             let d = Duration::from_millis(ms);
-            assert_eq!(st.at(t.ts_at(d), t0 + d, ticks(Duration::from_millis(33), 90_000), None, 90_000), t.ts_at(d), "원본 시각이 없으면 옛 길 그대로 — 보낸 때 {ms}ms");
+            assert_eq!(st.at(t.ts_at(d), t0 + d, ticks(Duration::from_millis(33), 90_000), None, 90_000), t.ts_at(d), "K-sym-RULE-PLAT-SERVER-2① 원본 시각이 없으면 옛 길 그대로 — 보낸 때 {ms}ms");
         }
     }
 
@@ -435,7 +435,7 @@ mod tests {
         }
         assert_eq!(out[0], 4_242, "첫 프레임은 송신 시계의 지금 값");
         let gaps: Vec<u32> = out.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
-        assert_eq!(gaps, vec![3_000; arrive.len() - 1], "K-sym-RULE-PLAT-SERVER-2 도착이 흔들려도 RTP 시각 간격 = 원본 간격");
+        assert_eq!(gaps, vec![3_000; arrive.len() - 1], "K-sym-RULE-PLAT-SERVER-2② 도착이 흔들려도 RTP 시각 간격 = 원본 간격");
     }
 
     #[test]
@@ -444,7 +444,7 @@ mod tests {
         let t0 = Instant::now();
         let a = st.at(10, t0, 0, Some(RtpTime { ssrc: 1, timestamp: u32::MAX - 1_000 }), 90_000);
         let b = st.at(99, t0 + Duration::from_millis(5), 0, Some(RtpTime { ssrc: 1, timestamp: 2_000 }), 90_000);
-        assert_eq!(b.wrapping_sub(a), 3_001, "K-sym-RULE-PLAT-SERVER-2 원본이 2³² 를 넘어 돌아도 차 그대로");
+        assert_eq!(b.wrapping_sub(a), 3_001, "K-sym-RULE-PLAT-SERVER-2③ 원본이 2³² 를 넘어 돌아도 차 그대로");
     }
 
     #[test]
@@ -454,15 +454,15 @@ mod tests {
         let a = st.at(0, t0, 0, Some(RtpTime { ssrc: 1, timestamp: 500_000 }), 90_000);
         let b = st.at(0, t0 + Duration::from_millis(33), 0, Some(RtpTime { ssrc: 1, timestamp: 503_000 }), 90_000);
         let c = st.at(0, t0 + Duration::from_millis(133), 0, Some(RtpTime { ssrc: 2, timestamp: 7 }), 90_000);
-        assert_eq!((b.wrapping_sub(a), c.wrapping_sub(b)), (3_000, 9_000), "원본 스트림이 바뀌면 앞 시각 + 지난 시간(100ms)으로 잇는다");
+        assert_eq!((b.wrapping_sub(a), c.wrapping_sub(b)), (3_000, 9_000), "K-sym-RULE-PLAT-SERVER-2④ 원본 스트림이 바뀌면 앞 시각 + 지난 시간(100ms)으로 잇는다");
         let d = st.at(0, t0 + Duration::from_millis(134), 0, Some(RtpTime { ssrc: 2, timestamp: 3_007 }), 90_000);
         assert_eq!(d.wrapping_sub(c), 3_000, "새 스트림 안에서는 다시 원본 간격");
         let e = st.at(1, t0 + Duration::from_millis(135), ticks(Duration::from_millis(33), 90_000), None, 90_000);
-        assert_eq!(e.wrapping_sub(d), 90, "원본 → 송신 시계도 뒤로 가지 않고 지난 시간으로 잇는다");
+        assert_eq!(e.wrapping_sub(d), 90, "K-sym-RULE-PLAT-SERVER-2④ 원본 → 송신 시계도 뒤로 가지 않고 지난 시간으로 잇는다");
         let f = st.at(1 + 2_970, t0 + Duration::from_millis(168), 0, None, 90_000);
         assert_eq!(f.wrapping_sub(e), 2_970, "송신 시계 줄 안에서는 보낸 때 차");
         let g = st.at(0, t0 + Duration::from_millis(168), 0, Some(RtpTime { ssrc: 2, timestamp: 9 }), 90_000);
-        assert_eq!(g.wrapping_sub(f), 1, "같은 때에 줄이 바뀌어도 한 표본은 앞으로");
+        assert_eq!(g.wrapping_sub(f), 1, "K-sym-RULE-PLAT-SERVER-2④ 같은 때에 줄이 바뀌어도 한 표본은 앞으로");
     }
 
     #[test]
