@@ -1,13 +1,14 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:IMPL-ROOM-LIFE · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-DERIVED · 정:IMPL-ROOM-VERSION-ISSUE · 정:IMPL-ROOM-EMIT · 정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-HIDDEN · 연:ROOM.type.MemberInfo · 정:RULE-ROOM-SERVER-SCOPE · 연:RULE-ROOM-LISTENERS-IN-ROSTER · 연:RULE-ROOM-PARTICIPANT-TYPE · 정:RULE-DOC-SCOPE-SERVER · 정:IMPL-ROOM-JOIN · 정:IMPL-FWD-ROOM · 정:IMPL-FLR-LOCK · 정:RULE-BUS-PUBLIC · model: claude-opus-5-5
-//! 방 — 정체 · 쓰임(보통 방 · 봇 방 — 봇 방은 사람 정원 하나 · 수명은 사람 등록만 센다) · 명단(등록 기준 — 투명 포함) · 정원 판정(순수 함수 `seat` — 입장 앞 판정 · 등록 임계 구역이 같은 것을 부른다) · 권한 오버라이드 표 · version(seq 증가와 통지 enqueue 를 한 임계 구역에서) · 수명(TTL 둘 · 영구 표지) · 발언권 판정 로직 · 집행 재료 · 슬롯 둘 · `room` 토큰. 방 집합은 넣기 · 빼기가 그 잠금 안에서 패킷 길의 방 → 슬롯 사본까지 고치고, 빼기는 그 방일 때만 뺀다.
+//! 방 — 정체 · 쓰임(보통 방 · 봇 방 — 봇 방은 사람 정원 하나 · 수명은 사람 등록만 센다) · 명단(등록 기준 — 투명 포함) · 정원 판정(순수 함수 `seat` — 입장 앞 판정 · 등록 임계 구역이 같은 것을 부른다) · 권한 오버라이드 표 · version(seq 증가와 통지 enqueue 를 한 임계 구역에서 · 스냅샷의 명단 · 나 · 트랙 · version 도 한 임계 구역에서 읽는다 — `view`) · 수명(TTL 둘 · 영구 표지 · 봇 방 유휴 — 사람이 있어도 마지막 무전(발언권 잡힘 · 놓임) 또는 사람의 첫 입장 뒤 `idle_ttl` 이 지나면 닫는다 · 판정은 순수 함수 `idle_due`) · 발언권 판정 로직 · 집행 재료 · 슬롯 둘 · `room` 토큰. 방 집합은 넣기 · 빼기가 그 잠금 안에서 패킷 길의 방 → 슬롯 사본까지 고치고, 빼기는 그 방일 때만 뺀다.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use common::envelope::{Material, Notice};
-use oxsig::msg::{MediaCodecs, MemberInfo, ParticipantEventBody, ParticipantEventType, Permission, RoomSummary, Version};
+use oxsig::msg::{MediaCodecs, MemberInfo, ParticipantEventBody, ParticipantEventType, Permission, RoomSummary, TrackEntry, Version};
 use oxsig::{Code, Op};
 
 use crate::flr::core::Floor;
@@ -45,6 +46,25 @@ impl Purpose {
             Purpose::Bot(_) => participant_type == PERSON,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    Ttl,
+    Idle,
+}
+
+impl Expiry {
+    pub fn why(self) -> &'static str {
+        match self {
+            Expiry::Ttl => "ttl",
+            Expiry::Idle => "idle",
+        }
+    }
+}
+
+pub fn idle_due(purpose: &Purpose, idle_ttl: u32, active_at: u64, now: u64) -> bool {
+    matches!(purpose, Purpose::Bot(_)) && idle_ttl != PERMANENT && active_at != 0 && now.saturating_sub(active_at) >= idle_ttl as u64 * 1000
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +140,14 @@ impl Member {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RoomView {
+    pub participants: Vec<MemberInfo>,
+    pub me: Option<MemberInfo>,
+    pub tracks: Vec<TrackEntry>,
+    pub version: Version,
+}
+
 #[derive(Default)]
 pub struct RoomState {
     pub members: BTreeMap<String, Member>,
@@ -140,6 +168,8 @@ pub struct Room {
     pub created_at: u64,
     pub unused_ttl: u32,
     pub departure_ttl: u32,
+    pub idle_ttl: u32,
+    pub active_at: AtomicU64,
     pub media_codecs: MediaCodecs,
     pub record: Vec<String>,
     pub purpose: Purpose,
@@ -157,6 +187,7 @@ pub struct RoomInit {
     pub capacity: u32,
     pub unused_ttl: u32,
     pub departure_ttl: u32,
+    pub idle_ttl: u32,
     pub media_codecs: MediaCodecs,
     pub epoch: String,
     pub floor: Floor,
@@ -174,6 +205,8 @@ impl Room {
             created_at: now,
             unused_ttl: i.unused_ttl,
             departure_ttl: i.departure_ttl,
+            idle_ttl: i.idle_ttl,
+            active_at: AtomicU64::new(0),
             media_codecs: i.media_codecs,
             record: i.record,
             purpose: i.purpose,
@@ -283,6 +316,19 @@ impl Room {
         self.st.lock().map(|s| rec_of(&s)).unwrap_or(false)
     }
 
+    pub fn view<F>(&self, me: Option<&str>, tracks: F) -> Option<RoomView>
+    where
+        F: FnOnce() -> Vec<TrackEntry>,
+    {
+        let s = self.st.lock().ok()?;
+        Some(RoomView {
+            participants: s.members.values().filter(|m| !m.hidden).map(Member::info).collect(),
+            me: me.and_then(|u| s.members.get(u)).map(Member::me),
+            tracks: tracks(),
+            version: Version { epoch: self.epoch.clone(), seq: s.seq },
+        })
+    }
+
     pub fn participants(&self) -> Vec<MemberInfo> {
         self.st.lock().map(|s| s.members.values().filter(|m| !m.hidden).map(|m| m.info()).collect()).unwrap_or_default()
     }
@@ -338,6 +384,9 @@ impl Room {
         }
         m.permission = s.overrides.get(&m.user).copied().or(token_perm).unwrap_or_default();
         if self.purpose.keeps_alive(m.participant_type) {
+            if !s.ever_joined {
+                self.touch(common::now_ms());
+            }
             s.ever_joined = true;
             s.empty_since = 0;
             s.empty_ticks = 0;
@@ -398,23 +447,35 @@ impl Room {
         Some((old, p, hidden))
     }
 
+    pub fn touch(&self, now: u64) {
+        self.active_at.fetch_max(now, Ordering::AcqRel);
+    }
+
     pub fn ttl_due(&self, now: u64, period_ms: u64) -> bool {
-        let Ok(mut s) = self.st.lock() else { return false };
+        self.expiry(now, period_ms).is_some()
+    }
+
+    pub fn expiry(&self, now: u64, period_ms: u64) -> Option<Expiry> {
+        let Ok(mut s) = self.st.lock() else { return None };
         if s.members.values().any(|m| self.purpose.keeps_alive(m.participant_type)) {
             s.empty_since = 0;
             s.empty_ticks = 0;
             s.empty_seen = false;
-            return false;
+            if idle_due(&self.purpose, self.idle_ttl, self.active_at.load(Ordering::Acquire), now) {
+                s.closed = true;
+                return Some(Expiry::Idle);
+            }
+            return None;
         }
         if s.ever_joined && s.empty_since == 0 {
             s.empty_since = now;
             s.empty_ticks = 0;
             s.empty_seen = true;
-            return false;
+            return None;
         }
         let ttl = if s.ever_joined { self.departure_ttl } else { self.unused_ttl };
         if ttl == PERMANENT {
-            return false;
+            return None;
         }
         let due = if s.ever_joined {
             s.empty_ticks += 1;
@@ -425,7 +486,7 @@ impl Room {
         if due {
             s.closed = true;
         }
-        due
+        due.then_some(Expiry::Ttl)
     }
 }
 

@@ -22,6 +22,7 @@ fn vp8_room(id: &str) -> Arc<Room> {
         capacity: 1_000,
         unused_ttl: PERMANENT,
         departure_ttl: PERMANENT,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs { audio: None, video: Some("VP8".into()) },
         epoch: s.epoch.clone(),
         floor: Floor::new(10, 30),

@@ -503,6 +503,7 @@ fn t61_4_expiry_closes_in_the_same_step() {
         capacity: 10,
         unused_ttl: 0,
         departure_ttl: 0,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs::default(),
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
@@ -549,6 +550,7 @@ fn t62_3_rejoin_flag_does_not_skip_capacity_for_one_not_in_the_roster() {
         capacity: 1,
         unused_ttl: oxsfud::room::PERMANENT,
         departure_ttl: oxsfud::room::PERMANENT,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs::default(),
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
@@ -573,6 +575,7 @@ fn t62_4_one_in_the_roster_and_hidden_are_not_counted() {
             capacity: 1,
             unused_ttl: oxsfud::room::PERMANENT,
             departure_ttl: oxsfud::room::PERMANENT,
+            idle_ttl: oxsfud::room::PERMANENT,
             media_codecs: MediaCodecs::default(),
             epoch: "e".into(),
             floor: oxsfud::flr::core::Floor::new(10, 30),
@@ -598,6 +601,7 @@ fn t62_5_registration_after_a_kick_announces_joined() {
         capacity: 10,
         unused_ttl: oxsfud::room::PERMANENT,
         departure_ttl: oxsfud::room::PERMANENT,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs::default(),
         epoch: "e".into(),
         floor: oxsfud::flr::core::Floor::new(10, 30),
@@ -731,7 +735,8 @@ fn t6_audit_registration_and_closing_owners() {
     let closes: Vec<&Src> = src.iter().filter(|l| l.text.contains("s.closed = true")).collect();
     let mut owners: Vec<&str> = closes.iter().filter(|l| l.file == "room/mod.rs").map(|l| l.func.as_str()).collect();
     owners.sort();
-    if closes.iter().any(|l| l.file != "room/mod.rs") || owners != ["close", "ttl_due"] {
+    owners.dedup();
+    if closes.iter().any(|l| l.file != "room/mod.rs") || owners != ["close", "expiry"] {
         bad.push(format!("a room is closed only by Room::close and the expiry: {:?}", closes.iter().map(|l| at(l)).collect::<Vec<_>>()));
     }
     let destroy: Vec<&Src> = src.iter().filter(|l| l.text.contains("destroy_room(") && !l.text.contains("fn destroy_room(")).collect();
@@ -742,7 +747,7 @@ fn t6_audit_registration_and_closing_owners() {
     }
     let expire: Vec<&Src> = src.iter().filter(|l| l.text.contains("expire_room(") && !l.text.contains("fn expire_room(")).collect();
     if expire.iter().map(|l| l.func.as_str()).collect::<Vec<_>>() != ["sweep"] {
-        bad.push(format!("the expiry runs only after the sweep's ttl_due closed the room: {:?}", expire.iter().map(|l| at(l)).collect::<Vec<_>>()));
+        bad.push(format!("the expiry runs only after the sweep's expiry (ttl · bot room idle) closed the room: {:?}", expire.iter().map(|l| at(l)).collect::<Vec<_>>()));
     }
     let d: Vec<&Src> = src.iter().filter(|l| l.file == "ops/admin.rs" && l.func == "destroy").collect();
     let close = d.iter().position(|l| l.text.contains(".close()"));

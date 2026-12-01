@@ -195,6 +195,7 @@ pub struct Hub {
     pub ws_flow_window: u8,
     pub room_unused_ttl_secs: u32,
     pub room_departure_ttl_secs: u32,
+    pub room_bot_idle_ttl_secs: u32,
     pub room_default_capacity: u32,
     pub metadata_max_bytes: u32,
     pub join_admit_per_sec: u32,
@@ -211,6 +212,7 @@ impl Default for Hub {
             ws_flow_window: 8,
             room_unused_ttl_secs: 0,
             room_departure_ttl_secs: 0,
+            room_bot_idle_ttl_secs: 600,
             room_default_capacity: 1_000,
             metadata_max_bytes: 2_048,
             join_admit_per_sec: 0,
@@ -388,6 +390,7 @@ impl Policy {
         let mut v = vec![
             ("hub.room_unused_ttl_secs".to_string(), h.room_unused_ttl_secs.to_string()),
             ("hub.room_departure_ttl_secs".to_string(), h.room_departure_ttl_secs.to_string()),
+            ("hub.room_bot_idle_ttl_secs".to_string(), h.room_bot_idle_ttl_secs.to_string()),
             ("hub.room_default_capacity".to_string(), h.room_default_capacity.to_string()),
         ];
         v.extend(self.logging_fields());

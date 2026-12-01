@@ -85,6 +85,7 @@ pub fn room_with(id: &str, capacity: u32) -> Arc<Room> {
         capacity,
         unused_ttl: PERMANENT,
         departure_ttl: PERMANENT,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs::default(),
         epoch: s.epoch.clone(),
         floor: Floor::new(10, 30),

@@ -41,6 +41,7 @@ fn fresh(id: &str) -> Arc<Room> {
         capacity: 1_000,
         unused_ttl: PERMANENT,
         departure_ttl: PERMANENT,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs::default(),
         epoch: sfu().epoch.clone(),
         floor: Floor::new(10, 30),

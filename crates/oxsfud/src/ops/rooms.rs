@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::handle::Ctx;
 use crate::gc::Why;
 use crate::link::{Peer, Role, Transport};
-use crate::room::{Member, PERMANENT, Purpose, Refusal, Room, RoomInit, Seat};
+use crate::room::{Expiry, Member, PERMANENT, Purpose, Refusal, Room, RoomInit, Seat};
 use crate::sub::Table;
 
 pub const MAX_ROOMS: usize = 20;
@@ -116,8 +116,9 @@ fn new_peer(c: &Ctx) -> Result<Arc<Peer>, Failure> {
     Ok(p)
 }
 
-pub fn snapshot_of(room: &Room, me: &Member) -> RoomSnapshot {
-    RoomSnapshot { participants: room.participants(), me: me.me(), tracks: tracks_of(room), version: room.version() }
+pub fn snapshot_of(room: &Room, user: &str) -> Option<RoomSnapshot> {
+    let v = room.view(Some(user), || tracks_of(room))?;
+    Some(RoomSnapshot { participants: v.participants, me: v.me?, tracks: v.tracks, version: v.version })
 }
 
 pub fn tracks_of(room: &Room) -> Vec<TrackEntry> {
@@ -256,15 +257,16 @@ fn join_same(s: &super::Sfu, peer: &Arc<Peer>, room: &Arc<Room>) -> Result<Value
 fn join_res(s: &super::Sfu, peer: &Arc<Peer>, room: &Arc<Room>, me: &Member) -> Result<Value, Failure> {
     let table = s.table(peer).ok_or_else(|| Code::InternalError.failure())?;
     let join_id = peer.join_id(&room.id).ok_or_else(|| Code::InternalError.failure())?;
+    let snap = snapshot_of(room, &me.user).ok_or_else(|| Code::InternalError.failure())?;
     let res = RoomJoinRes {
         room_id: room.id.clone(),
         join_id,
-        participants: room.participants(),
-        me: me.me(),
+        participants: snap.participants,
+        me: snap.me,
         affiliation: crate::aff::affiliation(peer),
         server_config: server_config(s, peer),
-        tracks: tracks_of(room),
-        version: room.version(),
+        tracks: snap.tracks,
+        version: snap.version,
         media_codecs: room.media_codecs.clone(),
         mline_table: table.snapshot(&s.epoch),
     };
@@ -307,9 +309,9 @@ pub fn resume(env: &Envelope) -> Result<Value, Failure> {
     let mut snap = BTreeMap::new();
     for rid in p.rooms() {
         if let Some(room) = s.rooms.get(&rid)
-            && let Some(m) = room.member(&user)
+            && let Some(v) = snapshot_of(&room, &user)
         {
-            snap.insert(rid.clone(), snapshot_of(&room, &m));
+            snap.insert(rid.clone(), v);
         }
     }
     let pubs: Vec<Publication> = s
@@ -344,17 +346,23 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
         .ok_or_else(|| Code::CodecRequired.failure().with_details(json!({ "supported": crate::trk::supported_list() })))?;
     let cap = req.capacity.unwrap_or(s.policy.hub.room_default_capacity);
     let pol_ttl = |v: u32| if v == 0 { PERMANENT } else { v };
+    let purpose = Purpose::of(req.bot.as_deref());
+    let idle_ttl = match purpose {
+        Purpose::Bot(_) => pol_ttl(s.policy.hub.room_bot_idle_ttl_secs),
+        Purpose::Common => PERMANENT,
+    };
     let room = Room::new(RoomInit {
         id: id.clone(),
         name: req.name.clone(),
         capacity: cap,
         unused_ttl: req.unused_ttl_secs.unwrap_or(pol_ttl(s.policy.hub.room_unused_ttl_secs)),
         departure_ttl: req.departure_ttl_secs.unwrap_or(pol_ttl(s.policy.hub.room_departure_ttl_secs)),
+        idle_ttl,
         media_codecs: codecs,
         epoch: s.epoch.clone(),
         floor: crate::flr::core::Floor::new(s.policy.floor.queue_max as usize, s.policy.floor.t2_stop_talking_secs as u32),
         record: req.record.clone().unwrap_or_default(),
-        purpose: Purpose::of(req.bot.as_deref()),
+        purpose,
     });
     let (room, fresh) = s.rooms.insert(room);
     if fresh {
@@ -366,7 +374,7 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
         }
         crate::bus::room_material(&room.id, &Material::RoomCreated(room.summary()));
         match room.purpose.bot() {
-            Some(bot) => tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "in.bot" = %bot, "room created"),
+            Some(bot) => tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "in.idle_ttl" = room.idle_ttl, "in.bot" = %bot, "room created"),
             None => tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.unused_ttl" = room.unused_ttl, "in.departure_ttl" = room.departure_ttl, "room created"),
         }
     }
@@ -383,20 +391,21 @@ pub fn get(env: &Envelope) -> Result<Value, Failure> {
     let tracks = env.body.get("tracks").and_then(|v| v.as_bool().or_else(|| v.as_u64().map(|x| x != 0))).unwrap_or(false);
     let me_ok = env.body.get("me").and_then(|v| v.as_bool()).unwrap_or(false);
     let room = s.rooms.get(rid).ok_or_else(|| Code::RoomNotFound.failure())?;
-    let me = if me_ok { env.user_id.as_deref().and_then(|u| room.member(u)).map(|m| m.me()) } else { None };
+    let me = if me_ok { env.user_id.as_deref() } else { None };
+    let v = room.view(me, || if tracks { tracks_of(&room) } else { Vec::new() }).ok_or_else(|| Code::InternalError.failure())?;
     let res = GetRoomRes {
         room_id: room.id.clone(),
         name: room.name.clone(),
         capacity: room.capacity,
-        user_count: room.user_count(),
-        participants: room.participants(),
-        me,
+        user_count: v.participants.len() as u32,
+        participants: v.participants,
+        me: v.me,
         created_at: room.created_at,
         record: room.record.clone(),
         bot: room.purpose.bot(),
         media_codecs: room.media_codecs.clone(),
-        version: room.version(),
-        tracks: if tracks { Some(tracks_of(&room)) } else { None },
+        version: v.version,
+        tracks: if tracks { Some(v.tracks) } else { None },
     };
     if env.floor {
         return ok(&RoomDetail { room: res, floor: super::floor::detail(&room) });
@@ -427,13 +436,13 @@ pub fn send_out(room: &Arc<Room>) -> u32 {
     notified
 }
 
-pub async fn expire_room(room: &Arc<Room>) {
+pub async fn expire_room(room: &Arc<Room>, why: Expiry) {
     let left = room.users().len();
     if left > 0 {
         let sent = send_out(room);
-        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, left, sent, "room expired with members left — sent out");
+        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, left, sent, "in.why" = why.why(), "room expired with members left — sent out");
     }
-    destroy_room(room, "SV-IMPL-ROOM-LIFE", "ttl").await;
+    destroy_room(room, "SV-IMPL-ROOM-LIFE", why.why()).await;
 }
 
 pub async fn destroy_room(room: &Arc<Room>, spec: &str, why: &str) {

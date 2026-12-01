@@ -1,9 +1,9 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-LIFE · 정:IMPL-ROOM-JOIN · model: claude-opus-5-5
-//! 1층 봇 방 — 사람(`participant_type` 0) 정원은 하나 · 봇은 그 수에 들지 않는다 · 입장 앞 판정과 등록 임계 구역이 같은 순수 함수 `seat` 를 부른다 · 수명은 사람 등록만 센다(봇이 남아도 사람이 나가면 빈 방 · 봇 입장은 첫 입장이 아니다) · 보통 방은 그대로다(대조).
+//! 1층 봇 방 — ★유휴(사람이 있어도 마지막 무전 · 사람의 첫 입장 뒤 정책 `hub.room_bot_idle_ttl_secs` 가 지나면 닫는다 · 순수 함수 `idle_due`) · 사람(`participant_type` 0) 정원은 하나 · 봇은 그 수에 들지 않는다 · 입장 앞 판정과 등록 임계 구역이 같은 순수 함수 `seat` 를 부른다 · 수명은 사람 등록만 센다(봇이 남아도 사람이 나가면 빈 방 · 봇 입장은 첫 입장이 아니다) · 보통 방은 그대로다(대조).
 
 use oxsfud::flr::core::Floor;
-use oxsfud::room::{BOT_ROOM_PEOPLE, Member, Purpose, Refusal, Room, RoomInit, Seat, seat};
+use oxsfud::room::{BOT_ROOM_PEOPLE, Expiry, Member, PERMANENT, Purpose, Refusal, Room, RoomInit, Seat, idle_due, seat};
 use oxsig::msg::{MediaCodecs, Permission};
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ fn room(purpose: Purpose, unused: u32, departure: u32) -> Arc<Room> {
         capacity: 1_000,
         unused_ttl: unused,
         departure_ttl: departure,
+        idle_ttl: oxsfud::room::PERMANENT,
         media_codecs: MediaCodecs { audio: Some("opus".into()), video: Some("H264".into()) },
         epoch: "ep-1".into(),
         floor: Floor::new(10, 30),
@@ -91,4 +92,51 @@ fn a_bot_coming_first_is_not_the_first_join() {
     r.join(bot("bot-echo"), None).expect("S-sym-IMPL-ROOM-LIFE-7③ the bot comes back");
     assert!(!r.ttl_due(c + 59_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-7② unused is still measured from created_at");
     assert!(r.ttl_due(c + 60_000, SWEEP), "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-5② no person within 60s — the room closes");
+}
+
+fn idle_room(purpose: Purpose, idle: u32) -> Arc<Room> {
+    Room::new(RoomInit {
+        id: "idle1".into(),
+        name: "idle1".into(),
+        capacity: 1_000,
+        unused_ttl: 60,
+        departure_ttl: 0,
+        idle_ttl: idle,
+        media_codecs: MediaCodecs { audio: Some("opus".into()), video: Some("H264".into()) },
+        epoch: "ep-1".into(),
+        floor: Floor::new(10, 30),
+        record: Vec::new(),
+        purpose,
+    })
+}
+
+#[test]
+fn the_idle_judge_is_a_pure_function() {
+    let t = 1_000_000u64;
+    assert!(!idle_due(&echo(), 600, t, t + 599_999), "S-sym-IMPL-ROOM-LIFE-9① under 600s since the last talk the room is in use");
+    assert!(idle_due(&echo(), 600, t, t + 600_000), "S-sym-IMPL-ROOM-LIFE-9① 600s since the last talk — idle");
+    assert!(!idle_due(&echo(), 600, 0, t + 600_000), "no person came yet — the unused ttl decides, not idle");
+    assert!(!idle_due(&echo(), PERMANENT, t, u64::MAX), "policy 0 (permanent) — never idle");
+    assert!(!idle_due(&Purpose::Common, 600, t, t + 10_000_000), "대조 — an ordinary room has no idle rule");
+}
+
+#[test]
+fn a_talk_keeps_the_bot_room_and_idle_closes_it_with_the_person_inside() {
+    let r = idle_room(echo(), 600);
+    r.join(bot("bot-echo"), None).expect("bot");
+    let before = common::now_ms();
+    r.join(person("a"), None).expect("person");
+    let came = r.active_at.load(std::sync::atomic::Ordering::Acquire);
+    assert!(came >= before, "S-sym-IMPL-ROOM-LIFE-9② the person's first arrival starts the idle clock");
+    assert_eq!(r.expiry(came + 599_000, SWEEP), None, "S-sym-IMPL-ROOM-LIFE-9② no talk yet · under 600s — kept");
+    r.touch(came + 500_000);
+    assert_eq!(r.expiry(came + 900_000, SWEEP), None, "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-8① a talk at 500s pushes the limit — kept at 900s");
+    r.remove("a");
+    r.join(person("a"), None).expect("the person comes back");
+    assert_eq!(r.active_at.load(std::sync::atomic::Ordering::Acquire), came + 500_000, "a rejoin is not a talk — the idle clock does not move");
+    assert_eq!(r.expiry(came + 1_100_000, SWEEP), Some(Expiry::Idle), "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-8② 600s after the last talk the room closes with the person inside");
+    assert!(r.closed(), "closed in that section — the send-out follows (room_closed to the person and the bot)");
+    let c = idle_room(Purpose::Common, 600);
+    c.join(person("a"), None).expect("person");
+    assert_eq!(c.expiry(common::now_ms() + 10_000_000, SWEEP), None, "대조 — an ordinary room is never closed for idle");
 }

@@ -59,8 +59,8 @@ async fn sweep() {
     let Some(s) = super::sfu() else { return };
     let now = common::now_ms();
     for r in s.rooms.all() {
-        if r.ttl_due(now, SWEEP_MS) {
-            super::rooms::expire_room(&r).await;
+        if let Some(x) = r.expiry(now, SWEEP_MS) {
+            super::rooms::expire_room(&r, x).await;
         }
     }
 }
@@ -347,6 +347,7 @@ mod tests {
             capacity: 10,
             unused_ttl: 0,
             departure_ttl: 0,
+            idle_ttl: crate::room::PERMANENT,
             media_codecs: MediaCodecs::default(),
             epoch: "e".into(),
             floor: crate::flr::core::Floor::new(10, 30),
