@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 운영:RULE-READ-SFUS · 운영:RULE-READ-ROOMS · 운영:RULE-READ-USERS · 운영:RULE-READ-SNAPSHOT · 운영:RULE-READ-DROPS · 운영:RULE-READ-TRANSIT · 운영:RULE-READ-ROOM-DETAIL · 운영:RULE-READ-NODE-ROOMS · 운영:RULE-READ-BUS · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-HISTORY · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-USER-PROBE · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-FMT-NO-INVENT · 정:IMPL-OPS-CUT · 정:IMPL-OPS-DESTROY-REAP · 정:RULE-CHAT-EXT-SUB · 운영:RULE-RISK-CONFIRM · 운영:RULE-ERR-ADMIN-CODES · model: claude-opus-5-5
+// spec: v1.6 · 운영:RULE-READ-SFUS · 운영:RULE-READ-ROOMS · 운영:RULE-READ-USERS · 운영:RULE-READ-SNAPSHOT · 운영:RULE-READ-DROPS · 운영:RULE-READ-TRANSIT · 운영:RULE-READ-ROOM-DETAIL · 운영:RULE-READ-NODE-ROOMS · 운영:RULE-READ-BUS · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-HISTORY · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-USER-PROBE · 운영:RULE-READ-BOT-DIAG · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-FMT-NO-INVENT · 정:IMPL-OPS-CUT · 정:IMPL-OPS-DESTROY-REAP · 정:RULE-CHAT-EXT-SUB · 운영:RULE-RISK-CONFIRM · 운영:RULE-ERR-ADMIN-CODES · model: claude-opus-5-5
 //! `/admin` — 읽기(유닛 · 방 · 세션 · 버림 · 체류 · 버스 · 사건 이력) · 제어(supervisor · 절단 · 퇴장 · 폭파 · 수준). 정본은 sfud 를 경유해 가져온다 · 못 닿은 곳은 `error`.
 
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use common::envelope::{CallKind, Envelope, Reply};
 use common::policy::LoggingLevel;
+use oxsig::msg::{BotProbeRes, ProbeSession};
 use oxsig::{Code, Failure};
 use serde_json::{Value, json};
 
@@ -374,6 +375,63 @@ pub async fn history(hub: &Hub, ask: super::logger::Ask) -> Value {
     json!({ "asked": hub.node, "nodes": rows })
 }
 
+pub fn bot_diag_ask(room: &str, q: &std::collections::HashMap<String, String>) -> Result<(Option<u64>, Option<u64>), Failure> {
+    let bad = || Code::InvalidPayload.failure();
+    if !common::botdiag::piece_ok(room) {
+        return Err(bad());
+    }
+    let num = |k: &str| -> Result<Option<u64>, Failure> { q.get(k).map(|v| v.parse::<u64>().map_err(|_| bad())).transpose() };
+    let (since, until) = (num("since")?, num("until")?);
+    if let (Some(a), Some(b)) = (since, until)
+        && a > b
+    {
+        return Err(bad());
+    }
+    Ok((since, until))
+}
+
+pub fn pick_diag_lines(text: &str, since: Option<u64>, until: Option<u64>, max: usize) -> (Vec<String>, bool) {
+    let ts_of = |l: &str| serde_json::from_str::<Value>(l).ok().and_then(|v| v.get("ts").and_then(Value::as_u64));
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter(|l| match (since, until) {
+            (None, None) => true,
+            _ => ts_of(l).is_some_and(|t| since.is_none_or(|a| t >= a) && until.is_none_or(|b| t <= b)),
+        })
+        .map(str::to_string)
+        .collect();
+    let truncated = lines.len() > max;
+    if truncated {
+        lines.drain(..lines.len() - max);
+    }
+    (lines, truncated)
+}
+
+pub async fn bot_diag(hub: &Hub, room: &str, since: Option<u64>, until: Option<u64>) -> AdminResult {
+    let max = hub.policy.logging.history_max_lines as usize;
+    let Some(dir) = hub.data_root.as_deref().and_then(|r| common::botdiag::room_dir(r, room)) else {
+        return Ok(json!({ "room_id": room, "files": [] }));
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&dir) else { return out };
+        let mut names: Vec<String> = rd.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).collect();
+        names.sort();
+        for name in names {
+            let Some(node) = common::botdiag::node_of(&name) else { continue };
+            if let Ok(text) = std::fs::read_to_string(dir.join(&name)) {
+                let (lines, truncated) = pick_diag_lines(&text, since, until, max);
+                out.push(json!({ "node": node, "lines": lines, "truncated": truncated }));
+            }
+        }
+        out
+    })
+    .await
+    .map_err(|_| Code::InternalError.failure())?;
+    Ok(json!({ "room_id": room, "files": read }))
+}
+
 pub async fn user_media(hub: &Hub, user: &str) -> AdminResult {
     let s = hub.ses.session_of_user(user).ok_or_else(|| Code::SessionNotFound.failure())?;
     let mut links = Vec::new();
@@ -390,33 +448,38 @@ pub async fn user_media(hub: &Hub, user: &str) -> AdminResult {
     Ok(json!({ "user_id": user, "now": common::now_ms(), "links": links }))
 }
 
-pub async fn probe_local(hub: &Hub, user: &str) -> Vec<Value> {
+pub async fn probe_local(hub: &Hub, user: &str) -> Vec<ProbeSession> {
     let Some(s) = hub.ses.session_of_user(user) else { return Vec::new() };
     let Some(c) = s.conn() else {
-        return vec![json!({ "session": s.fp, "timeout": true })];
+        return vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }];
     };
     match crate::aux::probe(&hub.ses.probes, &c).await {
-        Some(r) => vec![json!({ "session": s.fp, "result": r })],
-        None => vec![json!({ "session": s.fp, "timeout": true })],
+        Some(r) => vec![ProbeSession { session: s.fp.clone(), result: Some(r), timeout: None }],
+        None => vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }],
     }
 }
 
-pub async fn probe(hub: &Arc<Hub>, user: &str) -> AdminResult {
+pub async fn probe_sessions(hub: &Hub, user: &str) -> Vec<ProbeSession> {
     let mut rows = probe_local(hub, user).await;
     for (node, _) in hub.bus.sessions_of_user(user).await {
         if node == hub.node {
             continue;
         }
         if let Ok(b) = hub.bus.query(&node, "probe", user.as_bytes().to_vec()).await
-            && let Ok(v) = serde_json::from_slice::<Vec<Value>>(&b)
+            && let Ok(v) = serde_json::from_slice::<Vec<ProbeSession>>(&b)
         {
             rows.extend(v);
         }
     }
+    rows
+}
+
+pub async fn probe(hub: &Arc<Hub>, user: &str) -> AdminResult {
+    let rows = probe_sessions(hub, user).await;
     if rows.is_empty() {
         return Err(Code::SessionNotFound.failure());
     }
-    Ok(json!({ "user_id": user, "sessions": rows }))
+    Ok(serde_json::to_value(BotProbeRes { user_id: user.to_string(), sessions: rows }).unwrap_or_default())
 }
 
 pub fn sup_status(hub: &Hub) -> Value {

@@ -18,6 +18,7 @@
 mod api;
 mod core;
 mod error;
+#[allow(clippy::large_enum_variant)]
 mod generated;
 mod http;
 mod link;

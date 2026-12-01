@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-OPS-SUPERVISOR · 정:RULE-BUS-FATE · 정:RULE-BUS-KEYSPACE · 정:RULE-BUS-SHAPE · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
-//! 봇 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--system` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 봇 계정(시스템 파일 bot 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 나가고 끝낸다.
+//! 봇 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--bot-keep-days` · `--system` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 봇 계정(시스템 파일 bot 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 진단 파일 보관 지우기(기동 때 · 하루 한 번) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 나가고 끝낸다.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +25,8 @@ pub struct Args {
     pub connect: String,
     pub log_dir: Option<PathBuf>,
     pub log_socket: Option<PathBuf>,
+    pub root: PathBuf,
+    pub keep_days: u32,
     pub system: PathBuf,
     pub hub_base: String,
     pub hub_ca: Option<PathBuf>,
@@ -32,7 +34,7 @@ pub struct Args {
     pub restart: oxtapd::Restart,
 }
 
-pub const ARGS: [&str; 13] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "system", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
+pub const ARGS: [&str; 15] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "bot-keep-days", "system", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
 
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut m: HashMap<String, String> = HashMap::new();
@@ -53,6 +55,8 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         connect: need("bus-connect")?,
         log_dir: m.get("log-dir").map(PathBuf::from),
         log_socket: m.get("log-socket").map(PathBuf::from),
+        root: PathBuf::from(need("data-root")?),
+        keep_days: m.get("bot-keep-days").map(|v| v.parse().map_err(|_| "--bot-keep-days".to_string())).transpose()?.unwrap_or(common::system::BOT_KEEP_DAYS_DEFAULT),
         system: PathBuf::from(need("system")?),
         hub_base: need("hub-base")?,
         hub_ca: m.get("hub-ca").map(PathBuf::from),
@@ -81,7 +85,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
     let epoch = common::ident::new_epoch();
     let _sender = common::log::init(Setup { node: a.node.clone(), proc_name: "peer", epoch: Some(epoch.clone()), sink, log_dir: a.log_dir.clone() }, &policy);
     let kinds = registry.names();
-    tracing::info!(kind = "diag", spec = SPEC, build = %a.build, backoff_ms = ?a.restart.backoff_ms, intensity_max = a.restart.intensity_max, intensity_window_secs = a.restart.intensity_window.as_secs(), kinds = ?kinds, "bot unit boot");
+    tracing::info!(kind = "diag", spec = SPEC, build = %a.build, root = %a.root.display(), keep_days = a.keep_days, backoff_ms = ?a.restart.backoff_ms, intensity_max = a.restart.intensity_max, intensity_window_secs = a.restart.intensity_window.as_secs(), kinds = ?kinds, "bot unit boot");
     let ca = match &a.hub_ca {
         Some(p) => match std::fs::read(p) {
             Ok(b) => Some(b),
@@ -142,7 +146,21 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
             });
         }
     }
-    let env = Arc::new(Env { hub, hub_base: a.hub_base.clone(), ca, node: a.node.clone(), account, registry: Arc::new(registry), restart: a.restart.clone(), rooms });
+    let (sweep_root, keep) = (a.root.clone(), a.keep_days);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(crate::diag::DAY);
+        loop {
+            tick.tick().await;
+            let (r, k) = (sweep_root.clone(), keep);
+            if let Ok(n) = tokio::task::spawn_blocking(move || crate::diag::sweep(&r, k, std::time::SystemTime::now())).await
+                && n > 0
+            {
+                tracing::info!(kind = "diag", spec = SPEC, removed = n, "bot room diagnostics files past keep days removed");
+            }
+        }
+    });
+    let build_id = common::ident::build_id(common::ident::COMPILED, Some(&a.build));
+    let env = Arc::new(Env { hub, root: Some(a.root.clone()), build: build_id, hub_base: a.hub_base.clone(), ca, node: a.node.clone(), account, registry: Arc::new(registry), restart: a.restart.clone(), rooms });
     let (room_tx, mut room_rx) = mpsc::unbounded_channel::<RoomCmd>();
     if let Err(e) = discover(&bus, room_tx).await {
         eprintln!("oxbotd: bus watch: {e}");

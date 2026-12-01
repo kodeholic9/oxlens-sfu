@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · model: claude-opus-5-5
+// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.BOT_PROBE · 운영:RULE-READ-BOT-DIAG · model: claude-opus-5-5
 //! HTTP 표면 — `{base}/ws` · `{base}/auth/token` · `{base}/rooms` 셋(CORS) · `{base}/rec/{space_id}/{file}`(녹취 내려받기 — Bearer · 멤버 · 보이기 시작점 · `Range`) · `/healthz` · `/admin`(루트에만 — `{base}` 밑에 두지 않는다 · 운영 토큰 또는 loopback) · HTTP 상태 번호는 일반 사상 하나.
 
 use std::net::SocketAddr;
@@ -64,6 +64,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin/transit", get(a_transit))
         .route("/admin/bus", get(a_bus))
         .route("/admin/history", get(a_history))
+        .route("/admin/rooms/:room/bot-diag", get(a_bot_diag))
         .route("/admin/rooms/:room/snapshot", get(a_room_snapshot))
         .route("/admin/sfus/:id/rooms", get(a_sfu_rooms))
         .route("/admin/users/:user/media", get(a_user_media))
@@ -83,6 +84,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms", any(rooms))
         .route("/rooms/:room", any(room))
         .route("/rooms/:room/bot", any(bot_command))
+        .route("/rooms/:room/probe/:user", any(bot_probe))
         .route("/rec/:space/:file", any(rec_file));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
     r.with_state(hub)
@@ -270,6 +272,24 @@ async fn bot_command(State(hub): St, method: Method, Path(room): Path<String>, h
     cors(&hub, &headers, r)
 }
 
+async fn bot_probe(State(hub): St, method: Method, Path((room, target)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    if method != Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let unauth = |c: Code| (c.failure(), 401u16);
+    let done = async {
+        let tok = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(|| unauth(Code::TokenInvalid))?;
+        let caller = hub.ses.accounts.verify_user(tok).map_err(unauth)?.user_id;
+        let bot_signed = hub.bot_account.as_ref().is_some_and(|a| ses::token::Accounts::signed_with(tok, &a.secret));
+        crate::room::bot::probe(&hub, &room, &caller, bot_signed, &target).await
+    }
+    .await;
+    match done {
+        Ok(res) => ok(serde_json::to_value(res).unwrap_or_default()),
+        Err((f, st)) => fail_status(st, f),
+    }
+}
+
 async fn rec_file(State(hub): St, method: Method, Path((space, file)): Path<(String, String)>, headers: HeaderMap) -> Response {
     if method == Method::OPTIONS {
         return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
@@ -425,6 +445,13 @@ async fn a_history(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::co
     guard!(hub, p, h);
     match admin::history_ask(&q, &hub.policy.logging, common::now_ms()) {
         Ok(ask) => ok(admin::history(&hub, ask).await),
+        Err(f) => fail(f),
+    }
+}
+async fn a_bot_diag(State(hub): St, ConnectInfo(p): Peer, Path(room): Path<String>, Query(q): Query<std::collections::HashMap<String, String>>, h: HeaderMap) -> Response {
+    guard!(hub, p, h);
+    match admin::bot_diag_ask(&room, &q) {
+        Ok((since, until)) => res(admin::bot_diag(&hub, &room, since, until).await),
         Err(f) => fail(f),
     }
 }

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:SES.op · 연:ROOM.op · 연:PUB.op · 연:SUB.op · 연:TRK.op · 연:LINK.op · 연:AFF.op · 연:AUX.op · 연:CHAT.op · 연:CHAT.type.ChatMessage · 연:CHAT.type.TalkInfo · 연:CHAT.type.TalkRec · 연:RULE-CHAT-KIND · 연:CHAT.type.SpaceEntry ·연:LINK.type.ServerConfig · 연:SUB.type.MlineTable · 연:TRK.type.TrackEntry · 연:ROOM.type.MemberInfo · 연:ROOM.http.CREATE_ROOM · 연:SES.http.TOKEN · 연:RULE-ROOM-MEMBERINFO-SHAPE · 연:RULE-ROOM-LEAVE-FORM · 연:RULE-ROOM-PARTICIPANT-EVENT-FORM · 연:RULE-ROOM-ROOM-EVENT-NO-VERSION · 연:RULE-AFF-RES-NO-VERSION · 연:RULE-PUB-SET-RES · 연:RULE-PUB-PUBLISH-RES · 연:RULE-TRK-ELEMENT-HAS-ROOM-ID · 연:RULE-TRK-TRACK-STATE-TYPES · 연:RULE-TRK-TRACK-STATE-NO-STALLED · 연:RULE-SUB-LAYER-BY-TRACK-ID · 연:RULE-SUB-ROW-ONE-MLINE · 연:RULE-SUB-ASSIGN-TIER · model: claude-opus-5-5
+// spec: v1.6 · 연:SES.op · 연:ROOM.op · 연:PUB.op · 연:SUB.op · 연:TRK.op · 연:LINK.op · 연:AFF.op · 연:AUX.op · 연:AUX.type.ProbeResult · 연:ROOM.http.BOT_PROBE · 연:CHAT.op · 연:CHAT.type.ChatMessage · 연:CHAT.type.TalkInfo · 연:CHAT.type.TalkRec · 연:RULE-CHAT-KIND · 연:CHAT.type.SpaceEntry ·연:LINK.type.ServerConfig · 연:SUB.type.MlineTable · 연:TRK.type.TrackEntry · 연:ROOM.type.MemberInfo · 연:ROOM.http.CREATE_ROOM · 연:SES.http.TOKEN · 연:RULE-ROOM-MEMBERINFO-SHAPE · 연:RULE-ROOM-LEAVE-FORM · 연:RULE-ROOM-PARTICIPANT-EVENT-FORM · 연:RULE-ROOM-ROOM-EVENT-NO-VERSION · 연:RULE-AFF-RES-NO-VERSION · 연:RULE-PUB-SET-RES · 연:RULE-PUB-PUBLISH-RES · 연:RULE-TRK-ELEMENT-HAS-ROOM-ID · 연:RULE-TRK-TRACK-STATE-TYPES · 연:RULE-TRK-TRACK-STATE-NO-STALLED · 연:RULE-SUB-LAYER-BY-TRACK-ID · 연:RULE-SUB-ROW-ONE-MLINE · 연:RULE-SUB-ASSIGN-TIER · model: claude-opus-5-5
 //! WS · HTTP body 의 형 — 칸 이름 · 필수 · 갈래는 연동규격서 구조 절 그대로.
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,23 @@ pub struct ProbeResult {
     pub state: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProbeSession {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ProbeResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BotProbeRes {
+    pub user_id: String,
+    pub sessions: Vec<ProbeSession>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -660,7 +677,7 @@ pub enum TaskReq {
         req_id: u32,
         #[serde(rename = "type")]
         type_: TaskType,
-        result: ProbeResult,
+        result: Box<ProbeResult>,
     },
 }
 

@@ -109,6 +109,8 @@ pub struct ProbeResult {
     pub state: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,6 +569,30 @@ pub struct BotCommandReq {
 pub struct BotCommandRes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
+}
+
+/// ROOM.http.BOT_PROBE.params — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotProbeParams {
+    pub room_id: String,
+    pub user_id: String,
+}
+
+/// BotProbeResSessions — 칸 안의 묶음
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotProbeResSessions {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ProbeResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<bool>,
+}
+
+/// ROOM.http.BOT_PROBE.res — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotProbeRes {
+    pub user_id: String,
+    pub sessions: Vec<BotProbeResSessions>,
 }
 
 /// SES.http.TOKEN.req — POST /auth/token 토큰 발급

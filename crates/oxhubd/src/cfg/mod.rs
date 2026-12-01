@@ -97,8 +97,8 @@ impl HubCfg {
                 a.push("--data-root".into());
                 a.push(r.to_string());
             }
-            a.push("--rec-keep-days".into());
-            a.push(self.system.rec_keep_days().to_string());
+            a.push(ru.keep_days_arg().into());
+            a.push(self.system.keep_days_of(ru).to_string());
         }
         let sv = &self.system.supervisor;
         a.push("--backoff-ms".into());

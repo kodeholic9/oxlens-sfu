@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-ROOM-BOT-ROOM · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · model: claude-opus-5-5
-//! 방 작업 — 방마다 하나가 그 방의 oxpeer 세션과 종류의 방 일의 주인(수명 = `bot` 이 있는 방의 버스 토큰 한 차례) · 방 상세의 `bot` 이 등록된 종류면 든다(없으면 · 모르는 이름이면 들지 않는다) · 신원 `bot-{종류}-{node}-{room}`(방 상세 · BIND 마다 봇 계정으로 `/auth/token`) · `select:true` 로 든다 · 다시 붙기는 같은 세션 손잡이로 사다리 · `room_closed` 면 끝내고 그 차례를 기다린다(스스로 나가는 시한은 없다) · 방 일의 패닉 · 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림).
+//! 방 작업 — 방마다 하나가 그 방의 oxpeer 세션과 종류의 방 일의 주인(수명 = `bot` 이 있는 방의 버스 토큰 한 차례) · 방 상세의 `bot` 이 등록된 종류면 든다(없으면 · 모르는 이름이면 들지 않는다) · 신원 `bot-{종류}-{node}-{room}`(방 상세 · BIND 마다 봇 계정으로 `/auth/token`) · `select:true` 로 든다 · 다시 붙기는 같은 세션 손잡이로 사다리 · `room_closed` 면 끝내고 그 차례를 기다린다(스스로 나가는 시한은 없다) · 방 작업마다 진단 하나(명단 · 화자를 넘기고 끝에 닫는 줄) · 방 일의 패닉 · 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,9 +15,12 @@ use crate::{Registry, RoomSession, SPEC};
 
 pub const KIND_STOP_GRACE: Duration = Duration::from_secs(2);
 pub const LEAVE_GRACE: Duration = Duration::from_secs(3);
+pub const DIAG_STOP_GRACE: Duration = Duration::from_secs(5);
 
 pub struct Env {
     pub hub: Hub,
+    pub root: Option<std::path::PathBuf>,
+    pub build: String,
     pub hub_base: String,
     pub ca: Option<Vec<u8>>,
     pub node: String,
@@ -160,10 +163,21 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
     }
     tracing::info!(kind = "diag", spec = SPEC, room = %room, bot_kind = %kind_name, "bot joined");
     let me = crate::bot_room_user(&kind_name, &env.node, &room);
+    let (diag, diag_ctl, diag_task) = crate::diag::start(crate::diag::Runner {
+        hub: env.hub.clone(),
+        account: env.account.clone(),
+        root: env.root.clone(),
+        node: env.node.clone(),
+        room: room.clone(),
+        kind: kind_name.clone(),
+        me: me.clone(),
+        build: env.build.clone(),
+    });
+    diag.note("bot_joined", serde_json::Map::new());
     let (tx, rx) = mpsc::unbounded_channel::<Event>();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<crate::Command>();
     env.rooms.open(&room, kind.clone(), cmd_tx.clone());
-    let mut task = tokio::spawn(kind.run(RoomSession { room: room.clone(), me, client: client.clone(), events: rx, media, frames, commands: cmd_rx }));
+    let mut task = tokio::spawn(kind.run(RoomSession { room: room.clone(), me, client: client.clone(), events: rx, media, frames, commands: cmd_rx, diag: diag.clone() }));
     let (fresh_tx, mut fresh_rx) = mpsc::unbounded_channel::<String>();
     let mut asking: Option<tokio::task::JoinHandle<()>> = None;
     let end = loop {
@@ -213,6 +227,15 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
                     }
                     Leave::Stay => {}
                 }
+                match &e {
+                    Event::Participants { room: r, participants } if *r == room => {
+                        let _ = diag_ctl.send(crate::diag::Ctl::Persons(crate::diag::persons_of(participants)));
+                    }
+                    Event::Speaker { room: r, user_id } if *r == room => {
+                        let _ = diag_ctl.send(crate::diag::Ctl::Speaker(user_id.clone()));
+                    }
+                    _ => {}
+                }
                 let _ = tx.send(e);
             }
         }
@@ -229,8 +252,19 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
     if end != End::Closed {
         let _ = tokio::time::timeout(LEAVE_GRACE, client.leave(&room)).await;
     }
+    let _ = diag_ctl.send(crate::diag::Ctl::Stop(close_why(&end).to_string()));
+    drop(diag);
+    let _ = tokio::time::timeout(DIAG_STOP_GRACE, diag_task).await;
     client.close().await;
     end
+}
+
+pub fn close_why(end: &End) -> &'static str {
+    match end {
+        End::Closed => "room_closed",
+        End::Gone | End::NotBot => "gone",
+        End::Failed(_) => "failed",
+    }
 }
 
 pub async fn room_actor(env: Arc<Env>, room: String, mut want: watch::Receiver<Presence>) {

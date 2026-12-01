@@ -1,10 +1,10 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-COMMAND · 연:ROOM.http.BOT_COMMAND · 정:IMPL-OPS-BOT-UNIT · 정:RULE-BUS-KEYSPACE · model: claude-opus-5-5
-//! 봇 명령의 게이트웨이 몫 — 본문 상한 · 꼴 · 배치 없는 방 · 방 상세(부른 사람의 `me`)로 봇 방인지 · 그 방의 사람인지 가르고(순수 함수 `judge`) · 그 방이 놓인 node 의 봇 유닛에 운영 봉투 `POST /unit/command` 로 넘긴다(같은 node 는 Handle `Call` · 다른 node 는 버스 `q/node/{node}/bot`) · 응답 시한을 넘기면 `BOT_TIMEOUT` · 봇 유닛의 `Failure` 는 그대로. 메서드의 뜻은 모른다.
+// spec: v1.14 · 정:IMPL-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-COMMAND · 연:ROOM.http.BOT_COMMAND · 정:IMPL-ROOM-BOT-PROBE · 연:RULE-ROOM-BOT-PROBE · 연:ROOM.http.BOT_PROBE · 정:IMPL-AUX-TASK · 정:IMPL-OPS-BOT-UNIT · 정:RULE-BUS-KEYSPACE · model: claude-opus-5-5
+//! 봇 명령의 게이트웨이 몫 — 본문 상한 · 꼴 · 배치 없는 방 · 방 상세(부른 사람의 `me`)로 봇 방인지 · 그 방의 사람인지 가르고(순수 함수 `judge`) · 그 방이 놓인 node 의 봇 유닛에 운영 봉투 `POST /unit/command` 로 넘긴다(같은 node 는 Handle `Call` · 다른 node 는 버스 `q/node/{node}/bot`) · 응답 시한을 넘기면 `BOT_TIMEOUT` · 봇 유닛의 `Failure` 는 그대로. 메서드의 뜻은 모른다. 봇 방 진단 — 방 상세(부른 쪽의 `me` · 명단) · 봇 계정 서명인가 · 물을 사람으로 그 방의 봇이 그 방 사람에게 묻는가 가르고(순수 함수 `probe_judge`) 운영 probe 와 같은 조립으로 묻는다.
 
 use common::envelope::{BOT_COMMAND_MAX_BYTES, BOT_COMMAND_TIMEOUT, CallKind, Envelope, Reply, UNIT_COMMAND_PATH, UnitCommand};
 use common::envelope::handle::CallReq;
-use oxsig::msg::{BotCommandReq, BotCommandRes, GetRoomRes};
+use oxsig::msg::{BotCommandReq, BotCommandRes, BotProbeRes, GetRoomRes};
 use oxsig::{Code, Failure};
 
 use crate::bus::Bus;
@@ -91,3 +91,69 @@ pub async fn local_unit_within(sup: &Supervisor, env: &Envelope, within: std::ti
         Err(_) => Reply::fail(Code::BotTimeout),
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeRefusal {
+    NotBotRoom,
+    NotTheBot,
+    NotAPerson,
+}
+
+impl ProbeRefusal {
+    pub fn failure(self) -> Failure {
+        match self {
+            ProbeRefusal::NotBotRoom => Code::NotBotRoom.failure(),
+            ProbeRefusal::NotTheBot => Code::NotInRoom.failure().with_message("caller is not the bot of this room"),
+            ProbeRefusal::NotAPerson => Code::NotInRoom.failure().with_message("asked user is not a person in this room"),
+        }
+    }
+
+    pub fn status(self) -> u16 {
+        match self {
+            ProbeRefusal::NotBotRoom => 409,
+            ProbeRefusal::NotTheBot => 403,
+            ProbeRefusal::NotAPerson => 404,
+        }
+    }
+}
+
+pub fn probe_judge(detail: &GetRoomRes, bot_signed: bool, target: &str) -> Result<(), ProbeRefusal> {
+    if detail.bot.as_deref().is_none_or(str::is_empty) {
+        return Err(ProbeRefusal::NotBotRoom);
+    }
+    if !(bot_signed && detail.me.as_ref().is_some_and(|m| m.participant_type == 2)) {
+        return Err(ProbeRefusal::NotTheBot);
+    }
+    if !detail.participants.iter().any(|p| p.user_id == target && p.participant_type == 0) {
+        return Err(ProbeRefusal::NotAPerson);
+    }
+    Ok(())
+}
+
+pub fn probe_status(f: &Failure) -> u16 {
+    match Code::from_num(f.code) {
+        Some(Code::RoomNotFound) => 404,
+        Some(Code::TokenInvalid | Code::TokenExpired) => 401,
+        _ => crate::ops::http::status_of(f.code).as_u16(),
+    }
+}
+
+pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: bool, target: &str) -> Result<BotProbeRes, (Failure, u16)> {
+    let plain = |f: Failure| {
+        let st = probe_status(&f);
+        (f, st)
+    };
+    if !super::valid_room_id(room) || !common::keyspace::valid_piece(target) {
+        return Err(plain(Code::InvalidPayload.failure().with_message("room_id or user_id")));
+    }
+    let got = super::get(&hub.bus, room, Some(caller), true, false).await.map_err(plain)?;
+    let detail: GetRoomRes = serde_json::from_value(got).map_err(|_| plain(Code::SfuError.failure()))?;
+    if let Err(r) = probe_judge(&detail, bot_signed, target) {
+        let f = r.failure();
+        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-PROBE", room = %room, user = %caller, target = %target, code = f.code, why = ?r, "bot probe refused");
+        return Err((f, r.status()));
+    }
+    let sessions = crate::ops::admin::probe_sessions(hub, target).await;
+    Ok(BotProbeRes { user_id: target.to_string(), sessions })
+}
+

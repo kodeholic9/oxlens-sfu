@@ -1,7 +1,8 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 정:RULE-OPS-DROPS · 연:RULE-ROOM-BOT-ROOM · 연:ROOM.http.GET_ROOM · 연:RULE-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-METHODS · model: claude-opus-5-5
-//! 봇 유닛 라이브러리 — 얇은 실행 파일이 `unit::main_with(등록부)` 를 부른다 · 종류 등록부(`Registry` — 기본 `echo` · 같은 이름은 바꾸고 새 이름은 더할 뿐 빼지 못한다 · 운영 표면을 열기 전에 끝난다) · 종류 trait `BotKind`(방 일 하나 `run` + 메서드 표 `methods` — 방 작업이 넘긴 방 세션 · 명령 통로로 돈다) · 방마다 신원 `bot-{종류}-{node}-{room}` · 운영 표면(Handle `Call` 은 `/admin/drops` 의 로그 버림 · 지원 종류 `GET /unit/bot_kinds` = 등록된 이름 전부 · 봇 명령 `POST /unit/command` — 그 방에 든 방 작업이 없으면 `BOT_NOT_JOINED` · 메서드 표 밖 `UNKNOWN_METHOD` · `params` 꼴 `INVALID_PAYLOAD` · 그 방 작업에 넘겨 답을 기다린다) · 녹음 유닛과 같은 유닛 장치(로컬 게이트웨이 HTTP · 되살림 · 사다리 · 방 토큰 발견)는 `oxtapd` 라이브러리를 쓴다.
+// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 정:RULE-OPS-DROPS · 연:RULE-ROOM-BOT-ROOM · 연:ROOM.http.GET_ROOM · 연:RULE-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-METHODS · 연:ROOM.http.BOT_PROBE · model: claude-opus-5-5
+//! 봇 유닛 라이브러리 — 얇은 실행 파일이 `unit::main_with(등록부)` 를 부른다 · 종류 등록부(`Registry` — 기본 `echo` · 같은 이름은 바꾸고 새 이름은 더할 뿐 빼지 못한다 · 운영 표면을 열기 전에 끝난다) · 종류 trait `BotKind`(방 일 하나 `run` + 메서드 표 `methods` — 방 작업이 넘긴 방 세션 · 명령 통로로 돈다) · 방마다 신원 `bot-{종류}-{node}-{room}` · 운영 표면(Handle `Call` 은 `/admin/drops` 의 로그 버림 · 지원 종류 `GET /unit/bot_kinds` = 등록된 이름 전부 · 봇 명령 `POST /unit/command` — 그 방에 든 방 작업이 없으면 `BOT_NOT_JOINED` · 메서드 표 밖 `UNKNOWN_METHOD` · `params` 꼴 `INVALID_PAYLOAD` · 그 방 작업에 넘겨 답을 기다린다) · 봇 방 진단(방 하나 = 파일 하나 — `diag`) · 녹음 유닛과 같은 유닛 장치(로컬 게이트웨이 HTTP · 되살림 · 사다리 · 방 토큰 발견)는 `oxtapd` 라이브러리를 쓴다.
 
+pub mod diag;
 pub mod echo;
 pub mod job;
 pub mod unit;
@@ -42,6 +43,7 @@ pub struct RoomSession {
     pub media: oxpeer::Media,
     pub frames: oxpeer::Frames,
     pub commands: mpsc::UnboundedReceiver<Command>,
+    pub diag: diag::Diag,
 }
 
 pub struct Method {

@@ -34,6 +34,7 @@ pub struct Hub {
     pub shutdown: mpsc::UnboundedSender<String>,
     pub log_files: Option<std::path::PathBuf>,
     pub data_root: Option<std::path::PathBuf>,
+    pub bot_account: Option<common::system::ApiKey>,
     pub hook: Arc<crate::hook::Hook>,
 }
 

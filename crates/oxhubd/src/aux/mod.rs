@@ -47,7 +47,7 @@ pub fn task_from_client(p: &Probes, _session: &str, body: &serde_json::Value) ->
     match serde_json::from_value::<TaskReq>(body.clone()) {
         Ok(TaskReq::Request { .. }) => Ok(serde_json::Value::Null),
         Ok(TaskReq::Report { req_id, result, .. }) => {
-            p.report(req_id, result);
+            p.report(req_id, *result);
             Ok(serde_json::Value::Null)
         }
         Err(_) => Err(Code::InvalidPayload.failure().with_message("unknown task")),

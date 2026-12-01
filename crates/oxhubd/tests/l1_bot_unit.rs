@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-LIFE · 정:IMPL-OPS-BOT-UNIT · 정:RULE-OPS-SURFACE · 정:IMPL-CFG-SYSTEM-FILE · model: claude-opus-5-5
-//! 1층 봇 방 · 봇 유닛의 게이트웨이 몫 — 봇 방 생성 가르기(`room_id` · `capacity` · 두 TTL · 지원 종류 밖 = 거절 · 빈 `bot` = 보통 방) · 봇 방은 서버가 uuid 를 짓고 봇 방 TTL 을 싣는다 · 지원 종류는 봇 유닛이 없으면 빈 집합 · 못 읽은 동안은 가르지 않는다 · 봇 유닛은 ready 에 세지 않는다 · 봇 유닛 인자에는 파일 자리가 없다.
+//! 1층 봇 방 · 봇 유닛의 게이트웨이 몫 — 봇 방 생성 가르기(`room_id` · `capacity` · 두 TTL · 지원 종류 밖 = 거절 · 빈 `bot` = 보통 방) · 봇 방은 서버가 uuid 를 짓고 봇 방 TTL 을 싣는다 · 지원 종류는 봇 유닛이 없으면 빈 집합 · 못 읽은 동안은 가르지 않는다 · 봇 유닛은 ready 에 세지 않는다 · 봇 유닛 인자에는 진단 파일 자리(`--data-root` · `--bot-keep-days`)가 있다 · 봇 방 진단 가르기(그 방의 봇 · 그 방 사람) · 진단 파일 읽기(줄 고르기 · 앞 자르기).
 
 use std::time::Duration;
 
@@ -97,20 +97,27 @@ fn a_bot_unit_that_is_not_running_does_not_fail_ready() {
 }
 
 #[test]
-fn the_gateway_hands_the_bot_unit_its_system_file_without_file_places() {
+fn the_gateway_hands_the_bot_unit_its_system_file_and_the_diagnostics_place() {
     let dir = std::env::temp_dir().join(format!("oxhubd-l1-bot-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
     let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_bot\"\nsecret = \"s\"\nparticipant_types = [2]\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"b1\"\nkind = \"process\"\norder = 3\nrole = \"bot\"\ncmd = [\"x\"]\napi_key = \"ox_k_bot\"\n[bus]\nnamespace = \"ox\"\n";
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
-    let cfg = oxhubd::cfg::HubCfg::load(vec!["--system".into(), sys.display().to_string(), "--policy".into(), policy.display().to_string()]).expect("load");
+    let load = |t: &str| {
+        std::fs::write(&sys, t).expect("write");
+        oxhubd::cfg::HubCfg::load(vec!["--system".into(), sys.display().to_string(), "--policy".into(), policy.display().to_string()])
+    };
+    assert!(load(text).is_err(), "정:IMPL-CFG-SYSTEM-FILE [data] root — bot 유닛이 있는데 없으면 기동 실패(진단 파일을 쓴다)");
+    let cfg = load(&format!("{text}[data]\nroot = \"/d\"\nbot_keep_days = 7\n")).expect("load");
     let args = cfg.unit_args(RoomUnit::Bot);
-    for k in ["--system", "--backoff-ms", "--intensity-max", "--intensity-window-secs", "--hub-base"] {
+    for k in ["--system", "--backoff-ms", "--intensity-max", "--intensity-window-secs", "--hub-base", "--data-root", "--bot-keep-days"] {
         assert!(args.iter().any(|a| a == k), "정:IMPL-CFG-SYSTEM-FILE bot 유닛 인자 {k}: {args:?}");
     }
-    for k in ["--data-root", "--rec-keep-days", "--token"] {
-        assert!(!args.iter().any(|a| a == k), "정:IMPL-CFG-SYSTEM-FILE bot 유닛은 파일을 쓰지 않는다 — {k} 없음: {args:?}");
+    let at = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    assert_eq!((at("--data-root"), at("--bot-keep-days")), (Some("/d".into()), Some("7".into())), "정:IMPL-CFG-SYSTEM-FILE [data] bot_keep_days");
+    for k in ["--rec-keep-days", "--token"] {
+        assert!(!args.iter().any(|a| a == k), "정:IMPL-CFG-SYSTEM-FILE bot 유닛 — {k} 없음: {args:?}");
     }
     assert_eq!(cfg.system.unit_account(RoomUnit::Bot).map(|a| a.key.as_str()), Some("ox_k_bot"), "정:IMPL-OPS-BOT-UNIT 신원 — the bot unit finds its bot account");
     let _ = std::fs::remove_dir_all(&dir);
@@ -223,3 +230,58 @@ async fn a_late_bot_is_a_timeout_and_its_failure_passes_untouched() {
         Ok(r) => panic!("expected 5006: {r:?}"),
     }
 }
+
+fn probe_detail(bot: Option<&str>, me: Option<u8>, roster: &[(&str, u8)]) -> oxsig::msg::GetRoomRes {
+    let mut d = detail(bot, me);
+    d.participants = roster.iter().map(|(u, pt)| oxsig::msg::MemberInfo { user_id: (*u).into(), role: None, select: true, participant_type: *pt, metadata: None, permission: None }).collect();
+    d
+}
+
+#[test]
+fn only_the_bot_of_that_room_asks_only_the_person_of_that_room() {
+    use oxhubd::room::bot::{ProbeRefusal as R, probe_judge, probe_status};
+    use oxsig::Code;
+    let roster = [("p1", 0u8), ("bot-echo-n-r", 2u8)];
+    assert_eq!(probe_judge(&probe_detail(None, Some(2), &roster), true, "p1"), Err(R::NotBotRoom), "연:RULE-ROOM-BOT-PROBE 봇 방이 아니면");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), Some(2), &roster), false, "p1"), Err(R::NotTheBot), "S-sym-IMPL-ROOM-BOT-PROBE-1 C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-1 participant_type 2 라도 봇 계정이 서명하지 않은 토큰이면 그 방의 봇이 아니다");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), Some(0), &roster), true, "p1"), Err(R::NotTheBot), "C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-1 그 방 사람이 부르면");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), None, &roster), true, "p1"), Err(R::NotTheBot), "그 방에 들지 않은 봇");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), Some(2), &roster), true, "stranger"), Err(R::NotAPerson), "C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-2 그 방 사람이 아니면");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), Some(2), &roster), true, "bot-echo-n-r"), Err(R::NotAPerson), "C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-2 봇 자신 · 봇 참가자는 물을 사람이 아니다");
+    assert_eq!(probe_judge(&probe_detail(Some("echo"), Some(2), &roster), true, "p1"), Ok(()), "연:RULE-ROOM-BOT-PROBE 그 방의 봇 → 그 방 사람");
+    let (a, b, c) = (R::NotBotRoom, R::NotTheBot, R::NotAPerson);
+    assert_eq!([(a.failure().code, a.status()), (b.failure().code, b.status()), (c.failure().code, c.status())], [(3021, 409), (3002, 403), (3002, 404)], "연:ROOM.http.BOT_PROBE 거절 갈래 — 부른 쪽 3002 403(봇 명령 선례) · 물을 사람 3002 404");
+    assert_ne!(b.failure().message, c.failure().message, "두 3002 는 message 로도 갈린다");
+    let st = |c: Code| probe_status(&c.failure());
+    assert_eq!((st(Code::RoomNotFound), st(Code::InvalidPayload), st(Code::TokenInvalid)), (404, 400, 401), "연:ROOM.http.BOT_PROBE 실패 상태 번호");
+    let key = |secret: &str| common::system::ApiKey { key: "k".into(), secret: secret.into(), name: None, participant_types: vec![2], hidden_allowed: false, ops_allowed: false, hook_allowed: false, subscribe: None, facts: None };
+    let accounts = oxhubd::ses::token::Accounts { keys: vec![key("bot-secret"), key("other-secret")], jwt_secret: None };
+    let req = |k: &str, s: &str| oxsig::msg::TokenReq { api_key: k.into(), api_secret: s.into(), user_id: "b".into(), participant_type: Some(2), hidden: None, metadata: None, permission: None };
+    let mut other = accounts.clone();
+    other.keys[0].key = "kb".into();
+    let tok = other.issue(&req("k", "other-secret"), 60, 0).expect("issue").token;
+    let mine = other.issue(&req("kb", "bot-secret"), 60, 0).expect("issue").token;
+    assert!(oxhubd::ses::token::Accounts::signed_with(&mine, "bot-secret"), "정:IMPL-ROOM-BOT-PROBE ③ 봇 계정 비밀로 서명");
+    assert!(!oxhubd::ses::token::Accounts::signed_with(&tok, "bot-secret"), "S-sym-IMPL-ROOM-BOT-PROBE-1 다른 계정이 낸 participant_type 2 토큰은 봇 계정 서명이 아니다");
+}
+
+#[test]
+fn the_diagnostics_file_is_read_by_ts_and_cut_at_the_front() {
+    use oxhubd::ops::admin::{bot_diag_ask, pick_diag_lines};
+    let text = (1..=5).map(|i| json_line(i * 100)).collect::<Vec<_>>().join("\n") + "\n\n";
+    let (all, cut) = pick_diag_lines(&text, None, None, 10);
+    assert_eq!((all.len(), cut), (5, false), "운영:RULE-READ-BOT-DIAG 줄은 파일 그대로 · 빈 줄 뺌");
+    let (mid, _) = pick_diag_lines(&text, Some(200), Some(400), 10);
+    assert_eq!(mid, vec![json_line(200), json_line(300), json_line(400)], "운영:RULE-READ-BOT-DIAG since · until 은 줄의 ts");
+    let (tail, cut) = pick_diag_lines(&text, None, None, 2);
+    assert_eq!((tail, cut), (vec![json_line(400), json_line(500)], true), "O-sym-RULE-READ-BOT-DIAG-2 상한을 넘으면 앞(오래된 쪽)을 자른다 · truncated");
+    let q = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect::<std::collections::HashMap<_, _>>();
+    assert!(bot_diag_ask("..", &q(&[])).is_err() && bot_diag_ask("a/b", &q(&[])).is_err(), "방 id 가 키 조각으로 무효면 1002");
+    assert!(bot_diag_ask("r", &q(&[("since", "x")])).is_err() && bot_diag_ask("r", &q(&[("since", "5"), ("until", "1")])).is_err());
+    assert_eq!(bot_diag_ask("r", &q(&[("since", "1")])).ok(), Some((Some(1), None)));
+}
+
+fn json_line(ts: u64) -> String {
+    format!(r#"{{"line":"probe","ts":{ts}}}"#)
+}
+

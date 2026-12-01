@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
-//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ.
+// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
+//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`).
 
 mod http;
 
@@ -15,7 +15,8 @@ const USAGE: &str = "oxadmin [--hub <host:port|url>] [--json] [--api-key K --api
   sfus | sfu <id> | rooms | room <id> | users | user <id> [--interval-ms <ms>] | snapshot | drops
   bus [--all] | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
   probe <user> | user-cut <user> | reap <room> <user> | destroy <room> | log-level <level> [--ttl <secs>]
-  history <user> [--session <지문>] [--room <R>] [--since <ms>] [--until <ms>] [--diag] [--stat] | history --room <R> …";
+  history <user> [--session <지문>] [--room <R>] [--since <ms>] [--until <ms>] [--diag] [--stat] | history --room <R> …
+  bot-diag <room> [--since <ms>] [--until <ms>]";
 
 struct Opts {
     hub: Option<String>,
@@ -197,6 +198,7 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
         }
         "user" => user(c, need(r, 1, "user id")?, o.interval_ms)?,
         "history" => history(c, r.get(1).map(|s| s.as_str()), &o.pick)?,
+        "bot-diag" => bot_diag(c, need(r, 1, "방 id")?, &o.pick)?,
         "snapshot" => {
             let v = c.get("/admin/snapshot")?;
             if !c.raw(&v) {
@@ -629,3 +631,186 @@ mod bus_tests {
         assert!(!bus_agree(&bus_views(&v)));
     }
 }
+
+fn bot_diag(c: &Ctx, room: &str, pick: &[(&str, String)]) -> Result<(), String> {
+    let q: Vec<String> = pick.iter().filter(|(k, _)| matches!(*k, "since" | "until")).map(|(k, v)| format!("{k}={}", enc(v))).collect();
+    let path = if q.is_empty() { format!("/admin/rooms/{}/bot-diag", enc(room)) } else { format!("/admin/rooms/{}/bot-diag?{}", enc(room), q.join("&")) };
+    let v = c.get(&path)?;
+    let mut rows: Vec<(u64, String, Value)> = Vec::new();
+    let mut cut: Vec<String> = Vec::new();
+    for f in arr(&v, "files") {
+        let node = cell(&f["node"]);
+        if f.get("truncated").and_then(Value::as_bool) == Some(true) {
+            cut.push(node.clone());
+        }
+        for l in arr(f, "lines") {
+            let line: Value = l.as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+            rows.push((line["ts"].as_u64().unwrap_or(0), node.clone(), line));
+        }
+    }
+    rows.sort_by_key(|r| r.0);
+    if c.json {
+        for (_, node, l) in &rows {
+            let mut o = l.clone();
+            if let Some(m) = o.as_object_mut() {
+                m.insert("node".into(), json!(node));
+            }
+            println!("{o}");
+        }
+        return Ok(());
+    }
+    println!("room {room} · 파일 {} · 줄 {}", arr(&v, "files").len(), rows.len());
+    for n in &cut {
+        println!("★node {n} 잘림 — 앞(오래된 쪽)을 잘랐다(정책 logging.history_max_lines)");
+    }
+    let t0 = rows.first().map(|r| r.0).unwrap_or(0);
+    for (t, node, l) in &rows {
+        println!("{}", diag_row(*t - t0.min(*t), node, l));
+    }
+    Ok(())
+}
+
+fn short(v: &Value) -> String {
+    match v {
+        Value::Null => "-".into(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => if *b { "y".into() } else { "n".into() },
+        Value::Number(n) => n.as_f64().map(|f| if f.fract() == 0.0 { format!("{f}") } else { format!("{f:.3}") }).unwrap_or_else(|| n.to_string()),
+        x => x.to_string(),
+    }
+}
+
+fn events_cell(l: &Value) -> String {
+    arr(l, "events")
+        .iter()
+        .map(|e| {
+            let extra: Vec<String> = e.as_object().map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "at" | "what")).map(|(k, v)| format!("{k}={}", short(v))).collect()).unwrap_or_default();
+            if extra.is_empty() { cell(&e["what"]) } else { format!("{}({})", cell(&e["what"]), extra.join(",")) }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn bot_cell(b: &Value) -> String {
+    let v = &b["voice"];
+    let mut out = vec![format!("voice={}", short(&v["state"]))];
+    if let Some(l) = v.get("last") {
+        out.push(format!("last={}/{}/{}", short(&l["heard"]), short(&l["sent"]), short(&l["tail"])));
+    }
+    for m in arr(b, "video") {
+        out.push(format!("vid[in={} key={} out={} fail={} pli={}{}{}]", short(&m["frames_in"]), short(&m["keyframes_in"]), short(&m["frames_out"]), short(&m["write_fail"]), short(&m["pli_carried"]), m.get("key_size").map(|k| format!(" {}", short(k))).unwrap_or_default(), if m["muted"].as_bool() == Some(true) { " muted" } else { "" }));
+    }
+    if let Some(c) = b.get("cap") {
+        out.push(format!("cap={}", short(c)));
+    }
+    out.join(" ")
+}
+
+pub fn person_cell(p: &Value) -> String {
+    let user = cell(&p["user_id"]);
+    if let Some(e) = p.get("error") {
+        return format!("{user}: 못 물음 {}", e);
+    }
+    let mut parts = Vec::new();
+    for s in arr(p, "sessions") {
+        if s.get("timeout").and_then(Value::as_bool) == Some(true) {
+            parts.push(format!("{user}: 무응답"));
+            continue;
+        }
+        let r = &s["result"];
+        let mut f = Vec::new();
+        for t in arr(r, "pub_tracks").iter().filter(|t| t["kind"].as_str() == Some("audio")) {
+            let mut x = format!("mic={} gate={} cap={}", short(&t["mic"]), short(&t["gate"]), short(&t["capture"]));
+            if let Some(d) = t.get("device_label") {
+                x.push_str(&format!(" dev=\"{}\"", short(d)));
+            }
+            if let Some(w) = t.get("warm") {
+                x.push_str(&format!(" warm={}ms@{}", short(&w["ms"]), short(&w["at"])));
+            }
+            if let Some(sr) = t.get("media_source") {
+                x.push_str(&format!(" tx-lvl={} tx-e={}", short(&sr["audioLevel"]), short(&sr["totalAudioEnergy"])));
+            }
+            f.push(x);
+        }
+        for t in arr(r, "sub_tracks") {
+            match t["kind"].as_str() {
+                Some("audio") => {
+                    let pl = &t["playout"];
+                    f.push(format!(
+                        "rx-a[{} pkt={} lvl={} e={} dur={} conceal={}/{} play={} mu={} vol={} rs={} adv={}]",
+                        short(&t["track_id"]), short(&t["packetsReceived"]), short(&t["audioLevel"]), short(&t["totalAudioEnergy"]), short(&t["totalSamplesDuration"]), short(&t["concealedSamples"]), short(&t["silentConcealedSamples"]),
+                        if pl.is_null() { "-".into() } else if pl["paused"].as_bool() == Some(true) { "paused".to_string() } else { "playing".to_string() },
+                        short(&pl["muted"]), short(&pl["volume"]), short(&pl["ready_state"]), short(&pl["advancing"])
+                    ));
+                }
+                Some("video") => {
+                    let vw = &t["view"];
+                    let vis = arr(vw, "items").iter().filter(|e| e["visible"].as_bool() == Some(true)).count();
+                    let ask = &t["ask"];
+                    f.push(format!(
+                        "rx-v[{} dec={} el={} vis={} paused={} ask={}:{}]",
+                        short(&t["track_id"]), short(&t["framesDecoded"]), short(&vw["elements"]), if vw.is_null() { "-".into() } else { vis.to_string() }, short(&t["paused"]), short(&ask["by"]), short(&ask["why"])
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let a = &r["state"]["audio"];
+        if !a.is_null() {
+            f.push(format!("allow={} sink={}", short(&a["playback_allowed"]), short(&a["sink_id"])));
+        }
+        if let Some(pg) = r["state"].get("page") {
+            f.push(format!("page={}", short(&pg["visibility"])));
+        }
+        let tr = arr(r, "transitions");
+        if !tr.is_empty() {
+            let sdk: Vec<String> = tr.iter().filter(|t| t["label"].as_str().is_some_and(|l| l.starts_with("SDK."))).map(|t| format!("{}:{}→{}({})", short(&t["label"]), short(&t["from"]), short(&t["to"]), short(&t["cause"]))).collect();
+            f.push(format!("tr={}[{}]", tr.len(), sdk.join(" ")));
+        }
+        parts.push(format!("{user}: {}", f.join(" ")));
+    }
+    parts.join(" ; ")
+}
+
+fn diag_row(dt: u64, node: &str, l: &Value) -> String {
+    let what = cell(&l["line"]);
+    let why = l.get("why").map(cell).unwrap_or_default();
+    let mut s = format!("+{dt:>7}ms {node} {what:<5} {why:<9}");
+    let ev = events_cell(l);
+    if !ev.is_empty() {
+        s.push_str(&format!(" · {ev}"));
+    }
+    if what == "open" {
+        s.push_str(&format!(" · kind={} bot={} build={}", cell(&l["kind"]), cell(&l["bot_user"]), cell(&l["build"])));
+    }
+    if l.get("bot").is_some_and(|b| !b.is_null()) {
+        s.push_str(&format!(" · bot {}", bot_cell(&l["bot"])));
+    }
+    for p in arr(l, "probes") {
+        s.push_str(&format!(" · {}", person_cell(p)));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn person_cell_shows_what_the_line_carries_and_dash_for_unknown() {
+        let p = json!({ "user_id": "u1", "sessions": [{ "session": "s", "result": {
+            "pub_tracks": [{ "kind": "audio", "mic": "cold", "gate": "closed", "capture": "cold", "device_label": "Mic A", "warm": { "at": 5, "ms": 412 } }],
+            "sub_tracks": [{ "kind": "audio", "track_id": "t1", "packetsReceived": 10, "concealedSamples": 3, "silentConcealedSamples": 1, "playout": { "paused": true, "muted": false, "volume": 1, "ready_state": 4, "advancing": false } },
+                           { "kind": "video", "track_id": "t2", "framesDecoded": 9, "paused": true, "view": { "elements": 1, "items": [{ "visible": false }] }, "ask": { "by": "adaptive", "why": "hidden" } }],
+            "state": { "audio": { "playback_allowed": true } },
+            "transitions": [{ "label": "SDK.adaptive", "from": "shown", "to": "hidden", "cause": "hidden" }]
+        } }] });
+        let c = person_cell(&p);
+        for want in ["mic=cold gate=closed cap=cold", "dev=\"Mic A\"", "warm=412ms@5", "rx-a[t1 pkt=10 lvl=- e=- dur=- conceal=3/1 play=paused mu=n vol=1 rs=4 adv=n]", "rx-v[t2 dec=9 el=1 vis=0 paused=y ask=adaptive:hidden]", "allow=y", "tr=1[SDK.adaptive:shown→hidden(hidden)]"] {
+            assert!(c.contains(want), "{want} in {c}");
+        }
+        assert_eq!(person_cell(&json!({ "user_id": "u", "sessions": [{ "session": "s", "timeout": true }] })), "u: 무응답");
+        assert!(person_cell(&json!({ "user_id": "u", "error": { "status": 404, "code": 3002 } })).starts_with("u: 못 물음"));
+    }
+}
+

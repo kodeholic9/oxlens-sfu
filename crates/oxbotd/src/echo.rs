@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · model: claude-opus-5-5
-//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다.
+//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -110,17 +110,96 @@ impl Take {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spoken {
+    pub heard: usize,
+    pub sent: usize,
+    pub tail: usize,
+    pub bytes: usize,
+}
+
+pub fn heard_bytes(heard: &[Heard]) -> (usize, usize) {
+    (heard.iter().map(|h| h.payload.len()).sum(), heard.iter().map(|h| h.payload.len()).max().unwrap_or(0))
+}
+
 enum Voice {
     Listening,
     Pressing { until: Instant, heard: Vec<Heard> },
-    Speaking(tokio::task::JoinHandle<()>),
+    Speaking(tokio::task::JoinHandle<Spoken>),
+}
+
+impl Voice {
+    fn name(&self) -> &'static str {
+        match self {
+            Voice::Listening => "listening",
+            Voice::Pressing { .. } => "pressing",
+            Voice::Speaking(_) => "speaking",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Relayed {
+    pub codec: String,
+    pub frames_in: u64,
+    pub keyframes_in: u64,
+    pub frames_out: u64,
+    pub write_fail: u64,
+    pub pli_carried: u64,
+    pub muted: bool,
+    pub key_size: Option<(u16, u16)>,
 }
 
 struct Mirror {
     track: Arc<LocalTrack>,
+    seen: Relayed,
 }
 
-async fn speak(client: Client, track: Arc<LocalTrack>, room: String, heard: Vec<Heard>) {
+pub fn vp8_key_size(f: &[u8]) -> Option<(u16, u16)> {
+    let b = f.get(..10)?;
+    if b[0] & 1 != 0 || b[3..6] != [0x9d, 0x01, 0x2a] {
+        return None;
+    }
+    let w = u16::from_le_bytes([b[6], b[7]]) & 0x3fff;
+    let h = u16::from_le_bytes([b[8], b[9]]) & 0x3fff;
+    Some((w, h))
+}
+
+pub fn relayed_json(source: &str, track: &str, r: &Relayed) -> serde_json::Value {
+    let mut o = serde_json::json!({
+        "source": source, "track": track, "codec": r.codec, "frames_in": r.frames_in, "keyframes_in": r.keyframes_in,
+        "frames_out": r.frames_out, "write_fail": r.write_fail, "pli_carried": r.pli_carried, "muted": r.muted,
+    });
+    if let Some((w, h)) = r.key_size {
+        o["key_size"] = serde_json::json!(format!("{w}x{h}"));
+    }
+    o
+}
+
+pub struct VoiceView<'a> {
+    pub state: &'a str,
+    pub speaker: Option<&'a str>,
+    pub holding: usize,
+    pub returns: u64,
+    pub last: Option<Spoken>,
+}
+
+pub fn echo_view(v: &VoiceView, video: Vec<serde_json::Value>, cap: Option<u8>) -> serde_json::Value {
+    let mut voice = serde_json::json!({ "state": v.state, "holding": v.holding, "returns": v.returns });
+    if let Some(s) = v.speaker {
+        voice["speaker"] = serde_json::json!(s);
+    }
+    if let Some(l) = v.last {
+        voice["last"] = serde_json::json!({ "heard": l.heard, "sent": l.sent, "tail": l.tail, "bytes": l.bytes });
+    }
+    let mut o = serde_json::json!({ "voice": voice, "video": video });
+    if let Some(c) = cap {
+        o["cap"] = serde_json::json!(c);
+    }
+    o
+}
+
+async fn speak(client: Client, track: Arc<LocalTrack>, room: String, heard: Vec<Heard>) -> Spoken {
     let mut sent = 0usize;
     for (h, d) in heard.iter().zip(gaps(&heard)) {
         if track.write(OutFrame { data: h.payload.clone(), duration: d, keyframe: true, audio_level: None }).await.is_err() {
@@ -128,18 +207,27 @@ async fn speak(client: Client, track: Arc<LocalTrack>, room: String, heard: Vec<
         }
         sent += 1;
     }
+    let mut tail = 0usize;
     for f in TAIL {
         if track.write(OutFrame { data: Bytes::from_static(f), duration: FRAME, keyframe: true, audio_level: Some(SILENT_LEVEL) }).await.is_err() {
             break;
         }
+        tail += 1;
     }
     track.drain().await;
     let _ = client.ptt_release(&room).await;
-    tracing::info!(kind = "diag", spec = SPEC, room = %room, heard = heard.len(), sent, tail = TAIL.len(), "echo voice returned");
+    tracing::info!(kind = "diag", spec = SPEC, room = %room, heard = heard.len(), sent, tail, "echo voice returned");
+    Spoken { heard: heard.len(), sent, tail, bytes: heard_bytes(&heard).0 }
+}
+
+fn detail(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
 }
 
 async fn echo_room(s: RoomSession) -> Result<(), String> {
-    let RoomSession { room, me, client, mut events, mut media, mut frames, mut commands } = s;
+    let RoomSession { room, me, client, mut events, mut media, mut frames, mut commands, diag } = s;
+    let mut returns = 0u64;
+    let mut last: Option<Spoken> = None;
     let mut cap: Option<u8> = None;
     let mut cameras: BTreeMap<String, TrackEntry> = BTreeMap::new();
     let voice_track = Arc::new(client.publish(&room, TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false }).await.map_err(|e| format!("voice publish: {e}"))?);
@@ -161,7 +249,10 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                             let heard = std::mem::take(&mut take).heard;
                             match client.ptt_press(&room, 0).await {
                                 Ok(()) => voice = Voice::Pressing { until: Instant::now() + PRESS_WAIT, heard },
-                                Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "echo floor press failed: {e} — the take is dropped"),
+                                Err(e) => {
+                                    tracing::warn!(kind = "diag", spec = SPEC, room = %room, "echo floor press failed: {e} — the take is dropped");
+                                    diag.note("echo_dropped", detail(&[("why", serde_json::json!("press_failed")), ("heard", serde_json::json!(heard.len()))]));
+                                }
                             }
                         }
                     }
@@ -170,10 +261,13 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                             match event.as_str() {
                                 "granted" => {
                                     let heard = std::mem::take(heard);
+                                    let (bytes, max_bytes) = heard_bytes(&heard);
+                                    diag.note("echo_start", detail(&[("heard", serde_json::json!(heard.len())), ("bytes", serde_json::json!(bytes)), ("max_bytes", serde_json::json!(max_bytes))]));
                                     voice = Voice::Speaking(tokio::spawn(speak(client.clone(), voice_track.clone(), room.clone(), heard)));
                                 }
                                 "denied" | "revoked" => {
                                     tracing::info!(kind = "diag", spec = SPEC, room = %room, "in.event" = %event, "echo floor not granted — the take is dropped");
+                                    diag.note("echo_dropped", detail(&[("why", serde_json::json!(event))]));
                                     let _ = client.ptt_release(&room).await;
                                     voice = Voice::Listening;
                                 }
@@ -200,6 +294,7 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                                     t.unpublish();
                                 }
                                 tracing::info!(kind = "diag", spec = SPEC, room = %room, source = %src, "echo video unpublished");
+                                diag.note("video_unpublished", detail(&[("source", serde_json::json!(src)), ("frames_out", serde_json::json!(m.seen.frames_out))]));
                             }
                         }
                         for src in want.keys().filter(|k| !mirrors.contains_key(*k)).cloned().collect::<Vec<_>>() {
@@ -208,7 +303,8 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                                 Ok(t) => {
                                     origin.insert(t.track_id.clone(), src.clone());
                                     tracing::info!(kind = "diag", spec = SPEC, room = %room, source = %src, track = %t.track_id, "echo video published");
-                                    mirrors.insert(src.clone(), Mirror { track: Arc::new(t) });
+                                    diag.note("video_published", detail(&[("source", serde_json::json!(src)), ("track", serde_json::json!(t.track_id))]));
+                                    mirrors.insert(src.clone(), Mirror { track: Arc::new(t), seen: Relayed::default() });
                                     let _ = client.request_keyframe(src);
                                 }
                                 Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %src, "echo video not published: {e}"),
@@ -216,15 +312,20 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                         }
                     }
                     Event::Muted { room: r, track_id, muted } if r == room => {
-                        if let Some(m) = mirrors.get(&track_id)
-                            && let Err(e) = m.track.set_muted(muted).await
-                        {
-                            tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %track_id, muted, "echo video mute not carried: {e}");
+                        if let Some(m) = mirrors.get_mut(&track_id) {
+                            m.seen.muted = muted;
+                            diag.note("video_muted", detail(&[("source", serde_json::json!(track_id)), ("muted", serde_json::json!(muted))]));
+                            if let Err(e) = m.track.set_muted(muted).await {
+                                tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %track_id, muted, "echo video mute not carried: {e}");
+                            }
                         }
                     }
                     Event::KeyframeRequested { room: r, track_id, .. } if r == room => {
                         if let Some(src) = origin.get(&track_id) {
                             let _ = client.request_keyframe(src.clone());
+                            if let Some(m) = mirrors.get_mut(src) {
+                                m.seen.pli_carried += 1;
+                            }
                             tracing::debug!(kind = "diag", spec = SPEC, room = %room, track = %track_id, source = %src, "echo keyframe request carried to the source");
                         }
                     }
@@ -241,24 +342,35 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
             }
             f = frames.next() => {
                 let Some(f) = f else { break };
-                relay(&mirrors, f).await;
+                relay(&mut mirrors, f).await;
             }
             c = commands.recv() => {
                 let Some(c) = c else { continue };
                 let r = command(&client, &room, &mut cap, &cameras, &c).await;
                 tracing::info!(kind = "diag", spec = SPEC, room = %room, method = %c.method, caller = %c.caller, ok = r.is_ok(), "echo command");
+                diag.note("command", detail(&[("method", serde_json::json!(c.method)), ("params", serde_json::Value::Object(c.params.clone())), ("ok", serde_json::json!(r.is_ok()))]));
                 let _ = c.reply.send(r);
             }
             _ = tick.tick() => {
                 voice = match voice {
                     Voice::Pressing { until, .. } if Instant::now() >= until => {
                         tracing::info!(kind = "diag", spec = SPEC, room = %room, "echo floor not granted in time — the take is dropped");
+                        diag.note("echo_dropped", detail(&[("why", serde_json::json!("timeout"))]));
                         let _ = client.ptt_release(&room).await;
                         Voice::Listening
                     }
-                    Voice::Speaking(h) if h.is_finished() => Voice::Listening,
+                    Voice::Speaking(h) if h.is_finished() => {
+                        let s = h.await.unwrap_or_default();
+                        returns += 1;
+                        last = Some(s);
+                        diag.note_then("echo_end", detail(&[("heard", serde_json::json!(s.heard)), ("sent", serde_json::json!(s.sent)), ("tail", serde_json::json!(s.tail)), ("bytes", serde_json::json!(s.bytes))]), crate::diag::AFTER_END_MS);
+                        Voice::Listening
+                    }
                     v => v,
                 };
+                let video: Vec<serde_json::Value> = mirrors.iter().map(|(src, m)| relayed_json(src, &m.track.track_id, &m.seen)).collect();
+                let vv = VoiceView { state: voice.name(), speaker: speaker.as_deref(), holding: take.heard.len(), returns, last };
+                diag.view(crate::diag::View { active: matches!(voice, Voice::Speaking(_)) || !mirrors.is_empty(), bot: echo_view(&vv, video, cap) });
             }
         }
     }
@@ -285,7 +397,20 @@ async fn command(client: &Client, room: &str, cap: &mut Option<u8>, cameras: &BT
     }
 }
 
-async fn relay(mirrors: &BTreeMap<String, Mirror>, f: MediaFrame) {
-    let Some(m) = mirrors.get(&f.track_id) else { return };
-    let _ = m.track.write(OutFrame { data: f.data, duration: Duration::ZERO, keyframe: f.keyframe, audio_level: None }).await;
+async fn relay(mirrors: &mut BTreeMap<String, Mirror>, f: MediaFrame) {
+    let Some(m) = mirrors.get_mut(&f.track_id) else { return };
+    m.seen.frames_in += 1;
+    if m.seen.codec != f.codec {
+        m.seen.codec.clone_from(&f.codec);
+    }
+    if f.keyframe {
+        m.seen.keyframes_in += 1;
+        if let Some(sz) = vp8_key_size(&f.data) {
+            m.seen.key_size = Some(sz);
+        }
+    }
+    match m.track.write(OutFrame { data: f.data, duration: Duration::ZERO, keyframe: f.keyframe, audio_level: None }).await {
+        Ok(_) => m.seen.frames_out += 1,
+        Err(_) => m.seen.write_fail += 1,
+    }
 }

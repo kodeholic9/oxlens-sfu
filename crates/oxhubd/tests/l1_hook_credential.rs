@@ -81,6 +81,7 @@ async fn rig() -> Rig {
         shutdown,
         log_files: None,
         data_root: None,
+        bot_account: None,
         hook,
     });
     Rig { hub, shut, ops, user }

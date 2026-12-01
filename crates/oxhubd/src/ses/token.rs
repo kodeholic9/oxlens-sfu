@@ -106,6 +106,10 @@ impl Accounts {
         Ok(TokenRes { token, expires_in: ttl_secs })
     }
 
+    pub fn signed_with(token: &str, secret: &str) -> bool {
+        decode::<UserClaims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation()).is_ok()
+    }
+
     fn secrets(&self) -> Vec<&str> {
         let mut v: Vec<&str> = self.keys.iter().map(|k| k.secret.as_str()).collect();
         if let Some(s) = &self.jwt_secret {

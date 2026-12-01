@@ -246,6 +246,7 @@ async fn run(cfg: HubCfg) -> i32 {
         shutdown: shut_tx,
         log_files,
         data_root: cfg.system.data_root().map(std::path::PathBuf::from),
+        bot_account: cfg.system.unit_account(common::system::RoomUnit::Bot).cloned(),
         hook,
     });
     tokio::spawn(ops::dispatch(hub.clone(), bus_rx));

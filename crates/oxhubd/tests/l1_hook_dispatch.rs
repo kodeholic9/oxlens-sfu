@@ -60,6 +60,7 @@ async fn hub() -> Arc<Hub> {
         shutdown,
         log_files: None,
         data_root: None,
+        bot_account: None,
         hook,
     })
 }

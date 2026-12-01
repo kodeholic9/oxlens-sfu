@@ -35,6 +35,7 @@ pub struct System {
 }
 
 pub const REC_KEEP_DAYS_DEFAULT: u32 = 30;
+pub const BOT_KEEP_DAYS_DEFAULT: u32 = 30;
 pub const ROLE_REC: &str = "rec";
 pub const REC_KINDS_PATH: &str = "unit/record_kinds";
 pub const ROLE_BOT: &str = "bot";
@@ -87,8 +88,14 @@ impl RoomUnit {
 
     pub fn writes_files(self) -> bool {
         match self {
-            RoomUnit::Rec => true,
-            RoomUnit::Bot => false,
+            RoomUnit::Rec | RoomUnit::Bot => true,
+        }
+    }
+
+    pub fn keep_days_arg(self) -> &'static str {
+        match self {
+            RoomUnit::Rec => "--rec-keep-days",
+            RoomUnit::Bot => "--bot-keep-days",
         }
     }
 }
@@ -100,11 +107,17 @@ pub struct DataSection {
     pub root: Option<String>,
     #[serde(default)]
     pub rec_keep_days: Option<u32>,
+    #[serde(default)]
+    pub bot_keep_days: Option<u32>,
 }
 
 impl DataSection {
     pub fn keep_days(&self) -> u32 {
         self.rec_keep_days.unwrap_or(REC_KEEP_DAYS_DEFAULT)
+    }
+
+    pub fn bot_keep_days(&self) -> u32 {
+        self.bot_keep_days.unwrap_or(BOT_KEEP_DAYS_DEFAULT)
     }
 }
 
@@ -521,7 +534,7 @@ impl System {
             }
         }
         if self.unit.iter().any(|u| RoomUnit::of(&u.role).is_some_and(RoomUnit::writes_files) && u.enabled) && self.data_root().is_none() {
-            return Err(SystemError("role = rec 유닛이 있는데 [data] root 가 없다".into()));
+            return Err(SystemError("role = rec · bot 유닛이 있는데 [data] root 가 없다".into()));
         }
         for u in &self.unit {
             let Some(r) = RoomUnit::of(&u.role) else {
@@ -622,6 +635,17 @@ impl System {
         self.data.as_ref().map(|d| d.keep_days()).unwrap_or(REC_KEEP_DAYS_DEFAULT)
     }
 
+    pub fn bot_keep_days(&self) -> u32 {
+        self.data.as_ref().map(|d| d.bot_keep_days()).unwrap_or(BOT_KEEP_DAYS_DEFAULT)
+    }
+
+    pub fn keep_days_of(&self, r: RoomUnit) -> u32 {
+        match r {
+            RoomUnit::Rec => self.rec_keep_days(),
+            RoomUnit::Bot => self.bot_keep_days(),
+        }
+    }
+
     pub fn banner_fields(&self) -> Vec<(String, String)> {
         let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
         let h = &self.hub;
@@ -716,6 +740,7 @@ impl System {
         }
         v.push(("data.root".into(), self.data_root().unwrap_or("-").to_string()));
         v.push(("data.rec_keep_days".into(), self.rec_keep_days().to_string()));
+        v.push(("data.bot_keep_days".into(), self.bot_keep_days().to_string()));
         v
     }
 }
@@ -777,14 +802,17 @@ mod tests {
             let k = key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default();
             format!("[[unit]]\nid = \"u-{role}\"\nkind = \"{kind}\"\norder = 3\nrole = \"{role}\"\ncmd = [\"x\"]\n{k}")
         };
-        let ok = System::parse(&format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", Some("ox_k_bot")))).expect("정:IMPL-CFG-SYSTEM-FILE bot 유닛 칸 api_key = 봇 계정 · [data] 없이 선다");
+        let data = "[data]\nroot = \"/d\"\n";
+        assert!(System::parse(&format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", Some("ox_k_bot")))).is_err(), "정:IMPL-CFG-SYSTEM-FILE bot 유닛은 봇 방 진단 파일을 쓴다 — [data] root 없으면 기동 실패");
+        let ok = System::parse(&format!("{MIN}{}{}{data}", acct("[2]"), unit("bot", "process", Some("ox_k_bot")))).expect("정:IMPL-CFG-SYSTEM-FILE bot 유닛 칸 api_key = 봇 계정");
+        assert_eq!((ok.bot_keep_days(), ok.keep_days_of(RoomUnit::Bot), ok.keep_days_of(RoomUnit::Rec)), (BOT_KEEP_DAYS_DEFAULT, 30, 30), "정:IMPL-CFG-SYSTEM-FILE [data] bot_keep_days 기본 30");
         assert_eq!(ok.unit_account(RoomUnit::Bot).map(|a| (a.key.as_str(), a.secret.as_str())), Some(("ox_k_bot", "bot-secret")), "정:IMPL-OPS-BOT-UNIT 신원");
         assert!(ok.has_unit(RoomUnit::Bot) && !ok.has_unit(RoomUnit::Rec));
         for (why, text) in [
-            ("bot 유닛에 api_key 가 없음", format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", None))),
-            ("api_key 가 계정 목록에 없음", format!("{MIN}{}{}", acct("[2]"), unit("bot", "process", Some("ox_k_other")))),
-            ("봇 계정에 participant_type 2 가 없음", format!("{MIN}{}{}", acct("[0, 1]"), unit("bot", "process", Some("ox_k_bot")))),
-            ("bot 유닛이 process 가 아님", format!("{MIN}{}{}", acct("[2]"), unit("bot", "inproc", Some("ox_k_bot")))),
+            ("bot 유닛에 api_key 가 없음", format!("{MIN}{}{}{data}", acct("[2]"), unit("bot", "process", None))),
+            ("api_key 가 계정 목록에 없음", format!("{MIN}{}{}{data}", acct("[2]"), unit("bot", "process", Some("ox_k_other")))),
+            ("봇 계정에 participant_type 2 가 없음", format!("{MIN}{}{}{data}", acct("[0, 1]"), unit("bot", "process", Some("ox_k_bot")))),
+            ("bot 유닛이 process 가 아님", format!("{MIN}{}{}{data}", acct("[2]"), unit("bot", "inproc", Some("ox_k_bot")))),
         ] {
             assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 봇 계정의 기동 실패 — {why}");
         }
