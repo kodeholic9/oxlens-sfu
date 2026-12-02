@@ -90,11 +90,31 @@ pub struct Affiliation {
     pub pub_room: Option<String>,
 }
 
+/// AUX.type.ProbeParams — `type:"probe"` 의 `params` (§[AUX.op.TASK])
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<u64>,
+}
+
+/// ProbeResultClock — 칸 안의 묶음
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeResultClock {
+    pub start: u64,
+    pub end: u64,
+}
+
 /// AUX.type.ProbeResult — `type:"probe"` 의 `result` (§[AUX.op.TASK])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ProbeResultClock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pub_tracks: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +606,15 @@ pub struct BotProbeParams {
     pub user_id: String,
 }
 
+/// ROOM.http.BOT_PROBE.query — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotProbeQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<u64>,
+}
+
 /// BotProbeResSessions — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotProbeResSessions {
@@ -672,7 +701,7 @@ pub enum TaskReq {
         req_id: u32,
     #[serde(rename = "type")]
             type_: TaskReqRequestType,
-        params: serde_json::Value,
+        params: ProbeParams,
     },
     #[serde(rename = "report")]
     Report {

@@ -50,14 +50,14 @@ fn roster_and_speaker_become_events_and_the_bot_itself_is_not_a_speaker() {
 #[test]
 fn heavy_fields_are_left_out_between_heavy_sheets_and_a_refused_person_keeps_the_code() {
     let body = json!({ "user_id": "u", "sessions": [{ "session": "s", "result": { "devices": [1], "permissions": {}, "env": {}, "state": {} } }] });
-    let light = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(200), body: Some(body.clone()) }, false);
+    let light = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(200), body: Some(body.clone()), t0: 0, t1: 0 }, false);
     let r = &light["sessions"][0]["result"];
     assert!(r.get("devices").is_none() && r.get("permissions").is_none() && r.get("env").is_none() && r.get("state").is_some(), "정:IMPL-OPS-BOT-UNIT 진단 ③ 무거운 칸");
-    let heavy = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(200), body: Some(body) }, true);
+    let heavy = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(200), body: Some(body), t0: 0, t1: 0 }, true);
     assert!(heavy["sessions"][0]["result"].get("devices").is_some());
-    let refused = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(404), body: Some(json!({ "code": 3002 })) }, true);
+    let refused = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(404), body: Some(json!({ "code": 3002 })), t0: 0, t1: 0 }, true);
     assert_eq!(refused["error"], json!({ "status": 404, "code": 3002 }));
-    let unreached = diag::probe_entry(diag::Asked { user: "u".into(), status: None, body: None }, true);
+    let unreached = diag::probe_entry(diag::Asked { user: "u".into(), status: None, body: None, t0: 0, t1: 0 }, true);
     assert_eq!(unreached["error"]["status"], json!(0));
 }
 
@@ -221,4 +221,38 @@ async fn one_probe_at_a_time_and_events_wait_for_the_next_sheet() {
     assert!(sheets < 10, "묻는 동안 든 사건은 한 장으로 묶인다 — 장 {sheets}");
     assert!(lines.iter().filter(|l| l["line"] == "probe").all(|l| l["probes"][0]["user_id"] == "u1"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_bot_keeps_its_own_cursor_per_person_and_drops_it_when_not_one_session() {
+    let one = json!({ "user_id": "u", "sessions": [{ "session": "s1", "result": { "last_seq": 42, "clock": { "start": 1_000, "end": 1_004 } } }] });
+    let c = diag::cursor_of(&one).expect("정:IMPL-OPS-BOT-UNIT 진단 ② 커서 — 세션 하나면 앞 답의 last_seq · clock.start");
+    assert_eq!((c.session.as_str(), c.seq, c.at), ("s1", 42, 1_000), "정:IMPL-OPS-BOT-UNIT 진단 ② 커서 값 그대로");
+    assert_eq!(diag::probe_path("r1", "u", Some(&c)), "/rooms/r1/probe/u?since_seq=42&since_at=1000", "연:RULE-AUX-PROBE-PARAMS 봇의 커서를 ?since_seq · ?since_at 으로");
+    assert_eq!(diag::probe_path("r1", "u", None), "/rooms/r1/probe/u");
+    let two = json!({ "user_id": "u", "sessions": [{ "session": "a", "result": { "last_seq": 1, "clock": { "start": 1, "end": 2 } } }, { "session": "b", "result": { "last_seq": 2, "clock": { "start": 1, "end": 2 } } }] });
+    assert!(diag::cursor_of(&two).is_none(), "정:IMPL-OPS-BOT-UNIT 진단 ② 세션이 둘이면 커서 없이(커서는 세션마다다)");
+    let old = json!({ "user_id": "u", "sessions": [{ "session": "s", "result": { "state": {} } }] });
+    assert!(diag::cursor_of(&old).is_none(), "커서 칸이 없는 클라면 커서 없이");
+    let timeout = json!({ "user_id": "u", "sessions": [{ "session": "s", "timeout": true }] });
+    assert!(diag::cursor_of(&timeout).is_none());
+    let keep = |prev: &diag::Cursor, st: Option<u16>, b: Option<&Value>| diag::next_cursor(Some(prev.clone()), st, b);
+    let in_s1 = json!({ "user_id": "u", "sessions": [{ "session": "s1", "timeout": true }] });
+    assert_eq!(keep(&c, Some(200), Some(&in_s1)), Some(c.clone()), "정:IMPL-OPS-BOT-UNIT 진단 ② 답이 없는 판(시한 넘김)은 커서를 그대로 — 커서 없이 물어 최근 것을 다시 싣지 않게");
+    assert_eq!(keep(&c, None, None), Some(c.clone()), "못 물은 판도 그대로");
+    assert_eq!(keep(&c, Some(200), Some(&timeout)), None, "다른 세션의 시한 넘김이면 버린다");
+    assert_eq!(keep(&c, Some(200), Some(&two)), None, "세션이 둘이면 커서 없이");
+    assert_eq!(keep(&c, Some(200), Some(&old)), None, "커서 칸이 없는 클라면 버린다");
+    let next = json!({ "user_id": "u", "sessions": [{ "session": "s2", "result": { "last_seq": 3, "clock": { "start": 9, "end": 9 } } }] });
+    assert_eq!(keep(&c, Some(200), Some(&next)).map(|x| (x.session, x.seq)), Some(("s2".to_string(), 3)), "세션이 바뀌면 이 답에서 다시 잡는다");
+}
+
+#[test]
+fn clock_sync_is_the_ntp_midpoint_of_ask_and_answer() {
+    assert_eq!(diag::clock_sync(1_000, 1_100, 5_040, 5_060), (80, 4_000), "정:IMPL-OPS-BOT-UNIT 진단 ② clock_sync — rtt = (t1 − t0) − (end − start) · offset = ((start − t0) + (end − t1)) / 2");
+    assert_eq!(diag::clock_sync(1_000, 1_020, 990, 1_000), (10, -15), "클라 시계가 뒤면 음수");
+    let body = json!({ "user_id": "u", "sessions": [{ "session": "s", "result": { "clock": { "start": 5_040, "end": 5_060 } } }, { "session": "t", "timeout": true }] });
+    let e = diag::probe_entry(diag::Asked { user: "u".into(), status: Some(200), body: Some(body), t0: 1_000, t1: 1_100 }, true);
+    assert_eq!(e["sessions"][0]["clock_sync"], json!({ "rtt_ms": 80, "offset_ms": 4_000 }), "정:IMPL-OPS-BOT-UNIT 진단 ② 세션마다 clock_sync");
+    assert!(e["sessions"][1].get("clock_sync").is_none(), "결과에 clock 이 없으면 뺀다");
 }

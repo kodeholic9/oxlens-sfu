@@ -272,7 +272,7 @@ async fn bot_command(State(hub): St, method: Method, Path(room): Path<String>, h
     cors(&hub, &headers, r)
 }
 
-async fn bot_probe(State(hub): St, method: Method, Path((room, target)): Path<(String, String)>, headers: HeaderMap) -> Response {
+async fn bot_probe(State(hub): St, method: Method, Path((room, target)): Path<(String, String)>, Query(q): Query<std::collections::HashMap<String, String>>, headers: HeaderMap) -> Response {
     if method != Method::GET {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -281,7 +281,7 @@ async fn bot_probe(State(hub): St, method: Method, Path((room, target)): Path<(S
         let tok = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(|| unauth(Code::TokenInvalid))?;
         let caller = hub.ses.accounts.verify_user(tok).map_err(unauth)?.user_id;
         let bot_signed = hub.bot_account.as_ref().is_some_and(|a| ses::token::Accounts::signed_with(tok, &a.secret));
-        crate::room::bot::probe(&hub, &room, &caller, bot_signed, &target).await
+        crate::room::bot::probe(&hub, &room, &caller, bot_signed, &target, crate::room::bot::probe_params(&q)).await
     }
     .await;
     match done {

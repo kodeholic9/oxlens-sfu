@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use common::envelope::{CallKind, Envelope, Reply};
 use common::policy::LoggingLevel;
-use oxsig::msg::{BotProbeRes, ProbeSession};
+use oxsig::msg::{BotProbeRes, ProbeParams, ProbeSession};
 use oxsig::{Code, Failure};
 use serde_json::{Value, json};
 
@@ -448,24 +448,32 @@ pub async fn user_media(hub: &Hub, user: &str) -> AdminResult {
     Ok(json!({ "user_id": user, "now": common::now_ms(), "links": links }))
 }
 
-pub async fn probe_local(hub: &Hub, user: &str) -> Vec<ProbeSession> {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ProbeAsk {
+    pub user: String,
+    #[serde(default)]
+    pub params: ProbeParams,
+}
+
+pub async fn probe_local(hub: &Hub, user: &str, params: ProbeParams) -> Vec<ProbeSession> {
     let Some(s) = hub.ses.session_of_user(user) else { return Vec::new() };
     let Some(c) = s.conn() else {
         return vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }];
     };
-    match crate::aux::probe(&hub.ses.probes, &c).await {
+    match crate::aux::probe(&hub.ses.probes, &c, params).await {
         Some(r) => vec![ProbeSession { session: s.fp.clone(), result: Some(r), timeout: None }],
         None => vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }],
     }
 }
 
-pub async fn probe_sessions(hub: &Hub, user: &str) -> Vec<ProbeSession> {
-    let mut rows = probe_local(hub, user).await;
+pub async fn probe_sessions(hub: &Hub, user: &str, params: ProbeParams) -> Vec<ProbeSession> {
+    let mut rows = probe_local(hub, user, params).await;
+    let ask = serde_json::to_vec(&ProbeAsk { user: user.to_string(), params }).unwrap_or_default();
     for (node, _) in hub.bus.sessions_of_user(user).await {
         if node == hub.node {
             continue;
         }
-        if let Ok(b) = hub.bus.query(&node, "probe", user.as_bytes().to_vec()).await
+        if let Ok(b) = hub.bus.query(&node, "probe", ask.clone()).await
             && let Ok(v) = serde_json::from_slice::<Vec<ProbeSession>>(&b)
         {
             rows.extend(v);
@@ -475,7 +483,7 @@ pub async fn probe_sessions(hub: &Hub, user: &str) -> Vec<ProbeSession> {
 }
 
 pub async fn probe(hub: &Arc<Hub>, user: &str) -> AdminResult {
-    let rows = probe_sessions(hub, user).await;
+    let rows = probe_sessions(hub, user, ProbeParams::default()).await;
     if rows.is_empty() {
         return Err(Code::SessionNotFound.failure());
     }

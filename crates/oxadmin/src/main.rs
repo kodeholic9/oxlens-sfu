@@ -638,15 +638,21 @@ fn bot_diag(c: &Ctx, room: &str, pick: &[(&str, String)]) -> Result<(), String> 
     let v = c.get(&path)?;
     let mut rows: Vec<(u64, String, Value)> = Vec::new();
     let mut cut: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for f in arr(&v, "files") {
         let node = cell(&f["node"]);
         if f.get("truncated").and_then(Value::as_bool) == Some(true) {
             cut.push(node.clone());
         }
-        for l in arr(f, "lines") {
-            let line: Value = l.as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
-            rows.push((line["ts"].as_u64().unwrap_or(0), node.clone(), line));
+        let raw: Vec<&str> = arr(f, "lines").iter().filter_map(Value::as_str).collect();
+        let r = read_diag_file(&raw);
+        if r.broken > 0 {
+            notes.push(format!("★node {node} 깨진 줄 {}", r.broken));
         }
+        for u in &r.unclosed {
+            notes.push(format!("★node {node} 여는 줄 ts={} {}", u.open_ts, if u.last { "닫힘 기록 없음(아직 열림 또는 비정상 종료)" } else { "닫힘 기록 없음(비정상 종료 추정)" }));
+        }
+        rows.extend(r.lines.into_iter().map(|l| (l["ts"].as_u64().unwrap_or(0), node.clone(), l)));
     }
     rows.sort_by_key(|r| r.0);
     if c.json {
@@ -663,11 +669,55 @@ fn bot_diag(c: &Ctx, room: &str, pick: &[(&str, String)]) -> Result<(), String> 
     for n in &cut {
         println!("★node {n} 잘림 — 앞(오래된 쪽)을 잘랐다(정책 logging.history_max_lines)");
     }
+    for n in &notes {
+        println!("{n}");
+    }
     let t0 = rows.first().map(|r| r.0).unwrap_or(0);
     for (t, node, l) in &rows {
         println!("{}", diag_row(*t - t0.min(*t), t0, node, l));
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Unclosed {
+    pub open_ts: u64,
+    pub last: bool,
+}
+
+pub struct DiagFile {
+    pub lines: Vec<Value>,
+    pub broken: usize,
+    pub unclosed: Vec<Unclosed>,
+}
+
+pub fn read_diag_file(raw: &[&str]) -> DiagFile {
+    let mut out = DiagFile { lines: Vec::new(), broken: 0, unclosed: Vec::new() };
+    let mut open: Option<u64> = None;
+    for t in raw {
+        let Ok(l) = serde_json::from_str::<Value>(t) else {
+            out.broken += 1;
+            continue;
+        };
+        if !l.is_object() {
+            out.broken += 1;
+            continue;
+        }
+        match l["line"].as_str() {
+            Some("open") => {
+                if let Some(ts) = open.replace(l["ts"].as_u64().unwrap_or(0)) {
+                    out.unclosed.push(Unclosed { open_ts: ts, last: false });
+                }
+            }
+            Some("close") => open = None,
+            _ => {}
+        }
+        out.lines.push(l);
+    }
+    if let Some(ts) = open {
+        out.unclosed.push(Unclosed { open_ts: ts, last: true });
+    }
+    out
 }
 
 fn short(v: &Value) -> String {
@@ -719,6 +769,9 @@ pub fn person_cell(p: &Value, t0: u64) -> String {
         }
         let r = &s["result"];
         let mut f = Vec::new();
+        if let Some(c) = s.get("clock_sync") {
+            f.push(format!("clk[rtt={} off={}]", short(&c["rtt_ms"]), short(&c["offset_ms"])));
+        }
         for t in arr(r, "pub_tracks").iter().filter(|t| t["kind"].as_str() == Some("audio")) {
             let mut x = format!("mic={} gate={} cap={}", short(&t["mic"]), short(&t["gate"]), short(&t["capture"]));
             if let Some(d) = t.get("device_label") {
@@ -732,6 +785,15 @@ pub fn person_cell(p: &Value, t0: u64) -> String {
             }
             if let Some(fr) = t.get("frames") {
                 x.push_str(&format!(" tx-f={}", frames_cell(fr)));
+            }
+            if let Some(o) = t.get("frames_off") {
+                x.push_str(&format!(" tx-f=off:{}", short(o)));
+            }
+            if let Some(st) = t.get("settings") {
+                x.push_str(&format!(" set[ec={} ns={} agc={} sr={} ch={}]", short(&st["echoCancellation"]), short(&st["noiseSuppression"]), short(&st["autoGainControl"]), short(&st["sampleRate"]), short(&st["channelCount"])));
+            }
+            if let Some(ri) = t.get("remote_inbound") {
+                x.push_str(&format!(" rr[rtt={} lost={} frac={} jit={}]", short(&ri["roundTripTime"]), short(&ri["packetsLost"]), short(&ri["fractionLost"]), short(&ri["jitter"])));
             }
             f.push(x);
         }
@@ -755,6 +817,12 @@ pub fn person_cell(p: &Value, t0: u64) -> String {
                     }
                     if let Some(fr) = t.get("frames") {
                         f.push(format!("rx-f={}", frames_cell(fr)));
+                    }
+                    if let Some(o) = t.get("frames_off") {
+                        f.push(format!("rx-f=off:{}", short(o)));
+                    }
+                    if let Some(ps) = t.get("playout_stats") {
+                        f.push(format!("po[delay={} n={} synth={}/{}]", short(&ps["totalPlayoutDelay"]), short(&ps["totalSamplesCount"]), short(&ps["synthesizedSamplesDuration"]), short(&ps["synthesizedSamplesEvents"])));
                     }
                 }
                 Some("video") => {
@@ -855,6 +923,37 @@ fn diag_row(dt: u64, t0: u64, node: &str, l: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_diag_counts_broken_lines_and_names_runs_without_a_close() {
+        let raw = [
+            r#"{"line":"open","ts":10,"n":0}"#,
+            r#"{"line":"probe","ts":11,"n":1}"#,
+            r#"{"line":"probe","ts":12,"n":"#,
+            r#"{"line":"open","ts":20,"n":0}"#,
+            r#"{"line":"close","ts":30,"n":1}"#,
+            r#"[1,2]"#,
+            r#"{"line":"open","ts":40,"n":0}"#,
+        ];
+        let r = read_diag_file(&raw);
+        assert_eq!(r.broken, 2, "운영:RULE-TOOL-ONE bot-diag 깨진 줄은 줄로 보이지 않고 센다");
+        assert_eq!(r.lines.len(), 5);
+        assert_eq!(r.unclosed, vec![Unclosed { open_ts: 10, last: false }, Unclosed { open_ts: 40, last: true }], "운영:RULE-TOOL-ONE bot-diag 닫힘 기록 없음 — 다음 여는 줄이 온 실행 · 파일 끝 실행");
+        let clean = read_diag_file(&[r#"{"line":"open","ts":1}"#, r#"{"line":"close","ts":2}"#]);
+        assert_eq!((clean.broken, clean.unclosed.len()), (0, 0));
+    }
+
+    #[test]
+    fn person_cell_shows_clock_sync_frames_off_and_sender_reports() {
+        let p = json!({ "user_id": "u1", "sessions": [{ "session": "s", "clock_sync": { "rtt_ms": 8, "offset_ms": -3 }, "result": {
+            "pub_tracks": [{ "kind": "audio", "frames_off": "occupied", "settings": { "echoCancellation": true, "noiseSuppression": false, "autoGainControl": true, "sampleRate": 48000, "channelCount": 1 }, "remote_inbound": { "roundTripTime": 0.02, "packetsLost": 3, "fractionLost": 0.0, "jitter": 0.004 } }],
+            "sub_tracks": [{ "kind": "audio", "track_id": "t1", "frames_off": "disabled", "playout_stats": { "totalPlayoutDelay": 12.5, "totalSamplesCount": 96000, "synthesizedSamplesDuration": 0.12, "synthesizedSamplesEvents": 2 } }]
+        } }] });
+        let c = person_cell(&p, 0);
+        for want in ["clk[rtt=8 off=-3]", "tx-f=off:occupied", "set[ec=y ns=n agc=y sr=48000 ch=1]", "rr[rtt=0.020 lost=3", "rx-f=off:disabled", "po[delay=12.500 n=96000 synth=0.120/2]"] {
+            assert!(c.contains(want), "운영:RULE-TOOL-ONE bot-diag 칸 {want} — {c}");
+        }
+    }
 
     #[test]
     fn person_cell_shows_what_the_line_carries_and_dash_for_unknown() {

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use oxsig::msg::{ProbeResult, TaskReq, TaskType};
+use oxsig::msg::{ProbeParams, ProbeResult, TaskReq, TaskType};
 use oxsig::{Code, Failure, Op};
 use tokio::sync::oneshot;
 
@@ -54,9 +54,9 @@ pub fn task_from_client(p: &Probes, _session: &str, body: &serde_json::Value) ->
     }
 }
 
-pub async fn probe(p: &Probes, conn: &crate::ses::Conn) -> Option<ProbeResult> {
+pub async fn probe(p: &Probes, conn: &crate::ses::Conn, params: ProbeParams) -> Option<ProbeResult> {
     let (id, rx) = p.open();
-    let req = TaskReq::Request { req_id: id, type_: TaskType::Probe, params: serde_json::json!({}) };
+    let req = TaskReq::Request { req_id: id, type_: TaskType::Probe, params };
     let sent = conn.send(crate::ses::Out::Notice { op: Op::Task, body: serde_json::to_vec(&req).unwrap_or_default(), receipt: None });
     if !sent {
         p.close(id);

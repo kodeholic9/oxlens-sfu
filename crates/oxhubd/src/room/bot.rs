@@ -4,7 +4,7 @@
 
 use common::envelope::{BOT_COMMAND_MAX_BYTES, BOT_COMMAND_TIMEOUT, CallKind, Envelope, Reply, UNIT_COMMAND_PATH, UnitCommand};
 use common::envelope::handle::CallReq;
-use oxsig::msg::{BotCommandReq, BotCommandRes, BotProbeRes, GetRoomRes};
+use oxsig::msg::{BotCommandReq, BotCommandRes, BotProbeRes, GetRoomRes, ProbeParams};
 use oxsig::{Code, Failure};
 
 use crate::bus::Bus;
@@ -138,7 +138,14 @@ pub fn probe_status(f: &Failure) -> u16 {
     }
 }
 
-pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: bool, target: &str) -> Result<BotProbeRes, (Failure, u16)> {
+pub fn probe_params(q: &std::collections::HashMap<String, String>) -> Result<ProbeParams, Failure> {
+    let bad = |k: &str| Code::InvalidPayload.failure().with_message(k);
+    let since_seq = q.get("since_seq").map(|v| v.parse::<u32>().map_err(|_| bad("since_seq"))).transpose()?;
+    let since_at = q.get("since_at").map(|v| v.parse::<u64>().map_err(|_| bad("since_at"))).transpose()?;
+    Ok(ProbeParams { since_seq, since_at })
+}
+
+pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: bool, target: &str, params: Result<ProbeParams, Failure>) -> Result<BotProbeRes, (Failure, u16)> {
     let plain = |f: Failure| {
         let st = probe_status(&f);
         (f, st)
@@ -146,6 +153,7 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
     if !super::valid_room_id(room) || !common::keyspace::valid_piece(target) {
         return Err(plain(Code::InvalidPayload.failure().with_message("room_id or user_id")));
     }
+    let params = params.map_err(plain)?;
     let got = super::get(&hub.bus, room, Some(caller), true, false).await.map_err(plain)?;
     let detail: GetRoomRes = serde_json::from_value(got).map_err(|_| plain(Code::SfuError.failure()))?;
     if let Err(r) = probe_judge(&detail, bot_signed, target) {
@@ -153,7 +161,7 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-PROBE", room = %room, user = %caller, target = %target, code = f.code, why = ?r, "bot probe refused");
         return Err((f, r.status()));
     }
-    let sessions = crate::ops::admin::probe_sessions(hub, target).await;
+    let sessions = crate::ops::admin::probe_sessions(hub, target, params).await;
     Ok(BotProbeRes { user_id: target.to_string(), sessions })
 }
 

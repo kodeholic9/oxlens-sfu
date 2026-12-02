@@ -57,7 +57,7 @@ fn credentials_travel_only_in_authorization_and_the_session_header() {
     assert!(lines > 3_000, "stand check — the hub sources were read ({lines})");
     let want_h: BTreeSet<String> = ["header::ORIGIN", "header::HOST", "header::AUTHORIZATION", "\"x-oxlens-session\"", "header::RANGE"].into_iter().map(String::from).collect();
     assert_eq!(heads, want_h, "C-cond-COND-TRN-CORS-HEADER-AUTH-1① the hub reads credentials only from Authorization and x-oxlens-session — no cookie");
-    let want_q: BTreeSet<String> = ["\"tracks\"", "\"user\"", "\"all\"", "\"if_version\"", "\"if_epoch\"", "\"confirm\"", "\"room\"", "\"session\"", "\"since\"", "\"until\"", "\"diag\"", "\"stat\""].into_iter().map(String::from).collect();
+    let want_q: BTreeSet<String> = ["\"tracks\"", "\"user\"", "\"all\"", "\"if_version\"", "\"if_epoch\"", "\"confirm\"", "\"room\"", "\"session\"", "\"since\"", "\"until\"", "\"diag\"", "\"stat\"", "\"since_seq\"", "\"since_at\""].into_iter().map(String::from).collect();
     assert_eq!(keys, want_q, "C-cond-COND-TRN-CORS-HEADER-AUTH-1① no credential travels in a query key");
     assert_eq!(allow.len(), 1, "stand check — one CORS allow-headers line: {allow:?}");
     assert!(allow[0].contains("\"authorization, content-type, x-oxlens-session\""), "C-cond-COND-TRN-CORS-HEADER-AUTH-1① CORS allows exactly the two credential headers and content-type: {}", allow[0]);

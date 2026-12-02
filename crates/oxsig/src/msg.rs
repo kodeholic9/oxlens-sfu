@@ -16,6 +16,10 @@ pub struct ProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ProbeClock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pub_tracks: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_tracks: Option<Vec<serde_json::Value>>,
@@ -39,6 +43,20 @@ pub struct ProbeResult {
     pub actions: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeClock {
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProbeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -678,7 +696,7 @@ pub enum TaskReq {
         req_id: u32,
         #[serde(rename = "type")]
         type_: TaskType,
-        params: serde_json::Value,
+        params: ProbeParams,
     },
     #[serde(rename = "report")]
     Report {

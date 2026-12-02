@@ -157,6 +157,60 @@ pub struct Asked {
     pub user: String,
     pub status: Option<u16>,
     pub body: Option<Value>,
+    pub t0: u64,
+    pub t1: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub session: String,
+    pub seq: u32,
+    pub at: u64,
+}
+
+pub fn probe_path(room: &str, user: &str, c: Option<&Cursor>) -> String {
+    match c {
+        Some(c) => format!("/rooms/{room}/probe/{user}?since_seq={}&since_at={}", c.seq, c.at),
+        None => format!("/rooms/{room}/probe/{user}"),
+    }
+}
+
+pub fn cursor_of(answer: &Value) -> Option<Cursor> {
+    let ss = answer.get("sessions").and_then(Value::as_array)?;
+    let [s] = ss.as_slice() else { return None };
+    let r = s.get("result")?;
+    Some(Cursor {
+        session: s.get("session").and_then(Value::as_str)?.to_string(),
+        seq: u32::try_from(r.get("last_seq").and_then(Value::as_u64)?).ok()?,
+        at: r.get("clock").and_then(|c| c.get("start")).and_then(Value::as_u64)?,
+    })
+}
+
+pub fn next_cursor(prev: Option<Cursor>, status: Option<u16>, body: Option<&Value>) -> Option<Cursor> {
+    let Some(b) = body.filter(|_| status == Some(200)) else { return prev };
+    let ss = b.get("sessions").and_then(Value::as_array)?;
+    let [s] = ss.as_slice() else { return None };
+    if s.get("timeout").and_then(Value::as_bool) == Some(true) {
+        return prev.filter(|c| s.get("session").and_then(Value::as_str) == Some(c.session.as_str()));
+    }
+    cursor_of(b)
+}
+
+pub fn clock_sync(t0: u64, t1: u64, start: u64, end: u64) -> (i64, i64) {
+    let (t0, t1, start, end) = (t0 as i64, t1 as i64, start as i64, end as i64);
+    ((t1 - t0) - (end - start), ((start - t0) + (end - t1)) / 2)
+}
+
+pub fn stamp_clock(answer: &mut Value, t0: u64, t1: u64) {
+    let Some(ss) = answer.get_mut("sessions").and_then(Value::as_array_mut) else { return };
+    for s in ss {
+        let c = s.get("result").and_then(|r| r.get("clock"));
+        let (Some(start), Some(end)) = (c.and_then(|c| c.get("start")).and_then(Value::as_u64), c.and_then(|c| c.get("end")).and_then(Value::as_u64)) else { continue };
+        let (rtt, offset) = clock_sync(t0, t1, start, end);
+        if let Some(o) = s.as_object_mut() {
+            o.insert("clock_sync".into(), json!({ "rtt_ms": rtt, "offset_ms": offset }));
+        }
+    }
 }
 
 pub fn probe_entry(a: Asked, heavy: bool) -> Value {
@@ -165,6 +219,7 @@ pub fn probe_entry(a: Asked, heavy: bool) -> Value {
             if !heavy {
                 strip_heavy(&mut b);
             }
+            stamp_clock(&mut b, a.t0, a.t1);
             b
         }
         (Some(st), Some(b)) => json!({ "user_id": a.user, "error": { "status": st, "code": b.get("code").cloned().unwrap_or(Value::Null) } }),
@@ -365,17 +420,19 @@ impl Runner {
         cached.clone()
     }
 
-    async fn ask(&self, user: &str, cached: &mut Option<String>) -> Asked {
-        let path = format!("/rooms/{}/probe/{}", self.room, user);
+    async fn ask(&self, user: &str, cursor: Option<&Cursor>, cached: &mut Option<String>) -> Asked {
+        let path = probe_path(&self.room, user, cursor);
+        let t0 = common::now_ms();
+        let done = |status: Option<u16>, body: Option<Value>| Asked { user: user.to_string(), status, body, t0, t1: common::now_ms() };
         for _ in 0..2 {
             let Some(t) = self.token(cached).await else { break };
             match oxtapd::get_json(&self.hub, &path, &t).await {
                 Some((401, _)) => *cached = None,
-                Some((st, b)) => return Asked { user: user.to_string(), status: Some(st), body: Some(b) },
-                None => return Asked { user: user.to_string(), status: None, body: None },
+                Some((st, b)) => return done(Some(st), Some(b)),
+                None => return done(None, None),
             }
         }
-        Asked { user: user.to_string(), status: Some(401), body: None }
+        done(Some(401), None)
     }
 
     pub async fn run(self, mut notes: mpsc::UnboundedReceiver<Note>, view: watch::Receiver<View>, mut ctl: mpsc::UnboundedReceiver<Ctl>) {
@@ -389,6 +446,7 @@ impl Runner {
         let mut speaker: Option<String> = None;
         let mut token: Option<String> = None;
         let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
+        let mut cursors: BTreeMap<String, Cursor> = BTreeMap::new();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut open = true;
@@ -397,6 +455,7 @@ impl Runner {
                 biased;
                 c = ctl.recv() => match c {
                     Some(Ctl::Persons(p)) => {
+                        cursors.retain(|u, _| p.contains(u));
                         pending.extend(roster_notes(&persons, &p, common::now_ms()));
                         persons = p;
                     }
@@ -426,7 +485,10 @@ impl Runner {
             fired(&mut clock, shot, now, follow);
             let mut probes = Vec::new();
             for u in &persons {
-                let a = self.ask(u, &mut token).await;
+                let a = self.ask(u, cursors.get(u), &mut token).await;
+                if let Some(c) = next_cursor(cursors.remove(u), a.status, a.body.as_ref()) {
+                    cursors.insert(u.clone(), c);
+                }
                 let mut e = probe_entry(a, shot.heavy);
                 thin(&mut e, &mut seen);
                 probes.push(e);

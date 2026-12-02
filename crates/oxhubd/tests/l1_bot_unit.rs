@@ -285,3 +285,16 @@ fn json_line(ts: u64) -> String {
     format!(r#"{{"line":"probe","ts":{ts}}}"#)
 }
 
+
+#[test]
+fn bot_probe_cursor_is_passed_as_params_and_a_bad_number_is_invalid_payload() {
+    let q = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::HashMap<_, _>>();
+    let p = oxhubd::room::bot::probe_params(&q(&[("since_seq", "42"), ("since_at", "1796139377000")])).unwrap();
+    assert_eq!((p.since_seq, p.since_at), (Some(42), Some(1_796_139_377_000)), "정:IMPL-ROOM-BOT-PROBE ⑤ 연:RULE-AUX-PROBE-PARAMS 커서를 params 에 그대로");
+    assert_eq!(oxhubd::room::bot::probe_params(&q(&[])).unwrap(), oxsig::msg::ProbeParams::default(), "커서 없으면 params {{}}");
+    assert_eq!(serde_json::to_value(oxsig::msg::ProbeParams::default()).unwrap(), serde_json::json!({}));
+    for bad in [("since_seq", "x"), ("since_seq", "-1"), ("since_seq", "4294967296"), ("since_at", "1.5")] {
+        let f = oxhubd::room::bot::probe_params(&q(&[bad])).unwrap_err();
+        assert_eq!(f.code, oxsig::Code::InvalidPayload.num(), "정:IMPL-ROOM-BOT-PROBE ① 커서 꼴이 틀리면 1002 — {bad:?}");
+    }
+}
