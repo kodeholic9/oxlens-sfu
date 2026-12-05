@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-RTCP-TERMINATE · 정:RULE-RTCP-NACK-UP · 정:RULE-RTCP-NACK-DOWN · 정:RULE-OPS-DROPS · 정:CAND-RTCP-SENDER-SSRC · 정:CAND-RTCP-REMB-ESTIMATE · 정:CAND-RTCP-RR-PER-STREAM · 정:CAND-RTCP-NACK-BUDGET-UNIT · 정:CAND-RTCP-RTX-GATE-WINDOW · 정:IMPL-FWD-ROOM · model: claude-opus-5-5
-//! RTCP 종단 — 서버가 짓는 것(Ingress RR 1000ms · TWCC 100ms · REMB 1000ms · NACK 상향 · PLI 스로틀) · 구독자 것 소비(RR · NACK → RTX · PLI · TWCC) · 발행자 SR 번역 · `1pc` 분해. sender SSRC 1.
+// spec: v1.14 · 정:IMPL-RTCP-TERMINATE · 정:RULE-RTCP-NACK-UP · 정:RULE-RTCP-NACK-DOWN · 정:RULE-OPS-DROPS · 정:CAND-RTCP-SENDER-SSRC · 정:CAND-RTCP-REMB-ESTIMATE · 정:CAND-RTCP-RR-PER-STREAM · 정:CAND-RTCP-NACK-BUDGET-UNIT · 정:CAND-RTCP-RTX-GATE-WINDOW · 정:IMPL-FWD-ROOM · model: claude-opus-5-5
+//! RTCP 종단 — 서버가 짓는 것(Ingress RR 1000ms · TWCC 100ms · transport-cc 없는 전송로만 REMB 1000ms · NACK 상향 · PLI 스로틀) · 구독자 것 소비(RR · NACK → RTX · PLI · TWCC) · 발행자 SR 번역 · `1pc` 분해. sender SSRC 1.
 
 pub mod core;
 pub mod nack;
@@ -497,6 +497,10 @@ fn uplink_tracks(tr: &Transport) -> Vec<Arc<PubTrack>> {
     v
 }
 
+pub fn ingress_remb(twcc_ext: u8, cap: u64) -> Option<u64> {
+    if twcc_ext != 0 { None } else { Some(cap) }
+}
+
 fn due(slot: &AtomicU64, now: u64, every: u64) -> bool {
     let n = slot.load(Ordering::Relaxed);
     if now >= n {
@@ -587,12 +591,14 @@ fn uplink(w: &Worker, tr: &Arc<Transport>, ups: &[Arc<PubTrack>], now: u64, now_
             send_rtcp(w, tr, &build_rr(t.ssrc, &r, lsr, dlsr));
         }
     }
-    if due(&tr.rtc.next_remb, now, REMB_MS) {
-        let max = crate::ops::policy().media.ingress_remb_max_bps as u64;
+    let twcc = tr.ext_ids.load().twcc;
+    if let Some(bps) = ingress_remb(twcc, crate::ops::policy().media.ingress_remb_max_bps as u64)
+        && due(&tr.rtc.next_remb, now, REMB_MS)
+    {
         let ssrcs: Vec<u32> = ups.iter().map(|t| t.ssrc).collect();
-        send_rtcp(w, tr, &build_remb(max, &ssrcs));
+        send_rtcp(w, tr, &build_remb(bps, &ssrcs));
     }
-    if tr.ext_ids.load().twcc != 0 && due(&tr.rtc.next_twcc, now, TWCC_MS) {
+    if twcc != 0 && due(&tr.rtc.next_twcc, now, TWCC_MS) {
         let media_ssrc = ups.first().map(|t| t.ssrc).unwrap_or(0);
         loop {
             let fb = match tr.rtc.twcc_rx.lock() {
@@ -925,6 +931,12 @@ mod tests {
         assert_eq!(arr.len(), 4);
         assert!(arr[2].is_none());
         assert_eq!(arr[1].unwrap() - arr[0].unwrap(), 20_000);
+    }
+
+    #[test]
+    fn ingress_remb_goes_only_to_a_transport_without_transport_cc() {
+        assert_eq!(ingress_remb(3, 5_000_000), None, "S-sym-IMPL-RTCP-TERMINATE-14① a transport that negotiated transport-cc gets no REMB");
+        assert_eq!(ingress_remb(0, 5_000_000), Some(5_000_000), "S-sym-IMPL-RTCP-TERMINATE-14② without transport-cc the REMB carries the policy cap");
     }
 
     #[test]
