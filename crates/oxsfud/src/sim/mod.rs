@@ -82,10 +82,7 @@ fn layer_of(c: u64) -> u8 {
     if c == PAUSE_CODE { LAYER_PAUSE } else { c as u8 }
 }
 
-pub fn live_layers(at: &[u64], first: u64, now: u64) -> u8 {
-    if first == 0 || now.saturating_sub(first) <= INBAND_MS {
-        return 0;
-    }
+pub fn live_layers(at: &[u64], now: u64) -> u8 {
     at.iter().enumerate().filter(|(_, t)| **t != 0 && now.saturating_sub(**t) <= INBAND_MS).fold(0u8, |m, (i, _)| m | (1 << i))
 }
 
@@ -180,7 +177,7 @@ fn layer_at(t: &PubTrack) -> [u64; LAYER_TOP as usize + 1] {
 }
 
 pub fn live(t: &PubTrack, now: u64) -> u8 {
-    live_layers(&layer_at(t), t.stream.first_rtp_ms.load(Ordering::Acquire), now)
+    live_layers(&layer_at(t), now)
 }
 
 pub fn adopt_state(row: &DownRow, now: u64, live: u8) -> Option<u8> {

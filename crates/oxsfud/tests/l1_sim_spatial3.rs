@@ -50,18 +50,34 @@ fn a_missing_layer_fits_to_the_highest_live_below() {
     assert_eq!(fit(1, H), LAYER_TOP, "S-sym-IMPL-SIM-SWITCH-8④");
     assert_eq!(fit(LAYER_PAUSE, L | H), LAYER_PAUSE, "S-sym-IMPL-SIM-SWITCH-8⑤ pause stays pause");
     for w in [0, 1, LAYER_TOP] {
-        assert_eq!(fit(w, 0), w, "S-sym-IMPL-SIM-SWITCH-8③ nothing known (start-up window) — nothing to fit");
+        assert_eq!(fit(w, 0), w, "S-sym-IMPL-SIM-SWITCH-8③ nothing known (no RTP yet) — nothing to fit");
     }
 }
 
 #[test]
-fn live_layers_are_the_ones_heard_within_a_second_after_the_start_up_window() {
-    let at = [10_200, 10_500, 0];
-    assert_eq!(live_layers(&at, 0, 11_000), 0, "S-sym-IMPL-SIM-SWITCH-8③ no RTP yet — no knowledge");
-    assert_eq!(live_layers(&at, 10_000, 11_000), 0, "S-sym-IMPL-SIM-SWITCH-8③ within a second of the first RTP h may still come — no fitting (start waits for h as before)");
-    assert_eq!(live_layers(&at, 10_000, 11_001), L | M, "S-sym-IMPL-SIM-SWITCH-8③ after the window a never-heard h is not live");
-    assert_eq!(live_layers(&at, 10_000, 11_400), M, "S-sym-IMPL-SIM-SWITCH-8⑥ a layer silent for 1s+ is not live");
-    assert_eq!(live_layers(&[1, 1, 1], 1, 9_999), 0, "정:IMPL-SIM-SWITCH all silent — no knowledge, keep the wish");
+fn live_layers_are_the_ones_heard_within_a_second() {
+    assert_eq!(live_layers(&[0, 0, 0], 11_000), 0, "S-sym-IMPL-SIM-SWITCH-8③ no RTP yet — no knowledge");
+    assert_eq!(live_layers(&[10_000, 0, 0], 10_000), L, "S-sym-IMPL-SIM-SWITCH-8③ right at the start the first layer heard is live — h is not waited for (20261206)");
+    assert_eq!(live_layers(&[10_200, 10_500, 0], 11_000), L | M, "S-sym-IMPL-SIM-SWITCH-8③ a never-heard h is not live");
+    assert_eq!(live_layers(&[10_200, 10_500, 0], 11_400), M, "S-sym-IMPL-SIM-SWITCH-8⑥ a layer silent for 1s+ is not live");
+    assert_eq!(live_layers(&[1, 1, 1], 9_999), 0, "정:IMPL-SIM-SWITCH all silent — no knowledge, keep the wish");
+}
+
+#[test]
+fn the_start_sends_the_first_layer_that_comes_and_climbs() {
+    let r = row();
+    r.lstate.store(LayerState { layer: LAYER_PAUSE, target: LAYER_TOP, since: 10_000 }.pack(), Ordering::Release);
+    let (st, adopted) = judge(&r, 0, true, 10_000, true, live_layers(&[10_000, 0, 0], 10_000), |_| false);
+    assert_eq!(adopted, Some(0), "S-sym-IMPL-SIM-SWITCH-8③ only l has come — the target is l, not the h that is not there yet");
+    assert!(st.fwd && layer_state(&r).layer == 0, "S-sym-IMPL-SIM-SWITCH-8③ the first l keyframe goes out at once (mediasoup sends from the low layer up)");
+    let (st, adopted) = judge(&r, 0, false, 10_033, true, live_layers(&[10_033, 0, 0], 10_033), |_| false);
+    assert!(adopted.is_none() && st.fwd && st.pli == Pli::None, "S-sym-IMPL-SIM-SWITCH-8③ l keeps flowing · no keyframe asked while nothing higher has come");
+    let (st, adopted) = judge(&r, 1, true, 10_120, true, live_layers(&[10_100, 10_120, 0], 10_120), |_| false);
+    assert_eq!(adopted, Some(1), "S-sym-IMPL-SIM-SWITCH-8③ m comes → the target climbs to m");
+    assert!(st.fwd && layer_state(&r).layer == 1, "S-sym-IMPL-SIM-SWITCH-8③ m's first keyframe switches at once");
+    let (st, adopted) = judge(&r, LAYER_TOP, true, 10_350, true, live_layers(&[10_340, 10_345, 10_350], 10_350), |_| false);
+    assert_eq!(adopted, Some(LAYER_TOP), "S-sym-IMPL-SIM-SWITCH-8③ h comes → the target climbs to h");
+    assert!(st.fwd && layer_state(&r) == LayerState { layer: LAYER_TOP, target: LAYER_TOP, since: 10_350 }, "S-sym-IMPL-SIM-SWITCH-8③ h's first keyframe switches at once");
 }
 
 #[test]
