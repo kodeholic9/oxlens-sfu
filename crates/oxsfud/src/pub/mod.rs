@@ -582,7 +582,6 @@ pub fn learn(tr: &Arc<Transport>, rtp: &Rtp<'_>) -> Option<Arc<PubTrack>> {
     }
     index_add(tr, &t);
     remember(tr, bound);
-    crate::ops::simulcast_first_rtp(&stream);
     Some(t)
 }
 

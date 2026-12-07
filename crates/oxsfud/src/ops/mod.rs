@@ -261,14 +261,6 @@ pub fn first_rtp(stream: &Arc<PubStream>) {
     spawn(async move { media::activate(&s) });
 }
 
-pub fn simulcast_first_rtp(stream: &Arc<PubStream>) {
-    if stream.listed.swap(true, Ordering::AcqRel) || stream.is_half() {
-        return;
-    }
-    let s = stream.clone();
-    spawn(async move { media::announce_add(&s) });
-}
-
 pub fn drops_json() -> serde_json::Value {
     let mut o = serde_json::Map::new();
     if let Some(s) = SFU.get() {

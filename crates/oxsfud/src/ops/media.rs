@@ -416,7 +416,7 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                     v.extend(t.rtx_ssrc);
                     tb.add_uplink(&v);
                 }
-                if duplex != Duplex::Half && !simulcast {
+                if duplex != Duplex::Half {
                     st.listed.store(true, Ordering::Release);
                     to_announce.push(st.clone());
                 }
