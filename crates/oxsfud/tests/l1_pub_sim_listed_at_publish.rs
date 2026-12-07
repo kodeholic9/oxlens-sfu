@@ -53,14 +53,14 @@ fn a_simulcast_track_has_rows_waiting_before_its_first_rtp() {
     assert!(res.is_ok(), "stand check — the simulcast publish is accepted: {res:?}");
     let st = sfu().tracks.lock().ok().and_then(|g| g.values().find(|s| s.user == u.p.user && s.simulcast).cloned()).expect("stand check — the simulcast track is registered");
     assert!(st.physical().is_empty(), "stand check — no RTP yet, so no physical");
-    assert!(st.listed.load(Ordering::Acquire), "S-sym-IMPL-TRK-FROM-PUB-2 a full-duplex simulcast track is listed at publish, not at its first RTP");
-    assert!(holds(&v.t, &st.track_id, &r.id), "S-sym-IMPL-TRK-FROM-PUB-2 the other member already has a row for it before any RTP");
+    assert!(st.listed.load(Ordering::Acquire), "S-sym-IMPL-TRK-FROM-PUB-2① a full-duplex simulcast track is listed at publish, not at its first RTP");
+    assert!(holds(&v.t, &st.track_id, &r.id), "S-sym-IMPL-TRK-FROM-PUB-2② the other member already has a row for it before any RTP");
     let row = row_of(&v.t, Kind::Video, &st.track_id);
-    assert!(st.rows.load().iter().any(|x| Arc::ptr_eq(x, &row)), "S-sym-IMPL-TRK-FROM-PUB-2 that row hangs on the stream, where the ingress looks for receivers");
-    let t = first_rtp(&tr, 0x6c6c_0001, "1", "l").expect("S-sym-IMPL-TRK-FROM-PUB-2 the first RTP attaches the layer");
-    assert!(Arc::ptr_eq(&t.stream, &st), "S-sym-IMPL-TRK-FROM-PUB-2 the layer hangs under the listed track");
-    assert!(Arc::ptr_eq(&row_of(&v.t, Kind::Video, &st.track_id), &row), "S-sym-IMPL-TRK-FROM-PUB-2 the first RTP only attaches the layer — the waiting row stays the same row");
+    assert!(st.rows.load().iter().any(|x| Arc::ptr_eq(x, &row)), "S-sym-IMPL-TRK-FROM-PUB-2② that row hangs on the stream, where the ingress looks for receivers");
+    let t = first_rtp(&tr, 0x6c6c_0001, "1", "l").expect("S-sym-IMPL-TRK-FROM-PUB-2③ the first RTP attaches the layer");
+    assert!(Arc::ptr_eq(&t.stream, &st), "S-sym-IMPL-TRK-FROM-PUB-2③ the layer hangs under the listed track");
+    assert!(Arc::ptr_eq(&row_of(&v.t, Kind::Video, &st.track_id), &row), "S-sym-IMPL-TRK-FROM-PUB-2③ the first RTP only attaches the layer — the waiting row stays the same row");
     let lines = product_lines();
     let late: Vec<String> = lines.iter().filter(|l| l.text.contains("simulcast_first_rtp") || (l.file == "pub/mod.rs" && l.func == "learn" && (l.text.contains("announce") || l.text.contains("listed")))).map(at).collect();
-    assert!(late.is_empty(), "S-sym-IMPL-TRK-FROM-PUB-2 learning a layer announces nothing: {late:?}");
+    assert!(late.is_empty(), "S-sym-IMPL-TRK-FROM-PUB-2③ learning a layer announces nothing: {late:?}");
 }
