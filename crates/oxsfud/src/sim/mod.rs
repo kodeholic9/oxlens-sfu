@@ -511,7 +511,8 @@ fn distribute(tr: &Transport, s: &mut ConnSim, sim: &Rows, fixed: &Rows, by: &st
         let Some((r, t)) = sim.iter().find(|(r, _)| Arc::as_ptr(r) as usize as u64 == g.id) else { continue };
         s.allocated.insert(g.id as usize, true);
         let to = spatial_of(g.layer);
-        if let Some((_, tt)) = strategy::point_of(g.layer) {
+        let points = cands.iter().find(|c| c.id == g.id).map(|c| c.points.as_slice()).unwrap_or(&[]);
+        if let Some(tt) = strategy::auto_temporal(points, g.layer) {
             r.t_auto.store(tt, Ordering::Release);
         }
         let before = r.auto_cap.swap(to, Ordering::AcqRel);

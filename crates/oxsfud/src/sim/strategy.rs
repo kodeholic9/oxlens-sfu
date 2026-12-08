@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:RULE-SIM-TICK · 정:IMPL-SIM-SWITCH · 정:RULE-CONC-SANS-IO · model: claude-opus-5-5
-//! 층 전략 — 배분 점(공간 × 시간 · TID ≤ t 누적 · 선호 순) · 공간 전환 키프레임을 기다리는 동안의 자동 시간 상한 · 점 번호. 원천 server/areas/sim/behavior/strategy.ts.
+//! 층 전략 — 배분 점(공간 × 시간 · TID ≤ t 누적 · 선호 순) · 고른 점의 자동 시간 상한(그 공간 층의 마지막 점이면 맨 위) · 공간 전환 키프레임을 기다리는 동안의 자동 시간 상한 · 점 번호. 원천 server/areas/sim/behavior/strategy.ts.
 
 use common::policy::MediaLayerStrategy;
 
@@ -41,6 +41,12 @@ pub fn layer_points(strategy: MediaLayerStrategy, raw: &[[i64; TL_SLOTS]], cap_s
         }
     }
     out
+}
+
+pub fn auto_temporal(points: &[Point], layer: i8) -> Option<u8> {
+    let (s, t) = point_of(layer)?;
+    let above = points.iter().any(|q| point_of(q.layer).is_some_and(|(qs, qt)| qs == s && qt > t));
+    Some(if above { t } else { TL_TOP })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
