@@ -474,10 +474,11 @@ pub fn pli_burst(t: &Arc<PubTrack>) {
     }
 }
 
-pub fn twcc_in(tr: &Transport, seq: u16, at_us: i64) {
+pub fn twcc_in(tr: &Transport, seq: u16, at_us: i64, stream_ssrc: u32) {
     if let Ok(mut g) = tr.rtc.twcc_rx.lock() {
         g.record(seq, at_us);
     }
+    tr.rtc.media_ssrc.store(stream_ssrc, Ordering::Release);
 }
 
 pub fn sent_twcc(conn: &Transport, seq: u16, size: usize, now_us: u64, cluster: u32) {
@@ -599,19 +600,27 @@ fn uplink(w: &Worker, tr: &Arc<Transport>, ups: &[Arc<PubTrack>], now: u64, now_
         send_rtcp(w, tr, &build_remb(bps, &ssrcs));
     }
     if twcc != 0 && due(&tr.rtc.next_twcc, now, TWCC_MS) {
-        let media_ssrc = ups.first().map(|t| t.ssrc).unwrap_or(0);
-        loop {
-            let fb = match tr.rtc.twcc_rx.lock() {
-                Ok(mut g) if g.pending() => g.build(),
-                _ => None,
-            };
-            match fb {
-                Some(f) => send_rtcp(w, tr, &build_twcc(media_ssrc, &f)),
-                None => break,
-            }
+        for p in twcc_feedbacks(tr) {
+            send_rtcp(w, tr, &p);
         }
     }
     let _ = now_us;
+}
+
+fn twcc_feedbacks(tr: &Transport) -> Vec<Vec<u8>> {
+    let media_ssrc = tr.rtc.media_ssrc.load(Ordering::Acquire);
+    let mut out = Vec::new();
+    loop {
+        let fb = match tr.rtc.twcc_rx.lock() {
+            Ok(mut g) if g.pending() => g.build(),
+            _ => None,
+        };
+        match fb {
+            Some(f) => out.push(build_twcc(media_ssrc, &f)),
+            None => break,
+        }
+    }
+    out
 }
 
 pub fn on_rtcp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: &[u8]) {
@@ -931,6 +940,21 @@ mod tests {
         assert_eq!(arr.len(), 4);
         assert!(arr[2].is_none());
         assert_eq!(arr[1].unwrap() - arr[0].unwrap(), 20_000);
+    }
+
+    #[test]
+    fn twcc_media_ssrc_is_the_stream_that_last_sent() {
+        let tr = Transport::new(1, "u", "", crate::link::Role::Both, 0, false);
+        let media = |p: &[u8]| u32::from_be_bytes([p[8], p[9], p[10], p[11]]);
+        twcc_in(&tr, 10, 1_000_000, 900);
+        twcc_in(&tr, 11, 1_020_000, 4_000_000_000);
+        let fb = twcc_feedbacks(&tr);
+        assert_eq!(fb.len(), 1);
+        assert_eq!(media(&fb[0]), 4_000_000_000, "S-sym-IMPL-RTCP-TERMINATE-15① the media SSRC is the stream of the last received packet, not the smallest uplink SSRC");
+        twcc_in(&tr, 12, 1_040_000, 900);
+        let fb = twcc_feedbacks(&tr);
+        assert_eq!(media(&fb[0]), 900, "S-sym-IMPL-RTCP-TERMINATE-15② it follows the stream that is sending now");
+        assert!(twcc_feedbacks(&tr).is_empty());
     }
 
     #[test]
