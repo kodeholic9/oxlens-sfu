@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:TRN.frame.WS · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! 전송 바깥층 — `http://` · `ws://` 는 TCP 그대로, `https://` · `wss://` 는 rustls(ring · tls12 — hub 와 같은 계열 · context 202611/20261108d E2).
 //! 뿌리 인증서는 기본 webpki 뿌리 · 앱이 `Config::tls_root_pem` 을 주면 그것만 믿는다(같은 망 hub 의 사설 CA).
 

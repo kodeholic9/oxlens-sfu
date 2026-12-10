@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-RAW · SDK:RULE-PLAT-REC-PART · model: claude-opus-5-5
 //! 녹음 원시 기록 실측(context 202611/20261109c M6 · M8 · M9 · M10) — 서버 없이 합성 RTP 를 기록기와 같은 쓰기 경로(MCAP · 청크 · 시간으로 닫기)로 쓴다.
 //! 시각은 합성(미디어 시간)이다 — 60초 분량을 될 수 있는 대로 빨리 써서 「미디어 1초당 비용」을 잰다.
 //!

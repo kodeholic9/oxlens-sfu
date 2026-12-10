@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! 1층 — 생성 상태기 Rust 판 ≡ TS 판(202611/20261106c A4).
 //! 벡터(tests/vectors/*.json)는 규격 짓기의 재생 시험이 TS 판 생성 코드에 넣은 호출과 그 결과다(context/spec 의 tools/vectors.mts · npm run sync:peer 가 옮긴다).
 //! 같은 호출을 Rust 판에 넣어 결과(라벨 · 다음 상태 · 보낸 것 · 효과 · 이음매 · 타이머)가 같은지 본다 — 기대값을 손으로 쓰지 않는다.

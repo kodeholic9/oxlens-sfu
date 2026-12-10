@@ -4,7 +4,6 @@
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
 
-/// 값 이름 Part
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
@@ -23,7 +22,6 @@ impl Part {
     }
 }
 
-/// 값 이름 PcMode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PcMode {
@@ -40,7 +38,6 @@ impl PcMode {
     }
 }
 
-/// 값 이름 RoomEv
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RoomEv {
@@ -57,7 +54,6 @@ impl RoomEv {
     }
 }
 
-/// 값 이름 RoomSt
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RoomSt {
@@ -76,7 +72,6 @@ impl RoomSt {
     }
 }
 
-/// 값 묶음 — 원천에 이름이 없어 쓰인 자리 이름을 붙였다
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DeltaMsgT {
@@ -95,7 +90,6 @@ impl DeltaMsgT {
     }
 }
 
-/// 이 영역의 효과(앱 알림 등)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fx {
@@ -118,7 +112,6 @@ impl Fx {
     }
 }
 
-/// 다른 영역으로 건너가는 효과(이음매)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SeamFx {
@@ -152,7 +145,6 @@ impl SeamFx {
     }
 }
 
-/// 타이머
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TimerName {}
@@ -167,7 +159,6 @@ impl TimerName {
     }
 }
 
-/// 레코드 — 모형 자리(열쇠)를 문자열로 넓힌 것 · 차례 고정
 pub type Rec<V> = std::collections::BTreeMap<String, V>;
 fn rec<V: Clone>(kv: &[(&str, V)]) -> Rec<V> {
     kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
@@ -236,38 +227,25 @@ pub struct SnapshotMsg {
     pub version: SnapshotMsgVersion,
 }
 
-/// 클라 상태 — 원천 ROOM K
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct St {
-    /// ★그 방이 붙은 미디어 서버 — 입장 응답 server_config.sfu_id(0 = 아직) · 같은 방의 SUB · TRK · FLR 은 사본 없이 이것으로 서버를 안다(202610/20261013a 축 B)
     pub sfu: i64,
-    /// 방 상태(§[RULE-ROOM-STATES])
     pub rs: RoomSt,
-    /// 보관본의 version.seq — 이 번호의 내용을 들고 있다(§[RULE-ROOM-VERSION-CLIENT-RULES])
     pub cseq: i64,
-    /// 보관본의 version.epoch — 이 기동의 내용이다(0 = 보관본 없음 · 규칙 1)
     pub cepoch: i64,
-    /// 그 방 재동기(GET /rooms)가 진행 중이다(§[RULE-ROOM-TIMERS-MEDIA] 재동기 in-flight)
     pub rsync: bool,
-    /// 재동기 중에 버린 델타의 가장 큰 seq — 응답이 이보다 낮으면 따라잡지 못한 것이다(DEV-ROOM-INFLIGHT-AHEAD)
     pub ahead: i64,
-    /// 4009 를 받아 retry_after_ms 를 기다린다(§[ROOM.C.JOINING] 6)
     pub retry: bool,
-    /// 입장 요청이 나가 있는 동안 앱이 나가려 했다 — 응답을 기다렸다가 성공이면 ROOM_LEAVE 를 보낸다(DEV-ROOM-LEAVE-WHILE-JOINING)
     pub quit: bool,
-    /// 재구축이 다시 들어갈 방이다 — 내릴 때 들어가 있었거나 들어가려던 방(DEV-ROOM-REJOIN-LIST · 원칙 ①)
     pub rejoin: bool,
-    /// 마지막으로 안 그 방 입장의 join_id(§[RULE-ROOM-JOIN-ID] — 모형은 세대 수 · 0 = 모름) — 재구축의 다시 입장이 갈아 끼울 값으로 싣는다(§[RULE-ROOM-JOIN-REPLACE])
     pub jid: i64,
-    /// jid 가 서버의 지금 입장이다 — 입장 응답을 받았다 · 입장 요청을 보내면 거짓(그 요청이 값을 바꿨을 수 있다) · 퇴장이 그 값을 싣는다(거짓이면 비운다 — §[RULE-ROOM-LEAVE-FORM])
     pub jsure: bool,
 }
 pub fn initial() -> St {
     St { sfu: 0, rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, quit: false, rejoin: false, jid: 0, jsure: false }
 }
 
-/// 이 상태기가 내는 것
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -299,7 +277,6 @@ impl Tx {
         }
     }
 }
-/// 다른 영역으로 — 받는 영역(to) · 받는 개체(at: all = 그 영역 개체 전부 · self = 같은 개체 · sameServer · sameRoom)
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Seam {
@@ -307,7 +284,6 @@ pub struct Seam {
     pub to: &'static str,
     pub at: &'static str,
 }
-/// 한 걸음의 결과 — label 은 원천의 동작 라벨
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Step {
@@ -319,18 +295,13 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-/// 이음매 — (효과, 받는 영역, 받는 절차) · 위가 정한다(IR seams)
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::aff_down, "AFF", &["CDown"]), (SeamFx::aff_implicit, "AFF", &["CImplicit"]), (SeamFx::aff_join_failed, "AFF", &["CJoinFailed"]), (SeamFx::aff_leave, "AFF", &["CLeft"]), (SeamFx::floor_join, "FLR", &["CJoin"]), (SeamFx::floor_leave, "FLR", &["CLeave"]), (SeamFx::link_epoch_changed, "LINK", &["CEpochChanged"]), (SeamFx::link_room_left, "LINK", &["CRoomLeft"]), (SeamFx::link_server_ice, "LINK", &["CServerIce"]), (SeamFx::link_table, "LINK", &["CTableCarried"]), (SeamFx::pub_room_gone, "PUB", &["CRoomGone"]), (SeamFx::pub_room_left, "PUB", &["CRoomGone"]), (SeamFx::ready_tracks, "SUB", &["CReady"]), (SeamFx::room_sub_rooms, "ROOM", &["CSubRooms"]), (SeamFx::sdp_rebuild, "LINK", &["CRenego"]), (SeamFx::store_drop, "TRK", &["CStoreDrop"]), (SeamFx::sub_drop, "SUB", &["CDropRoom"]), (SeamFx::trk_delta, "TRK", &["CTrackEvent", "CTrackState"]), (SeamFx::trk_snapshot, "TRK", &["CSnapshot"])];
-/// 이음매가 부르는 입구 — (입구, 부르는 절차) · 아래가 넣는 사건이 아니다
 pub const REACTS: &[(&str, &[&str])] = &[("sub_rooms", &["ROOM:room.sub_rooms"]), ("down_all", &["SES:rooms.down_all", "LINK:store.drop_server"]), ("close_all", &["SES:rooms.close_all"]), ("rejoin", &["SES:rooms.rejoin", "LINK:rooms.rejoin_server"]), ("resume_snap", &["SES:rooms.snapshot"])];
-/// 읽는 것 — (입구.인자, 읽는 다른 영역 칸) · 부르는 쪽이 넣는다
 pub const READS: &[(&str, &[&str])] = &[("join_res.pcm", &["SES.pcm"])];
 
-/// 원장 — 타이머(ms) · 원장에 값이 없으면 None
 pub fn timer_ms(t: TimerName) -> Option<i64> {
     match t {}
 }
-/// 원장 — 횟수
 #[allow(non_upper_case_globals)]
 pub mod counts {
     pub const BundleCap: i64 = 128;
@@ -354,13 +325,11 @@ fn done(prev: &St, s: St, label: &'static str, out: Vec<Tx>, fx: Vec<Fx>, seams:
     Step { s, label, out, fx, seams, start }
 }
 
-/// 지금 돌아야 하는 타이머 — 원천 timer(…).armed
 pub fn armed(s: &St) -> Vec<TimerName> {
     let mut on = Vec::new();
     on
 }
 
-/// 앱이 방에 들어가려 한다(§[ROOM.C.NONE.join]) (앱: 앱이 방에 들어가려 한다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn join(s: &St) -> Option<Step> {
     if !(s.rs == RoomSt::NONE) {
         return None;
@@ -368,7 +337,6 @@ pub fn join(s: &St) -> Option<Step> {
     Some(done(s, St { rs: RoomSt::JOINING, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, quit: false, jid: if s.rejoin { s.jid } else { 0 }, jsure: false, ..s.clone() }, "ROOM.C.NONE.join", vec![Tx::RoomJoin { join_id: if s.rejoin { s.jid } else { 0 } }], vec![], vec![], vec![]))
 }
 
-/// ROOM_JOIN 응답을 받았다(§[ROOM.C.JOINING.join_ok] · §[ROOM.C.JOINING]) (받음: ROOM_JOIN) — 받는 상태 밖이면 None(사건이 없던 것) · 읽는 것: pcm = SES.pcm
 pub fn join_res(s: &St, m: &JoinResMsg, pcm: PcMode) -> Option<Step> {
     if !(s.rs == RoomSt::JOINING) {
         return None;
@@ -394,7 +362,6 @@ pub fn join_res(s: &St, m: &JoinResMsg, pcm: PcMode) -> Option<Step> {
     Some(done(s, St { rs: RoomSt::NONE, jid: 0, ..s.clone() }, "ROOM.C.JOINING.join_fail", vec![], vec![Fx::app_join_failed], vec![Seam { fx: SeamFx::aff_join_failed, to: "AFF", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]))
 }
 
-/// 4009 의 retry_after_ms 하한이 지났다(서버가 준 값 — 원장 시한이 아니다) (바깥: 4009 의 retry_after_ms 하한이 지났다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn retry_due(s: &St) -> Option<Step> {
     if !(s.rs == RoomSt::JOINING && s.retry) {
         return None;
@@ -402,7 +369,6 @@ pub fn retry_due(s: &St) -> Option<Step> {
     Some(done(s, St { retry: false, ..s.clone() }, "ROOM.C.JOINING.retry_join", vec![Tx::RoomJoin { join_id: s.jid }], vec![], vec![], vec![]))
 }
 
-/// 앱이 나가려 한다(§[ROOM.C.JOINED.leave]) · JOINING 이면 4009 대기를 멈춘다 (앱: 앱이 방을 나가려 한다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn leave(s: &St) -> Option<Step> {
     if !(s.rs == RoomSt::JOINED || s.rs == RoomSt::JOINING && !s.quit || s.rs == RoomSt::NONE && s.rejoin) {
         return None;
@@ -419,7 +385,6 @@ pub fn leave(s: &St) -> Option<Step> {
     Some(done(s, St { rs: RoomSt::LEAVING, rsync: false, ahead: 0, ..s.clone() }, "ROOM.C.JOINED.leave", vec![Tx::RoomLeave { join_id: s.jid }], vec![Fx::http_abandon], vec![Seam { fx: SeamFx::floor_leave, to: "FLR", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }, Seam { fx: SeamFx::pub_room_left, to: "PUB", at: "sameRoom" }], vec![]))
 }
 
-/// ROOM_LEAVE 응답을 받았다(§[RULE-ROOM-LEAVE-RES]) (받음: ROOM_LEAVE)
 pub fn leave_res(s: &St, m: &LeaveResMsg) -> Step {
     if s.rs != RoomSt::LEAVING {
         return done(s, s.clone(), "ROOM.C.any.leave_res_stale", vec![], vec![], vec![], vec![]);
@@ -430,7 +395,6 @@ pub fn leave_res(s: &St, m: &LeaveResMsg) -> Step {
     done(s, St { rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.LEAVING.leave_fail", vec![], vec![Fx::app_left], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![])
 }
 
-/// version 을 실은 통지를 받았다 — ACK · 판정(§[RULE-ROOM-VERSION-CLIENT-RULES] 규칙 3~5) · 반영(§[RULE-ROOM-NOTE-ORDER]) (받음: PARTICIPANT_EVENT · PARTICIPANT_STATE · TRACK_EVENT · TRACK_STATE)
 pub fn delta(s: &St, m: &DeltaMsg, bare: bool) -> Step {
     if s.rs != RoomSt::JOINED {
         return done(s, s.clone(), "ROOM.C.any.delta_not_joined", vec![], vec![], vec![], vec![]);
@@ -456,7 +420,6 @@ pub fn delta(s: &St, m: &DeltaMsg, bare: bool) -> Step {
     done(s, St { rsync: true, ..s.clone() }, "ROOM.C.JOINED.delta_gap", vec![Tx::GetRoom { tracks: 1 }], vec![], vec![], vec![])
 }
 
-/// ROOM_EVENT 를 받았다 — version 없음 · 견주지 않는다(§[RULE-ROOM-NOTE-ORDER] · §[RULE-ROOM-VERSION-CLIENT-RULES] 종결) (받음: ROOM_EVENT)
 pub fn room_event(s: &St, m: &RoomEventMsg) -> Step {
     if s.rs != RoomSt::JOINED {
         return done(s, s.clone(), "ROOM.C.any.room_event_not_joined", vec![], vec![], vec![], vec![]);
@@ -470,7 +433,6 @@ pub fn room_event(s: &St, m: &RoomEventMsg) -> Step {
     done(s, St { rsync: true, ..s.clone() }, "ROOM.C.JOINED.sync_required", vec![Tx::GetRoom { tracks: 1 }], vec![], vec![], vec![])
 }
 
-/// GET /rooms/{room_id}?tracks=1 응답을 받았다(§[ROOM.C.JOINED] 3 · §[ROOM.http.GET_ROOM] · §[RULE-ROOM-VERSION-CLIENT-RULES] 규칙 2) (받음: GET_ROOM)
 pub fn snapshot(s: &St, m: &SnapshotMsg) -> Step {
     if s.rs != RoomSt::JOINED || !s.rsync {
         return done(s, s.clone(), "ROOM.C.any.snapshot_stale", vec![], vec![], vec![], vec![]);
@@ -487,7 +449,6 @@ pub fn snapshot(s: &St, m: &SnapshotMsg) -> Step {
     done(s, St { cseq: m.version.seq, rsync: false, ahead: 0, ..s.clone() }, "ROOM.C.JOINED.snapshot", vec![], vec![Fx::app_members], vec![Seam { fx: SeamFx::trk_snapshot, to: "TRK", at: "self" }, Seam { fx: SeamFx::sdp_rebuild, to: "LINK", at: "sameServer" }, Seam { fx: SeamFx::ready_tracks, to: "SUB", at: "self" }], vec![])
 }
 
-/// 같은 서버 방의 입장 응답이 왔다 — 응답 affiliation.sub_rooms 가 그 서버의 진실이다(RULE-ROOM-JOIN-PROC) · listed = 이 방이 그 목록에 있다
 pub fn sub_rooms(s: &St, listed: bool) -> Step {
     if s.rs == RoomSt::JOINED && !listed {
         return done(s, St { rs: RoomSt::JOINING, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.JOINED.not_in_sub_rooms", vec![Tx::RoomJoin { join_id: 0 }], vec![Fx::http_abandon], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::floor_leave, to: "FLR", at: "self" }, Seam { fx: SeamFx::aff_down, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }, Seam { fx: SeamFx::pub_room_gone, to: "PUB", at: "sameRoom" }], vec![]);
@@ -495,7 +456,6 @@ pub fn sub_rooms(s: &St, listed: bool) -> Step {
     done(s, s.clone(), "ROOM.C.any.sub_rooms_ok", vec![], vec![], vec![], vec![])
 }
 
-/// 재구축으로 방을 내린다 — 세션 전체면 전부 · 그 서버면 그 서버 방(§[RULE-SES-REBUILD] 2 · RULE-LINK-RECOVERY-REBUILD)
 pub fn down_all(s: &St) -> Step {
     if s.rs == RoomSt::LEAVING {
         return done(s, St { rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, rejoin: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.LEAVING.down", vec![], vec![Fx::http_abandon, Fx::ws_abandon, Fx::app_left], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }], vec![]);
@@ -506,7 +466,6 @@ pub fn down_all(s: &St) -> Step {
     done(s, St { rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, rejoin: s.rs == RoomSt::JOINED || s.rs == RoomSt::JOINING, ..s.clone() }, "ROOM.C.any.down", vec![], vec![Fx::http_abandon, Fx::ws_abandon], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::aff_down, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }], vec![])
 }
 
-/// 응답 없이 버려진 입장 · 퇴장 요청 — 상태를 맞추고 앱에 알린다(§[RULE-TRN-REQ-ABANDON]) (바깥: 그 방의 입장 · 퇴장 요청이 기한(T-req)을 넘겼다 — 응답 없이 버린다(운반 · RULE-TRN-REQ-LIFE 5)) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn req_expired(s: &St) -> Option<Step> {
     if !(s.rs == RoomSt::JOINING && !s.retry || s.rs == RoomSt::LEAVING) {
         return None;
@@ -520,12 +479,10 @@ pub fn req_expired(s: &St) -> Option<Step> {
     Some(done(s, St { rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.LEAVING.expired", vec![Tx::RoomLeave { join_id: if s.jsure { s.jid } else { 0 } }], vec![Fx::ws_abandon, Fx::app_left], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]))
 }
 
-/// 세션이 끝났다 — 방을 전부 내리고 다시 들어갈 방 표시를 지운다(DEV-SES-FRESH-REJOIN · 앱이 다시 들어간다)
 pub fn close_all(s: &St) -> Step {
     done(s, St { rs: RoomSt::NONE, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, rejoin: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.any.close_all", vec![], vec![Fx::http_abandon, Fx::ws_abandon], vec![Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }], vec![])
 }
 
-/// 재구축 — 내렸던 방에 다시 들어간다(§[RULE-SES-REBUILD] 3 · RULE-LINK-RECOVERY-REBUILD) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn rejoin(s: &St) -> Option<Step> {
     if !(s.rs == RoomSt::NONE && s.rejoin) {
         return None;
@@ -533,7 +490,6 @@ pub fn rejoin(s: &St) -> Option<Step> {
     Some(done(s, St { rs: RoomSt::JOINING, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, rejoin: false, jsure: false, ..s.clone() }, "ROOM.C.NONE.rejoin", vec![Tx::RoomJoin { join_id: s.jid }], vec![], vec![], vec![]))
 }
 
-/// RESUME 성공 — 응답 스냅샷으로 방 보관본을 다시 맞춘다(§[RULE-SES-RES-RESUME-OK] 1 · 2 ②) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn resume_snap(s: &St, present: bool, seq: i64, epoch: i64) -> Option<Step> {
     if !(s.rs == RoomSt::JOINED) {
         return None;
@@ -547,7 +503,6 @@ pub fn resume_snap(s: &St, present: bool, seq: i64, epoch: i64) -> Option<Step> 
     Some(done(s, St { cseq: seq, ..s.clone() }, "ROOM.C.JOINED.resume_snapshot", vec![], vec![Fx::app_members], vec![Seam { fx: SeamFx::trk_snapshot, to: "TRK", at: "self" }, Seam { fx: SeamFx::link_table, to: "LINK", at: "sameServer" }], vec![]))
 }
 
-/// 벡터 시험 — TS 판 입구 이름과 JSON 인자로 부른다(oxpeer 1층 · TS 판 재생이 찾은 호출을 Rust 판에 넣어 맞댄다)
 #[cfg(feature = "serde")]
 pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<Step>, String> {
     fn arg<T: serde::de::DeserializeOwned>(a: &[serde_json::Value], i: usize) -> Result<T, String> {

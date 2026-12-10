@@ -3,7 +3,6 @@
 // 집행은 부르는 쪽 몫이다 — out(DC 로 보낼 것) · ack(ACK 으로 답할 것) · fx(마이크 · 화면 · 앱 알림) · start(다시 걸 타이머). armed() 밖의 타이머는 멈춘다.
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
 
-/// 클라 상태(6.2.4)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CState {
@@ -23,7 +22,6 @@ impl CState {
     }
 }
 
-/// queued 세부
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CSub {
@@ -41,7 +39,6 @@ impl CSub {
     }
 }
 
-/// 효과(마이크 · 화면 · 앱 알림)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fx {
@@ -71,7 +68,6 @@ impl Fx {
     }
 }
 
-/// 타이머
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TimerName {
@@ -90,7 +86,6 @@ impl TimerName {
     }
 }
 
-/// ACK 으로 답하는 메시지
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AckOf {
@@ -108,36 +103,22 @@ impl AckOf {
     }
 }
 
-/// 클라 상태 — 원천 Cl(areas/flr/model/state.ts)
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cl {
-    /// 클라 상태(6.2.4)
     pub cs: CState,
-    /// queued 세부
     pub sub: CSub,
-    /// 사용자가 말하려 한다
     pub want: bool,
-    /// T101(REQUEST 재전송) 횟수
     pub c101: i64,
-    /// T100(RELEASE 재전송) 횟수
     pub c100: i64,
-    /// T104(순번 질의 재전송) 횟수
     pub c104: i64,
-    /// 누름 횟수 — 검사 상한(MaxPress)용
     pub presses: i64,
-    /// 요청에 실은 우선순위
     pub prio: i64,
-    /// 허가된 시간(초)
     pub grant: i64,
-    /// 허가된 우선순위 — 받은 GRANTED 의 값(연:RULE-FLR-PROC-GRANTED 1 · 연:RULE-FLR-PROC-PERM-GRANTED 2)
     pub gprio: i64,
-    /// 이 방이 발행 방인가(전환 응답을 받았다)
     #[cfg_attr(feature = "serde", serde(rename = "isPub"))]
     pub is_pub: bool,
-    /// 방을 나갔다
     pub left: bool,
-    /// 화자 표시 — 화면에 보이는 화자(내가 말하는 중이면 없음)
     pub shown: Option<String>,
 }
 pub fn initial() -> Cl {
@@ -147,7 +128,6 @@ pub fn initial() -> Cl {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxTaken {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub speaker: String,
@@ -159,7 +139,6 @@ pub struct RxTaken {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxIdle {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))] pub prev: Option<String>,
@@ -169,7 +148,6 @@ pub struct RxIdle {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxRevoke {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub cause: i64,
@@ -179,7 +157,6 @@ pub struct RxRevoke {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxGranted {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub priority: i64,
@@ -190,7 +167,6 @@ pub struct RxGranted {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxDeny {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub cause: i64,
@@ -207,7 +183,6 @@ pub struct RxQinfoInfo {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxQinfo {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub info: RxQinfoInfo,
@@ -216,13 +191,11 @@ pub struct RxQinfo {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RxAck {
-    /// 머리의 A 비트 — 서야 ACK 으로 답한다
     #[cfg_attr(feature = "serde", serde(default))]
     pub ack: bool,
     pub of: i64,
 }
 
-/// 서버 → 클라 메시지(wire 이름 · 방 칸은 입구가 거른다)
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "t"))]
@@ -242,7 +215,6 @@ pub enum Rx {
     #[cfg_attr(feature = "serde", serde(rename = "ACK"))]
     Ack(RxAck),
 }
-/// 클라 → 서버 메시지(이 상태기가 내는 것)
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -266,7 +238,6 @@ pub struct Ack {
     pub of: AckOf,
 }
 
-/// 한 걸음의 결과 — label 은 원천의 동작 라벨(연동규격서 FLR.C.…)
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Step {
@@ -278,11 +249,9 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-/// 원장 — 타이머(ms)
 pub fn timer_ms(t: TimerName) -> i64 {
     match t { TimerName::T101 => 500, TimerName::T100 => 500, TimerName::T104 => 500, TimerName::T132 => 2000, }
 }
-/// 원장 — 재전송 횟수
 #[allow(non_upper_case_globals)]
 pub mod counts {
     pub const C101: i64 = 3;
@@ -300,7 +269,6 @@ fn done(prev: &Cl, s: Cl, label: &'static str, out: Vec<Tx>, ack: Vec<Ack>, fx: 
     Step { s, label, out, ack, fx, start }
 }
 
-/// 지금 돌아야 하는 타이머 — 원천 timer(…).armed
 pub fn armed(s: &Cl) -> Vec<TimerName> {
     let mut on = Vec::new();
     if s.cs == CState::PREQ {
@@ -318,10 +286,8 @@ pub fn armed(s: &Cl) -> Vec<TimerName> {
     on
 }
 
-/// 원천 절차 → 입구 이름 — 다른 영역의 이음매가 부르는 입구를 찾을 때(위 IR seams 의 react 는 절차 이름이다)
 pub const PROC_ENTRY: &[(&str, &str)] = &[("CPress", "press"), ("CRelease", "release"), ("CIntent", "intent"), ("CQpos", "queue_position"), ("CRtpTx", "rtp_tx"), ("CRtpRx", "rtp_rx"), ("CPubSel", "pub_select"), ("CAway", "pub_away"), ("CLeave", "leave"), ("CJoin", "join"), ("CDown", "down"), ("CDcDown", "dc_down"), ("CDcUp", "dc_up")];
 
-/// 누름
 pub fn press(s: &Cl, p: i64) -> Step {
     if s.cs == CState::NOPERM {
         return done(s, Cl { cs: CState::PREQ, want: true, presses: s.presses + 1, prio: p, c101: 1, ..s.clone() }, "FLR.C.NOPERM.press", vec![Tx::Request { priority: Some(p) }], vec![], vec![], vec![TimerName::T101]);
@@ -329,7 +295,6 @@ pub fn press(s: &Cl, p: i64) -> Step {
     done(s, s.clone(), "FLR.C.any.press_drop", vec![], vec![], vec![], vec![])
 }
 
-/// 뗌 — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn release(s: &Cl) -> Option<Step> {
     if !(s.cs == CState::PREQ || s.cs == CState::PERM || s.cs == CState::QUEUED) {
         return None;
@@ -343,7 +308,6 @@ pub fn release(s: &Cl) -> Option<Step> {
     Some(done(s, Cl { cs: CState::PREL, want: false, c100: 1, ..s.clone() }, "FLR.C.QUEUED.release", vec![Tx::Release], vec![], vec![], vec![TimerName::T100]))
 }
 
-/// 승계 허가 뒤 발언 의지 표시 — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn intent(s: &Cl) -> Option<Step> {
     if !(s.cs == CState::QUEUED && s.sub == CSub::GRANTED) {
         return None;
@@ -351,7 +315,6 @@ pub fn intent(s: &Cl) -> Option<Step> {
     Some(done(s, Cl { cs: CState::PERM, shown: None, ..s.clone() }, "FLR.C.QUEUED.intent", vec![], vec![], vec![Fx::mic_open], vec![]))
 }
 
-/// 앱이 순번을 묻는다 — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn queue_position(s: &Cl) -> Option<Step> {
     if !(s.cs == CState::QUEUED && s.sub == CSub::WAIT) {
         return None;
@@ -359,12 +322,10 @@ pub fn queue_position(s: &Cl) -> Option<Step> {
     Some(done(s, Cl { sub: CSub::QUERY, c104: 1, ..s.clone() }, "FLR.C.QUEUED.qpos", vec![Tx::QposReq], vec![], vec![], vec![TimerName::T104]))
 }
 
-/// 보낸다
 pub fn rtp_tx(s: &Cl) -> Step {
     done(s, s.clone(), "FLR.C.PERM.rtp_tx", vec![], vec![], vec![], vec![])
 }
 
-/// 남의 목소리가 닿는다
 pub fn rtp_rx(s: &Cl) -> Step {
     if s.cs == CState::NOPERM {
         return done(s, s.clone(), "FLR.C.NOPERM.rtp_rx", vec![], vec![], vec![Fx::media_render], vec![]);
@@ -381,42 +342,34 @@ pub fn rtp_rx(s: &Cl) -> Step {
     done(s, s.clone(), "FLR.C.QUEUED.rtp_rx", vec![], vec![], vec![Fx::media_render], vec![])
 }
 
-/// WS AFFILIATION{pub_select}
 pub fn pub_select(s: &Cl) -> Step {
     done(s, Cl { is_pub: true, ..s.clone() }, "FLR.C.any.pub_select", vec![], vec![], vec![], vec![])
 }
 
-/// 발행 방을 떠난다
 pub fn pub_away(s: &Cl) -> Step {
     done(s, Cl { cs: CState::NOPERM, want: false, is_pub: false, ..s.clone() }, "FLR.C.any.pub_away", vec![], vec![], vec![Fx::mic_close], vec![])
 }
 
-/// WS ROOM_LEAVE — 방을 떠난다
 pub fn leave(s: &Cl) -> Step {
     done(s, Cl { cs: CState::NOPERM, want: false, is_pub: false, shown: None, left: true, ..s.clone() }, "FLR.C.any.leave", vec![], vec![], vec![Fx::mic_close], vec![])
 }
 
-/// WS ROOM_JOIN — 방에 든다
 pub fn join(s: &Cl) -> Step {
     done(s, Cl { sub: CSub::WAIT, want: false, prio: 0, grant: 0, gprio: 0, is_pub: false, shown: None, left: false, ..s.clone() }, "FLR.C.any.join", vec![], vec![], vec![], vec![])
 }
 
-/// 재구축으로 그 방 발언권을 내린다(세션 전체 · 그 서버)
 pub fn down(s: &Cl) -> Step {
     done(s, Cl { cs: CState::NOPERM, want: false, is_pub: false, shown: None, ..s.clone() }, "FLR.C.any.down", vec![], vec![], vec![Fx::app_speaker_none, Fx::mic_close], vec![])
 }
 
-/// DC 만 끊김
 pub fn dc_down(s: &Cl) -> Step {
     done(s, s.clone(), "FLR.C.any.dc_down", vec![], vec![], vec![Fx::app_floor_unreliable], vec![])
 }
 
-/// DC 다시 열림
 pub fn dc_up(s: &Cl) -> Step {
     done(s, s.clone(), "FLR.C.any.dc_reopen", vec![], vec![], vec![Fx::app_floor_reliable], vec![])
 }
 
-/// 타이머 만료 — 돌고 있지 않은 타이머면 None(부르는 쪽이 멈췄어야 한다)
 pub fn expire(s: &Cl, t: TimerName) -> Option<Step> {
     if !armed(s).contains(&t) {
         return None;
@@ -446,7 +399,6 @@ pub fn expire(s: &Cl, t: TimerName) -> Option<Step> {
     }
 }
 
-/// 서버 → 클라 사건 — 상태 × 사건 표(원문 6.2.4) · 표에 없는 칸은 other(6.2.4.1)
 pub fn receive(s: &Cl, msg: &Rx) -> Step {
     match s.cs {
         CState::NOPERM => match msg {
@@ -555,7 +507,6 @@ pub fn receive(s: &Cl, msg: &Rx) -> Step {
     }
 }
 
-/// MBCP 메시지(종류 · A 비트 · TLV) → (방, 받은 메시지) — 방(관문 칸)이 없거나 · 필수 칸이 없거나 · 클라가 받지 않는 종류면 None(받는 쪽은 조용히 버린다)
 pub fn rx_from_tlv(msg_type: u8, ack: bool, tlvs: &[(u8, Vec<u8>)]) -> Option<(String, Rx)> {
     let get = |id: u8| tlvs.iter().find(|(i, _)| *i == id).map(|(_, v)| v.as_slice());
     match msg_type {
@@ -606,7 +557,6 @@ pub fn rx_from_tlv(msg_type: u8, ack: bool, tlvs: &[(u8, Vec<u8>)]) -> Option<(S
     }
 }
 
-/// 보낼 메시지 → MBCP(종류 · A 비트 · TLV) — 방(관문 칸)을 싣는다 · 필수 칸 차례대로 · 선택 칸은 있을 때만 뒤에
 pub fn tx_to_tlv(tx: &Tx, room: &str) -> (u8, bool, Vec<(u8, Vec<u8>)>) {
     match tx {
         Tx::Request { priority } => {
@@ -627,13 +577,11 @@ pub fn tx_to_tlv(tx: &Tx, room: &str) -> (u8, bool, Vec<(u8, Vec<u8>)>) {
     }
 }
 
-/// ACK 으로 답한다 → MBCP — of 의 종류 번호 · 방
 pub fn ack_to_tlv(a: &Ack, room: &str) -> (u8, bool, Vec<(u8, Vec<u8>)>) {
     let of: i64 = match a.of { AckOf::TAKEN => 2, AckOf::GRANTED => 1, AckOf::DENY => 3, };
     (10, false, vec![(12, vec![of as u8, 0]), (29, room.as_bytes().to_vec())])
 }
 
-/// 벡터 시험 — TS 판 입구 이름과 JSON 인자로 부른다(oxpeer 1층 · TS 판 재생이 찾은 호출을 Rust 판에 넣어 맞댄다)
 #[cfg(feature = "serde")]
 pub fn call_json(entry: &str, s: &Cl, a: &[serde_json::Value]) -> Result<Option<Step>, String> {
     fn arg<T: serde::de::DeserializeOwned>(a: &[serde_json::Value], i: usize) -> Result<T, String> {

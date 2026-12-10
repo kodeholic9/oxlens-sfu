@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-TAP · SDK:RULE-PLAT-REC-PIPE · model: claude-opus-5-5
 //! 1층 시험 재료 — 레코드열 짓기(정리층 출구 레코드 · 제어 레코드). oxpeer · oxtapd 시험이 함께 쓴다(기능 `testkit`).
 
 use std::path::PathBuf;

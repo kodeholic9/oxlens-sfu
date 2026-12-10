@@ -4,7 +4,6 @@
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
 
-/// 값 이름 Conn
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Conn {
@@ -23,7 +22,6 @@ impl Conn {
     }
 }
 
-/// 값 이름 Part
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
@@ -42,7 +40,6 @@ impl Part {
     }
 }
 
-/// 값 이름 PcMode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PcMode {
@@ -59,7 +56,6 @@ impl PcMode {
     }
 }
 
-/// 값 이름 Sock
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Sock {
@@ -77,7 +73,6 @@ impl Sock {
     }
 }
 
-/// 값 이름 Token
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Token {
@@ -96,7 +91,6 @@ impl Token {
     }
 }
 
-/// 값 이름 Wait
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Wait {
@@ -114,7 +108,6 @@ impl Wait {
     }
 }
 
-/// 이 영역의 효과(앱 알림 등)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fx {
@@ -135,7 +128,6 @@ impl Fx {
     }
 }
 
-/// 다른 영역으로 건너가는 효과(이음매)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SeamFx {
@@ -159,7 +151,6 @@ impl SeamFx {
     }
 }
 
-/// 타이머
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TimerName {
@@ -179,7 +170,6 @@ impl TimerName {
     }
 }
 
-/// 레코드 — 모형 자리(열쇠)를 문자열로 넓힌 것 · 차례 고정
 pub type Rec<V> = std::collections::BTreeMap<String, V>;
 fn rec<V: Clone>(kv: &[(&str, V)]) -> Rec<V> {
     kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
@@ -202,45 +192,30 @@ pub struct ResumeResMsg {
     pub part: Part,
 }
 
-/// 클라 상태 — 원천 SES K
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct St {
-    /// 연결 상태(§[RULE-SES-CONN-DIAGRAM])
     pub cs: Conn,
-    /// 소켓
     pub sock: Sock,
-    /// 기다리는 응답
     pub wait: Wait,
-    /// 보관한 session_id — 0 이면 없다(BIND 응답이 준다 · §[SES.C.CONNECTING.bind_ok])
     pub sid: i64,
-    /// 이 소켓의 BIND 에 실은 session_id — 응답과 견준다(§[RULE-SES-RES-BIND-RES])
     pub sent: i64,
-    /// 끊긴 순간부터의 경과가 resume_window_ms 를 넘었다(§[RULE-SES-RES-OPEN] 2 · §[RULE-SES-BACKOFF-LADDER])
     pub late: bool,
-    /// 백오프 횟수(§[RULE-SES-BACKOFF-LADDER])
     pub tries: i64,
-    /// 하트비트가 돈다(§[SES.C.CONNECTING.bind_ok] 3)
     pub hb: bool,
-    /// 보관한 하트비트 주기(ms) — BIND 응답의 `heartbeat_interval`(§[SES.C.CONNECTING.bind_ok] 1) · 0 이면 아직 없다
     #[cfg_attr(feature = "serde", serde(rename = "hbMs"))]
     pub hb_ms: i64,
-    /// 보관한 재개 창(ms) — BIND 응답의 `resume_window_ms` · 끊긴 뒤 경과를 이것과 견준다(§[RULE-SES-RES-OPEN] 2)
     #[cfg_attr(feature = "serde", serde(rename = "winMs"))]
     pub win_ms: i64,
-    /// 앱이 준 토큰
     pub token: Token,
-    /// BIND 에 싣는 연결 모드 — ★브라우저 능력이라 클라가 안다 · 고르는 법은 원문이 정하지 않는다(RULE-LINK-SDP-1PC-MODE · 모르면 2pc)
     #[cfg_attr(feature = "serde", serde(rename = "pcAsk"))]
     pub pc_ask: PcMode,
-    /// ★세션 확정 연결 모드 — BIND 응답의 에코(RULE-SES-PC-MODE-SESSION) · 세션 안에서 바뀌지 않는다 · ROOM 이 사본 없이 읽는다(RULE-ROOM-JOIN-PC-MODE-CHECK)
     pub pcm: PcMode,
 }
 pub fn initial() -> St {
     St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, sid: 0, sent: 0, late: false, tries: 0, hb: false, hb_ms: 0, win_ms: 0, token: Token::VALID, pc_ask: PcMode::V2pc, pcm: PcMode::V2pc }
 }
 
-/// 이 상태기가 내는 것
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -276,7 +251,6 @@ impl Tx {
         }
     }
 }
-/// 다른 영역으로 — 받는 영역(to) · 받는 개체(at: all = 그 영역 개체 전부 · self = 같은 개체 · sameServer · sameRoom)
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Seam {
@@ -284,7 +258,6 @@ pub struct Seam {
     pub to: &'static str,
     pub at: &'static str,
 }
-/// 한 걸음의 결과 — label 은 원천의 동작 라벨
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Step {
@@ -296,23 +269,17 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-/// 이음매 — (효과, 받는 영역, 받는 절차) · 위가 정한다(IR seams)
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_down_all, "FLR", &["CDown"]), (SeamFx::media_close_all, "LINK", &["CCloseAll"]), (SeamFx::media_repair, "LINK", &["CRepair"]), (SeamFx::pub_reregister_all, "PUB", &["CReregister"]), (SeamFx::pub_resume_check, "PUB", &["CResumeCheck"]), (SeamFx::rooms_close_all, "ROOM", &["CCloseAll"]), (SeamFx::rooms_down_all, "ROOM", &["CDownAll"]), (SeamFx::rooms_rejoin, "ROOM", &["CRejoin"]), (SeamFx::rooms_snapshot, "ROOM", &["CResumeSnap"])];
-/// 이음매가 부르는 입구 — (입구, 부르는 절차) · 아래가 넣는 사건이 아니다
 pub const REACTS: &[(&str, &[&str])] = &[];
-/// 읽는 것 — (입구.인자, 읽는 다른 영역 칸) · 부르는 쪽이 넣는다
 pub const READS: &[(&str, &[&str])] = &[("bind_res.marked", &["ROOM.rejoin"]), ("resume_res.dead", &["LINK.assoc", "LINK.ice"]), ("drop.carry", &["ROOM.rs", "PUB.ps"])];
 
-/// 원장 — 타이머(ms) · 원장에 값이 없으면 None
 pub fn timer_ms(t: TimerName) -> Option<i64> {
     match t { TimerName::TBind => Some(10000), TimerName::TReq => Some(30000), TimerName::THb => Some(10000), TimerName::Backoff => None, TimerName::TStable => Some(10000), }
 }
-/// 원장 — 횟수
 #[allow(non_upper_case_globals)]
 pub mod counts {
     pub const CBackoff: i64 = 10;
 }
-/// 원장 — 사다리
 pub struct Ladder {
     pub name: &'static str,
     pub waits: &'static [i64],
@@ -331,7 +298,6 @@ fn done(prev: &St, s: St, label: &'static str, out: Vec<Tx>, fx: Vec<Fx>, seams:
     Step { s, label, out, fx, seams, start }
 }
 
-/// 지금 돌아야 하는 타이머 — 원천 timer(…).armed
 pub fn armed(s: &St) -> Vec<TimerName> {
     let mut on = Vec::new();
     if s.wait == Wait::BIND {
@@ -352,7 +318,6 @@ pub fn armed(s: &St) -> Vec<TimerName> {
     on
 }
 
-/// 앱이 접속을 요청했다(§[RULE-SES-DISC-CONNECT]) (앱: 앱이 접속을 요청했다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn connect(s: &St) -> Option<Step> {
     if !(s.cs == Conn::DISCONNECTED) {
         return None;
@@ -363,7 +328,6 @@ pub fn connect(s: &St) -> Option<Step> {
     Some(done(s, St { cs: Conn::CONNECTING, sock: Sock::OPENING, tries: 0, late: false, ..s.clone() }, "SES.C.DISCONNECTED.connect", vec![], vec![], vec![], vec![]))
 }
 
-/// 앱이 새 토큰을 줬다(§[RULE-SES-CONN-BIND-FAIL] 2 · §[RULE-SES-RES-BIND-RES] 1 의 요구에 답한다) (앱: 앱이 새 토큰을 줬다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn new_token(s: &St) -> Option<Step> {
     if !(s.cs == Conn::DISCONNECTED && s.token != Token::VALID) {
         return None;
@@ -371,7 +335,6 @@ pub fn new_token(s: &St) -> Option<Step> {
     Some(done(s, St { token: Token::VALID, ..s.clone() }, "SES.C.DISCONNECTED.new_token", vec![], vec![], vec![], vec![]))
 }
 
-/// 소켓이 열렸다(§[SES.C.CONNECTING.open] · §[RULE-SES-RES-OPEN]) (바깥: 소켓이 열렸다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn sock_open(s: &St) -> Option<Step> {
     if !(s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) {
         return None;
@@ -385,7 +348,6 @@ pub fn sock_open(s: &St) -> Option<Step> {
     Some(done(s, St { sock: Sock::OPEN, wait: Wait::BIND, sent: s.sid, ..s.clone() }, "SES.C.RESUMING.open", vec![Tx::Bind { token: s.token, pc_mode: s.pc_ask, session_id: Some(s.sid) }], vec![], vec![], vec![]))
 }
 
-/// BIND 응답을 받았다(§[SES.C.CONNECTING.bind_ok] · §[RULE-SES-CONN-BIND-FAIL] · §[RULE-SES-RES-BIND-RES]) (받음: BIND) — 받는 상태 밖이면 None(사건이 없던 것) · 읽는 것: marked = ROOM.rejoin
 pub fn bind_res(s: &St, m: &BindResMsg, marked: bool) -> Option<Step> {
     if !(s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) {
         return None;
@@ -423,7 +385,6 @@ pub fn bind_res(s: &St, m: &BindResMsg, marked: bool) -> Option<Step> {
     Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, hb: true, wait: Wait::NONE, cs: Conn::ACTIVE, late: false, ..s.clone() }, "SES.C.RESUMING.bind_new", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }, Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]))
 }
 
-/// RESUME 응답을 받았다(§[RULE-SES-RES-RESUME-OK] · §[RULE-SES-REBUILD]) (받음: RESUME) — 받는 상태 밖이면 None(사건이 없던 것) · 읽는 것: dead = LINK.assoc · LINK.ice
 pub fn resume_res(s: &St, m: &ResumeResMsg, dead: bool) -> Option<Step> {
     if !(s.cs == Conn::RESUMING) {
         return None;
@@ -437,7 +398,6 @@ pub fn resume_res(s: &St, m: &ResumeResMsg, dead: bool) -> Option<Step> {
     Some(done(s, St { wait: Wait::NONE, cs: Conn::ACTIVE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_2008", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }, Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]))
 }
 
-/// 소켓이 끊겼다 — c 는 LEAVE 사유(0 = LEAVE 없이 끊겼다 · §[SES.C.any]) (바깥: 소켓이 끊겼다) · 읽는 것: carry = ROOM.rs · PUB.ps
 pub fn drop(s: &St, c: i64, carry: bool) -> Step {
     if c == 1008 || c == 2001 || c == 4006 || c == 4007 || c == 2010 {
         return done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.drop_final", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]);
@@ -451,7 +411,6 @@ pub fn drop(s: &St, c: i64, carry: bool) -> Step {
     done(s, St { cs: Conn::CONNECTING, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.drop", vec![], vec![], vec![], vec![])
 }
 
-/// 끊긴 순간부터의 경과가 resume_window_ms 를 넘었다(클라 시계 · §[RULE-SES-BACKOFF-LADDER]) (바깥: 끊긴 뒤 경과가 재개 창을 넘었다(클라 시계)) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn late(s: &St) -> Option<Step> {
     if !(s.cs == Conn::RESUMING && !s.late) {
         return None;
@@ -459,7 +418,6 @@ pub fn late(s: &St) -> Option<Step> {
     Some(done(s, St { late: true, ..s.clone() }, "SES.C.RESUMING.window_passed", vec![], vec![], vec![], vec![]))
 }
 
-/// 앱이 연결을 끊는다(RULE-SES-LEAVE-PROC) (앱: 앱이 연결을 끊는다) — 받는 상태 밖이면 None(사건이 없던 것)
 pub fn disconnect(s: &St) -> Option<Step> {
     if !(s.cs != Conn::DISCONNECTED) {
         return None;
@@ -470,12 +428,10 @@ pub fn disconnect(s: &St) -> Option<Step> {
     Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.disconnect", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]))
 }
 
-/// 토큰이 만료됐다(시간이 흘렀다) (바깥: 토큰이 만료됐다(시간))
 pub fn token_aged(s: &St) -> Step {
     done(s, St { token: Token::EXPIRED, ..s.clone() }, "SES.C.any.token_expired", vec![], vec![], vec![], vec![])
 }
 
-/// 타이머 만료 — 돌고 있지 않은 타이머면 None(부르는 쪽이 멈췄어야 한다)
 pub fn expire(s: &St, t: TimerName) -> Option<Step> {
     if !armed(s).contains(&t) {
         return None;
@@ -505,7 +461,6 @@ pub fn expire(s: &St, t: TimerName) -> Option<Step> {
     }
 }
 
-/// 벡터 시험 — TS 판 입구 이름과 JSON 인자로 부른다(oxpeer 1층 · TS 판 재생이 찾은 호출을 Rust 판에 넣어 맞댄다)
 #[cfg(feature = "serde")]
 pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<Step>, String> {
     fn arg<T: serde::de::DeserializeOwned>(a: &[serde_json::Value], i: usize) -> Result<T, String> {

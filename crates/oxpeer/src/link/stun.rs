@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:RULE-LINK-ICE-LITE · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! STUN Binding(RFC 5389 · RFC 8445) — 서버는 ICE-lite(controlled) · 클라는 controlling · 지명은 USE-CANDIDATE.
 //! USERNAME = `서버 ufrag:클라 ufrag` · MESSAGE-INTEGRITY 는 서버 pwd · 같은 요청을 주기로 다시 보내는 것이 consent 다(RFC 7675).
 

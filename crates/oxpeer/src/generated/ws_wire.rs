@@ -26,7 +26,6 @@ impl Op {
     }
 }
 
-/// 오류 코드 — (번호, 이름, permanent). 폐기 번호는 RETIRED
 pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (1001, "UNKNOWN_OP", Some(true)),
     (1002, "INVALID_PAYLOAD", Some(true)),
@@ -83,14 +82,12 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
 ];
 pub const RETIRED: &[u16] = &[2007, 3003, 3007];
 
-/// AFF.type.Affiliation — 어느 방을 구독하고 어디로 발행하나 (§[AFF.type.Affiliation])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Affiliation {
     pub sub_rooms: Vec<String>,
     pub pub_room: Option<String>,
 }
 
-/// AUX.type.ProbeParams — `type:"probe"` 의 `params` (§[AUX.op.TASK])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,14 +96,12 @@ pub struct ProbeParams {
     pub since_at: Option<u64>,
 }
 
-/// ProbeResultClock — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResultClock {
     pub start: u64,
     pub end: u64,
 }
 
-/// AUX.type.ProbeResult — `type:"probe"` 의 `result` (§[AUX.op.TASK])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,7 +158,6 @@ pub enum ChatMessageKind {
     TalkUpdate,
 }
 
-/// CHAT.type.ChatMessage — 메시지 한 건 (§[CHAT.op.MESSAGE])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub space_id: String,
@@ -185,7 +179,6 @@ pub struct ChatMessage {
     pub talk: Option<TalkInfo>,
 }
 
-/// CHAT.type.TalkRec — 녹취 (§[CHAT.op.MESSAGE])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TalkRec {
     pub path: String,
@@ -210,7 +203,6 @@ pub enum TalkInfoState {
     Lost,
 }
 
-/// CHAT.type.TalkInfo — 발언 상태 (§[CHAT.op.MESSAGE])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TalkInfo {
     pub state: TalkInfoState,
@@ -225,7 +217,6 @@ pub struct TalkInfo {
     pub rec: Option<TalkRec>,
 }
 
-/// CHAT.type.SpaceEntry — 내 공간 한 줄 (§[CHAT.op.SPACE_LIST])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceEntry {
     pub space_id: String,
@@ -235,7 +226,6 @@ pub struct SpaceEntry {
     pub last_t: Option<u64>,
 }
 
-/// ERR.type.Failure — 실패 응답 body (§[ERR.type.Failure])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: u16,
@@ -255,7 +245,6 @@ pub enum PcMode {
     V2pc,
 }
 
-/// ServerConfigIce — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerConfigIce {
     pub ip: String,
@@ -274,14 +263,12 @@ pub enum ServerConfigDtlsSetup {
     Passive,
 }
 
-/// ServerConfigDtls — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerConfigDtls {
     pub fingerprint: String,
     pub setup: ServerConfigDtlsSetup,
 }
 
-/// LINK.type.ServerConfig — 미디어를 붙이는 재료 (§[LINK.type.ServerConfig])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub sfu_id: String,
@@ -303,7 +290,6 @@ pub enum Kind {
     Video,
 }
 
-/// LINK.type.CodecPolicy — 코덱 정책 (§[LINK.type.ServerConfig])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodecPolicy {
     pub kind: Kind,
@@ -311,7 +297,6 @@ pub struct CodecPolicy {
     pub rtcp_fb: Vec<String>,
 }
 
-/// LINK.type.ExtMap — 확장 헤더 번호 (§[LINK.type.ServerConfig])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtMap {
     pub id: u8,
@@ -326,7 +311,6 @@ pub enum Duplex {
     Half,
 }
 
-/// PUB.type.Publication — 발행 층 (§[SES.op])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Publication {
     pub track_id: String,
@@ -348,7 +332,6 @@ pub enum Source {
     Screen,
 }
 
-/// PUB.type.PublishTrack — `tracks[]` 원소 (§[RULE-PUB-REMOVE-FORM])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PublishTrack {
     pub kind: Kind,
@@ -371,7 +354,6 @@ pub struct PublishTrack {
     pub simulcast: Option<bool>,
 }
 
-/// ROOM.type.MediaCodecs — 그 방의 미디어 코덱 (§[RULE-ROOM-MEDIA-CODECS])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaCodecs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,7 +362,6 @@ pub struct MediaCodecs {
     pub video: Option<String>,
 }
 
-/// ROOM.type.RoomSummary — 방 목록의 한 줄 (§[ROOM.http.LIST_ROOMS])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomSummary {
     pub room_id: String,
@@ -394,7 +375,6 @@ pub struct RoomSummary {
     pub bot: Option<String>,
 }
 
-/// ROOM.type.MemberInfo — `MemberInfo` (§[ROOM.type.MemberInfo])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberInfo {
     pub user_id: String,
@@ -408,7 +388,6 @@ pub struct MemberInfo {
     pub permission: Option<Permission>,
 }
 
-/// ROOM.type.Permission — 권한 비트 (§[ROOM.type.MemberInfo])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Permission {
     pub publish_audio: bool,
@@ -417,7 +396,6 @@ pub struct Permission {
     pub floor_request: bool,
 }
 
-/// ROOM.type.RoomSnapshot — 방 스냅샷 (§[SES.op])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomSnapshot {
     pub participants: Vec<MemberInfo>,
@@ -426,14 +404,12 @@ pub struct RoomSnapshot {
     pub version: Version,
 }
 
-/// ROOM.type.Version — 무엇이 최신인가 (§[ROOM.type.Version])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Version {
     pub epoch: String,
     pub seq: u64,
 }
 
-/// SUB.type.MlineEntry — 배정표의 줄 — 구독 m-line 하나 (§[SUB.type.MlineTable])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlineEntry {
     pub mid: String,
@@ -454,7 +430,6 @@ pub struct MlineEntry {
     pub stream_id: String,
 }
 
-/// SUB.type.MlineTable — 구독 m-line 배정표 (§[SUB.type.MlineTable])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlineTable {
     pub sfu_id: String,
@@ -470,7 +445,6 @@ pub enum TrackEntryType {
     Slot,
 }
 
-/// TRK.type.TrackEntry — 받을 트랙 하나 (§[TRK.type.TrackEntry])
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackEntry {
     #[serde(rename = "type")]
@@ -498,21 +472,18 @@ pub struct TrackEntry {
     pub scalability: Option<String>,
 }
 
-/// CHAT.http.REC_FILE.params — GET /rec/{space_id}/{file} 녹취 내려받기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecFileParams {
     pub space_id: String,
     pub file: String,
 }
 
-/// ROOM.http.LIST_ROOMS.res — GET /rooms 방 목록
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListRoomsRes {
     pub rooms: Vec<RoomSummary>,
     pub total: u32,
 }
 
-/// ROOM.http.CREATE_ROOM.req — POST /rooms 방 생성
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateRoomReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,7 +503,6 @@ pub struct CreateRoomReq {
     pub bot: Option<String>,
 }
 
-/// ROOM.http.CREATE_ROOM.res — POST /rooms 방 생성
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateRoomRes {
     pub room_id: String,
@@ -545,20 +515,17 @@ pub struct CreateRoomRes {
     pub media_codecs: MediaCodecs,
 }
 
-/// ROOM.http.GET_ROOM.params — GET /rooms/{room_id} 방 상세
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetRoomParams {
     pub room_id: String,
 }
 
-/// ROOM.http.GET_ROOM.query — GET /rooms/{room_id} 방 상세
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetRoomQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracks: Option<u8>,
 }
 
-/// ROOM.http.GET_ROOM.res — GET /rooms/{room_id} 방 상세
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetRoomRes {
     pub room_id: String,
@@ -578,13 +545,11 @@ pub struct GetRoomRes {
     pub tracks: Option<Vec<TrackEntry>>,
 }
 
-/// ROOM.http.BOT_COMMAND.params — POST /rooms/{room_id}/bot 봇 명령
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotCommandParams {
     pub room_id: String,
 }
 
-/// ROOM.http.BOT_COMMAND.req — POST /rooms/{room_id}/bot 봇 명령
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotCommandReq {
     pub method: String,
@@ -592,21 +557,18 @@ pub struct BotCommandReq {
     pub params: Option<serde_json::Value>,
 }
 
-/// ROOM.http.BOT_COMMAND.res — POST /rooms/{room_id}/bot 봇 명령
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotCommandRes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
 }
 
-/// ROOM.http.BOT_PROBE.params — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotProbeParams {
     pub room_id: String,
     pub user_id: String,
 }
 
-/// ROOM.http.BOT_PROBE.query — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotProbeQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,7 +577,6 @@ pub struct BotProbeQuery {
     pub since_at: Option<u64>,
 }
 
-/// BotProbeResSessions — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotProbeResSessions {
     pub session: String,
@@ -625,14 +586,12 @@ pub struct BotProbeResSessions {
     pub timeout: Option<bool>,
 }
 
-/// ROOM.http.BOT_PROBE.res — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BotProbeRes {
     pub user_id: String,
     pub sessions: Vec<BotProbeResSessions>,
 }
 
-/// SES.http.TOKEN.req — POST /auth/token 토큰 발급
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenReq {
     pub api_key: String,
@@ -648,14 +607,12 @@ pub struct TokenReq {
     pub permission: Option<Permission>,
 }
 
-/// SES.http.TOKEN.res — POST /auth/token 토큰 발급
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenRes {
     pub token: String,
     pub expires_in: u32,
 }
 
-/// AFF.op.AFFILIATION.req — 0x0401 어디로 발행할까
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AffiliationReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,7 +633,6 @@ pub enum AffiliationResCause {
     User,
 }
 
-/// AFF.op.AFFILIATION.res — 0x0401 어디로 발행할까
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AffiliationRes {
     pub sub_rooms: Vec<String>,
@@ -692,7 +648,6 @@ pub enum TaskReqRequestType {
     Probe,
 }
 
-/// 갈래 phase — 내부 태그
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "phase")]
 pub enum TaskReq {
@@ -712,7 +667,6 @@ pub enum TaskReq {
     },
 }
 
-/// AUX.op.TASK.res — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TaskRes {}
 
@@ -726,7 +680,6 @@ pub enum MessageReqKind {
     Delete,
 }
 
-/// CHAT.op.MESSAGE.req — 0x0501 메시지
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageReq {
     pub space_id: String,
@@ -743,13 +696,11 @@ pub struct MessageReq {
     pub ext: Option<serde_json::Value>,
 }
 
-/// CHAT.op.MESSAGE.res — 0x0501 메시지
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageRes {
     pub t: u64,
 }
 
-/// CHAT.op.SPACE_HISTORY.req — 0x0502 다시 가져오기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceHistoryReq {
     pub space_id: String,
@@ -761,7 +712,6 @@ pub struct SpaceHistoryReq {
     pub limit: Option<u32>,
 }
 
-/// CHAT.op.SPACE_HISTORY.res — 0x0502 다시 가져오기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceHistoryRes {
     pub messages: Vec<ChatMessage>,
@@ -769,29 +719,24 @@ pub struct SpaceHistoryRes {
     pub more: bool,
 }
 
-/// CHAT.op.SPACE_LIST.req — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SpaceListReq {}
 
-/// CHAT.op.SPACE_LIST.res — 0x0503 내 공간 목록
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceListRes {
     pub spaces: Vec<SpaceEntry>,
 }
 
-/// CHAT.op.SPACE_VIEW.req — 0x0504 읽음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceViewReq {
     pub space_id: String,
 }
 
-/// CHAT.op.SPACE_VIEW.res — 0x0504 읽음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceViewRes {
     pub read: u64,
 }
 
-/// CHAT.op.CATCHUP.req — 0x0505 따라잡기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatchupReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,11 +745,9 @@ pub struct CatchupReq {
     pub t: Option<u64>,
 }
 
-/// CHAT.op.CATCHUP.res — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CatchupRes {}
 
-/// CHAT.op.MESSAGES.body — 0x0506 메시지 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessagesBody {
     pub messages: Vec<ChatMessage>,
@@ -812,27 +755,23 @@ pub struct MessagesBody {
     pub live: Option<bool>,
 }
 
-/// LINK.op.ICE_RESTART.req — 0x0305 그 서버 연결을 다시 뚫는다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IceRestartReq {
     pub sfu_id: String,
 }
 
-/// IceRestartResPublish — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IceRestartResPublish {
     pub ufrag: String,
     pub pwd: String,
 }
 
-/// IceRestartResSubscribe — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IceRestartResSubscribe {
     pub ufrag: String,
     pub pwd: String,
 }
 
-/// LINK.op.ICE_RESTART.res — 0x0305 그 서버 연결을 다시 뚫는다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IceRestartRes {
     pub publish: IceRestartResPublish,
@@ -846,7 +785,6 @@ pub enum LinkEventBodyType {
     Suspect,
 }
 
-/// LINK.op.LINK_EVENT.body — 0x0706 그 서버 연결이 흔들린다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkEventBody {
     #[serde(rename = "type")]
@@ -855,7 +793,6 @@ pub struct LinkEventBody {
     pub ufrag: String,
 }
 
-/// LINK.op.MLINE_EVENT.body — 0x0707 구독 m-line 배정표가 **바뀌었다**
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlineEventBody {
     pub table: MlineTable,
@@ -875,7 +812,6 @@ pub enum PublishTracksReqRemoveAction {
     Remove,
 }
 
-/// 갈래 action — 태그 없음(선언 순서대로 시도 — 판별 칸에 기본값이 있다)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PublishTracksReq {
@@ -908,14 +844,12 @@ pub enum PublishTracksReq {
     },
 }
 
-/// PublishTracksResAddTracks — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PublishTracksResAddTracks {
     pub mid: String,
     pub track_id: String,
 }
 
-/// 갈래 action — 내부 태그
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action")]
 pub enum PublishTracksRes {
@@ -929,7 +863,6 @@ pub enum PublishTracksRes {
     },
 }
 
-/// PUB.op.TRACK_SET.req — 0x0304 트랙 상태 바꾸기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackSetReq {
     pub room_id: String,
@@ -944,7 +877,6 @@ pub struct TrackSetReq {
     pub duplex: Option<Duplex>,
 }
 
-/// PUB.op.TRACK_SET.res — 0x0304 트랙 상태 바꾸기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackSetRes {
     pub ssrc: u32,
@@ -956,7 +888,6 @@ pub struct TrackSetRes {
     pub noop: Option<bool>,
 }
 
-/// RoomJoinReqCodecs — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomJoinReqCodecs {
     pub kind: Kind,
@@ -968,7 +899,6 @@ pub struct RoomJoinReqCodecs {
     pub rtx_pt: Option<u8>,
 }
 
-/// ROOM.op.ROOM_JOIN.req — 0x0201 방 입장
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomJoinReq {
     pub room_id: String,
@@ -984,7 +914,6 @@ pub struct RoomJoinReq {
     pub join_id: Option<String>,
 }
 
-/// ROOM.op.ROOM_JOIN.res — 0x0201 방 입장
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomJoinRes {
     pub room_id: String,
@@ -999,7 +928,6 @@ pub struct RoomJoinRes {
     pub mline_table: MlineTable,
 }
 
-/// ROOM.op.ROOM_LEAVE.req — 0x0202 방 퇴장
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomLeaveReq {
     pub room_id: String,
@@ -1007,7 +935,6 @@ pub struct RoomLeaveReq {
     pub join_id: Option<String>,
 }
 
-/// ROOM.op.ROOM_LEAVE.res — 0x0202 방 퇴장
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomLeaveRes {
     pub room_id: String,
@@ -1022,7 +949,6 @@ pub enum ParticipantEventBodyType {
     Left,
 }
 
-/// ROOM.op.PARTICIPANT_EVENT.body — 0x0701 누가 들고났다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParticipantEventBody {
     #[serde(rename = "type")]
@@ -1048,7 +974,6 @@ pub enum ParticipantStateBodyType {
     Permission,
 }
 
-/// ROOM.op.PARTICIPANT_STATE.body — 0x0705 참가자 **속성**이 바뀌었다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParticipantStateBody {
     #[serde(rename = "type")]
@@ -1068,7 +993,6 @@ pub enum RoomEventBodyAffiliationCause {
     RoomClosed,
 }
 
-/// 갈래 type — 내부 태그
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RoomEventBody {
@@ -1085,7 +1009,6 @@ pub enum RoomEventBody {
     },
 }
 
-/// SES.op.BIND.req — 0x0101 접속한다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BindReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1100,7 +1023,6 @@ pub struct BindReq {
     pub source_tag: Option<bool>,
 }
 
-/// SES.op.BIND.res — 0x0101 접속한다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BindRes {
     pub user_id: String,
@@ -1112,11 +1034,9 @@ pub struct BindRes {
     pub source_tag: bool,
 }
 
-/// SES.op.RESUME.req — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ResumeReq {}
 
-/// SES.op.RESUME.res — 0x0102 시그널만 끊겼다 다시 붙었다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResumeRes {
     pub snapshot: std::collections::BTreeMap<String, RoomSnapshot>,
@@ -1124,19 +1044,15 @@ pub struct ResumeRes {
     pub mline_tables: Vec<MlineTable>,
 }
 
-/// SES.op.HEARTBEAT.req — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeartbeatReq {}
 
-/// SES.op.HEARTBEAT.res — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeartbeatRes {}
 
-/// SES.op.LEAVE.req — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LeaveReq {}
 
-/// SES.op.LEAVE.body — 0x0104 끝낸다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeaveBody {
     pub code: u16,
@@ -1147,7 +1063,6 @@ pub struct LeaveBody {
     pub details: Option<serde_json::Value>,
 }
 
-/// SUB.op.READY.req — 0x0302 준비 됐다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadyReq {
     pub room_id: String,
@@ -1155,11 +1070,9 @@ pub struct ReadyReq {
     pub arev: u64,
 }
 
-/// SUB.op.READY.res — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReadyRes {}
 
-/// SubscribeLayerReqTargets — 칸 안의 묶음
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubscribeLayerReqTargets {
     pub track_id: String,
@@ -1173,7 +1086,6 @@ pub struct SubscribeLayerReqTargets {
     pub priority: Option<u8>,
 }
 
-/// SUB.op.SUBSCRIBE_LAYER.req — 0x0303 받을 레이어 고르기
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubscribeLayerReq {
     pub room_id: String,
@@ -1181,11 +1093,9 @@ pub struct SubscribeLayerReq {
     pub targets: Vec<SubscribeLayerReqTargets>,
 }
 
-/// SUB.op.SUBSCRIBE_LAYER.res — 빈 body
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SubscribeLayerRes {}
 
-/// TRK.op.TRACK_EVENT.body — 0x0702 받을 트랙이 **생기거나 없어졌다**
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackEventBody {
     pub action: PublishTracksReqAddAction,
@@ -1200,7 +1110,6 @@ pub enum TrackStateBodyType {
     Muted,
 }
 
-/// TRK.op.TRACK_STATE.body — 0x0703 트랙 **속성**이 바뀌었다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackStateBody {
     #[serde(rename = "type")]
