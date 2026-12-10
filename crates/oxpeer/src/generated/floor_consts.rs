@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: context/spec/pilot/floor/ts — 생성 파일(gen/consts.py) · 손으로 고치지 않는다
+// ★생성 파일 — 원천 areas/flr/model/ledger.ts 에서 gen/consts.py 가 짓는다. 손으로 고치지 않는다.
 
 pub mod timers {
     pub const T101_MS: u64 = 500;

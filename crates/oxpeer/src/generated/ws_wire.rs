@@ -1,4 +1,4 @@
-// ★생성 파일 — gen/ws.py 가 IR(ws) 에서 짓는다. 손으로 고치지 않는다. 배선하지 않는다(대조용).
+// ★생성 파일 — gen/ws.py 가 IR(ws) 에서 짓는다. 손으로 고치지 않는다.
 // 원천: context/spec/protocol/areas/*/model.ts
 #![allow(dead_code)]
 
