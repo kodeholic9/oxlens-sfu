@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:RULE-BUS-SHAPE · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
-//! node 안 Handle(gRPC) 형을 짓는다 · 빌드 신원 `{SHA 12}{-dirty}.{빌드 시각 unix 초}` 을 한 번만 센다(hub · sfud 가 같은 값을 쓴다).
+//! node 안 Handle(gRPC) 형을 짓는다 · 빌드 신원 `{SHA 12}{-dirty}.{빌드 시각 unix 초}` 을 한 번만 센다(hub · sfud · 유닛이 같은 값을 쓴다 · 감시는 crates 아래 모든 src).
 
 use std::process::Command;
 
@@ -17,7 +17,17 @@ fn main() {
     if let Err(e) = tonic_build::configure().compile_protos(&["proto/handle.proto"], &["proto"]) {
         panic!("handle.proto: {e}");
     }
-    for p in ["src", "../oxsig/src", "../oxmesh/src", "../oxhubd/src", "../oxsfud/src", "../oxtapd/src", "../../dev", "../../.git/HEAD", "../../.git/index"] {
+    let mut watch: Vec<String> = ["../../dev", "../../.git/HEAD", "../../.git/index"].iter().map(|s| s.to_string()).collect();
+    if let Ok(dir) = std::fs::read_dir("..") {
+        for e in dir.flatten() {
+            let src = e.path().join("src");
+            if src.is_dir() {
+                watch.push(src.to_string_lossy().into_owned());
+            }
+        }
+    }
+    watch.sort();
+    for p in &watch {
         println!("cargo:rerun-if-changed={p}");
     }
     let sha = git(&["rev-parse", "HEAD"]).map(|s| s.chars().take(12).collect::<String>()).unwrap_or_else(|| "unknown".into());
