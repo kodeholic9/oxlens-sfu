@@ -60,7 +60,7 @@ fn the_gateway_hands_the_rec_unit_its_system_file_and_no_token() {
     let dir = std::env::temp_dir().join(format!("oxhubd-l1-rec-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
-    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\n[bus]\nnamespace = \"ox\"\n";
+    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7447\"]\n";
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
     let cfg = oxhubd::cfg::HubCfg::load(vec!["--system".into(), sys.display().to_string(), "--policy".into(), policy.display().to_string()]).expect("load");

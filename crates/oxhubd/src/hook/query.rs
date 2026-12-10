@@ -30,10 +30,7 @@ pub fn detail_env(room: &str) -> Envelope {
 }
 
 pub async fn detail(bus: &Bus, room: &str) -> Result<RoomDetail, Failure> {
-    if !crate::room::valid_room_id(room) {
-        return Err(Code::InvalidPayload.failure().with_message("room_id"));
-    }
-    let loc = bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let loc = crate::room::locate(bus, room)?;
     let body = unwrap(bus.call(&loc.node, &detail_env(room)).await)?;
     serde_json::from_value::<RoomDetail>(body).map_err(|_| Code::SfuError.failure())
 }
@@ -69,10 +66,7 @@ pub async fn answer(bus: &Bus, ask: &Ask, payload: &[u8]) -> Result<Vec<u8>, Vec
 }
 
 pub async fn permission(bus: &Bus, room: &str, user: &str, permission: Permission) -> Result<Permission, Failure> {
-    if !crate::room::valid_room_id(room) {
-        return Err(Code::InvalidPayload.failure().with_message("room_id"));
-    }
-    let loc = bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let loc = crate::room::locate(bus, room)?;
     let body = unwrap(bus.call(&loc.node, &permission_env(room, user, permission)).await)?;
     serde_json::from_value::<Permission>(body).map_err(|_| Code::SfuError.failure())
 }

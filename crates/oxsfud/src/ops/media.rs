@@ -341,7 +341,7 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                     continue;
                 }
                 let Some(name) = t.codec.as_deref().and_then(crate::trk::canonical_video) else {
-                    return Err(Code::CodecRequired.failure().with_details(json!({ "supported": crate::trk::supported_list() })));
+                    return Err(crate::trk::codec_required(Kind::Video));
                 };
                 if !crate::trk::matches_room(Kind::Video, Some(name), t.fmtp.as_deref(), &room.media_codecs) {
                     return Err(crate::trk::mismatch(Kind::Video, &room.media_codecs));

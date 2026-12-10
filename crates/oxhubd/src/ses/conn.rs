@@ -17,6 +17,10 @@ use tokio::sync::mpsc;
 use super::{Ctx, Session};
 
 pub const T_BIND: Duration = Duration::from_secs(10);
+
+pub fn read_until(bound: bool, bind_by: tokio::time::Instant, now: tokio::time::Instant, heartbeat: Duration) -> tokio::time::Instant {
+    if bound { now + heartbeat } else { bind_by }
+}
 pub const T_ACK: Duration = Duration::from_secs(30);
 pub const QUEUE_MAX: usize = 1_000;
 
@@ -358,9 +362,11 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     });
 
     let mut session: Option<Arc<Session>> = None;
+    let bind_by = tokio::time::Instant::now() + T_BIND;
+    let heartbeat = Duration::from_millis(ctx.policy.hub.heartbeat_timeout_ms as u64);
     loop {
-        let limit = if session.is_none() { T_BIND } else { Duration::from_millis(ctx.policy.hub.heartbeat_timeout_ms as u64) };
-        let msg = match tokio::time::timeout(limit, stream.next()).await {
+        let until = read_until(session.is_some(), bind_by, tokio::time::Instant::now(), heartbeat);
+        let msg = match tokio::time::timeout_at(until, stream.next()).await {
             Err(_) => {
                 conn.leave(Code::HeartbeatTimeout, session.as_deref());
                 break;

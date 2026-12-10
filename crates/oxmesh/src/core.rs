@@ -866,6 +866,10 @@ impl Core {
         if !self.router {
             return;
         }
+        if !crate::keyexpr::decl_ok(kind, &expr) {
+            tracing::warn!(kind = "diag", spec = "SV-RULE-MESH-DECL", me = %self.node, decl = ?kind, "remote declaration with a bad key dropped");
+            return;
+        }
         let Some(s) = self.sessions.get_mut(&uid) else { return };
         if s.decls.insert((kind, id), expr.clone()).is_some() {
             return;

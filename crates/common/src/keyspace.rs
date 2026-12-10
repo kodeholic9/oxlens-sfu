@@ -4,8 +4,48 @@
 
 pub const FORBIDDEN: &[char] = &['*', '$', '?', '#', '/'];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceFault {
+    Empty,
+    Forbidden(char),
+}
+
+impl std::fmt::Display for PieceFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PieceFault::Empty => f.write_str("empty key piece"),
+            PieceFault::Forbidden(c) => write!(f, "key piece holds {c:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Piece<'a>(&'a str);
+
+impl<'a> Piece<'a> {
+    pub fn new(s: &'a str) -> Result<Piece<'a>, PieceFault> {
+        if s.is_empty() {
+            return Err(PieceFault::Empty);
+        }
+        match s.chars().find(|c| FORBIDDEN.contains(c)) {
+            Some(c) => Err(PieceFault::Forbidden(c)),
+            None => Ok(Piece(s)),
+        }
+    }
+
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Piece<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 pub fn valid_piece(s: &str) -> bool {
-    !s.is_empty() && !s.contains(FORBIDDEN)
+    Piece::new(s).is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +92,14 @@ impl Keys {
 
     pub fn sess_all(&self) -> String {
         format!("{}/sess/**", self.base())
+    }
+
+    pub fn sess_of_sid(&self, sid: Piece<'_>) -> String {
+        format!("{}/sess/*/*/{sid}", self.base())
+    }
+
+    pub fn sess_of_user(&self, user: Piece<'_>) -> String {
+        format!("{}/sess/{user}/**", self.base())
     }
 
     pub fn ext_token(&self, key: &str, node: &str, cid: &str) -> String {
@@ -181,6 +229,19 @@ mod tests {
             assert!(!valid_piece(bad));
         }
         assert!(valid_piece("room-1"));
+        assert_eq!(Piece::new(""), Err(PieceFault::Empty));
+        assert_eq!(Piece::new("**"), Err(PieceFault::Forbidden('*')));
+    }
+
+    #[test]
+    fn session_selectors_take_only_checked_pieces() {
+        let k = Keys::new("c1");
+        let sid = Piece::new("5f3c9a0e7d1b4c2a").expect("plain sid");
+        assert_eq!(k.sess_of_sid(sid), "ox/c1/int/sess/*/*/5f3c9a0e7d1b4c2a");
+        assert_eq!(k.sess_of_user(Piece::new("alice").expect("plain user")), "ox/c1/int/sess/alice/**");
+        for wild in ["*", "**", "a/*"] {
+            assert!(Piece::new(wild).is_err(), "정:RULE-BUS-KEYSPACE {wild:?} never reaches a selector");
+        }
     }
 
     #[test]

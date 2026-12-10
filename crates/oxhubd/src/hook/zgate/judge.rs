@@ -74,6 +74,7 @@ pub enum Refuse {
     Protocol(&'static str),
     Cookie,
     OtherKey(String),
+    Lease(std::time::Duration),
 }
 
 impl Refuse {
@@ -88,6 +89,7 @@ impl Refuse {
             Refuse::Protocol(_) => "protocol",
             Refuse::Cookie => "cookie",
             Refuse::OtherKey(_) => "other account key",
+            Refuse::Lease(_) => "lease out of range",
         }
     }
 
@@ -101,8 +103,15 @@ impl Refuse {
             Refuse::Protocol(p) => (*p).to_string(),
             Refuse::Cookie => "-".into(),
             Refuse::OtherKey(k) => format!("key={k}"),
+            Refuse::Lease(l) => format!("got={}ms max={}ms", l.as_millis(), LEASE_MAX.as_millis()),
         }
     }
+}
+
+pub const LEASE_MAX: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+pub fn judge_lease(asked: std::time::Duration) -> Result<std::time::Duration, Refuse> {
+    if asked.is_zero() || asked > LEASE_MAX { Err(Refuse::Lease(asked)) } else { Ok(asked) }
 }
 
 pub fn judge_account(cn: Option<&str>, acc: &Accounts) -> Result<String, Refuse> {

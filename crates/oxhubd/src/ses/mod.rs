@@ -276,6 +276,10 @@ pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, bod
             return None;
         }
     };
+    let Some(user) = crate::bus::key_piece("user_id", &id.user_id) else {
+        fail_bind(ctx, conn, (op, pid, flags), Code::TokenInvalid.failure(), Some("SES.S.bind_2002"), None);
+        return None;
+    };
     if ctx.policy.quota.max_sessions > 0 {
         let local = ctx.by_sid.lock().map(|g| g.values().filter(|s| s.user_id != id.user_id).count()).unwrap_or(0) as u32;
         let deploy = ctx.bus.session_users().await.into_iter().filter(|u| u != &id.user_id).count() as u32;
@@ -292,7 +296,7 @@ pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, bod
         }
         dispose(ctx, &old, "SES.S.bind_new", "evict").await;
     }
-    for (node, sid) in ctx.bus.sessions_of_user(&id.user_id).await {
+    for (node, sid) in ctx.bus.sessions_of_user(user).await {
         if node != ctx.home.node
             && let Err(c) = ctx.bus.query(&node, "evict", serde_json::to_vec(&serde_json::json!({ "sid": sid })).unwrap_or_default()).await
         {
@@ -348,7 +352,7 @@ async fn resume_session(ctx: &Arc<Ctx>, sid: &str) -> Option<Arc<Session>> {
     if let Some(s) = ctx.session(sid) {
         return Some(s);
     }
-    let (_, node) = ctx.bus.find_sess(sid).await?;
+    let (_, node) = ctx.bus.find_sess(crate::bus::key_piece("session_id", sid)?).await?;
     if node == ctx.home.node {
         return None;
     }
@@ -528,10 +532,6 @@ fn room_of(body: &serde_json::Value) -> Result<String, Failure> {
     }
 }
 
-pub fn valid_room_id(r: &str) -> bool {
-    crate::room::valid_room_id(r)
-}
-
 async fn set_rooms(ctx: &Ctx, s: &Session, node: &str, rooms: &[String], cause: &str) {
     let new: BTreeSet<String> = rooms.iter().cloned().collect();
     let from = s.state_name(ctx.full_flag());
@@ -645,10 +645,7 @@ async fn route(ctx: &Arc<Ctx>, s: &Arc<Session>, op: Op, body: serde_json::Value
             let sel: Option<String> = oxsig::code::field(&body, "pub_select")?;
             let de: Option<String> = oxsig::code::field(&body, "pub_deselect")?;
             let room = sel.or(de).ok_or_else(|| Code::MissingField.failure().with_message("pub_select/pub_deselect"))?;
-            if !valid_room_id(&room) {
-                return Err(Code::InvalidPayload.failure().with_message("room_id"));
-            }
-            let loc = ctx.bus.room_route(&room).ok_or_else(|| Code::RoomNotFound.failure())?;
+            let loc = crate::room::locate(&ctx.bus, &room)?;
             let v = call_node(ctx, s, &loc.node, op, body).await?;
             match serde_json::from_value::<AffiliationRes>(v.clone()) {
                 Ok(a) => set_rooms(ctx, s, &loc.node, &a.sub_rooms, "AFFILIATION").await,
@@ -658,9 +655,7 @@ async fn route(ctx: &Arc<Ctx>, s: &Arc<Session>, op: Op, body: serde_json::Value
         }
         Op::RoomJoin => {
             let room = room_of(&body)?;
-            if !valid_room_id(&room) {
-                return Err(Code::InvalidPayload.failure().with_message("room_id"));
-            }
+            let id = crate::room::room_id(&room)?;
             let has = |k: &str| body.get(k).map(|v| !v.is_null()).unwrap_or(false);
             match s.pc_mode {
                 PcMode::One if !has("extmap") => return Err(Code::MissingField.failure().with_message("extmap")),
@@ -669,7 +664,7 @@ async fn route(ctx: &Arc<Ctx>, s: &Arc<Session>, op: Op, body: serde_json::Value
                 _ => {}
             }
             let over = admit(ctx)?;
-            let loc = ctx.bus.room_route(&room).ok_or_else(|| Code::RoomNotFound.failure())?;
+            let loc = ctx.bus.room_route(id).ok_or_else(|| Code::RoomNotFound.failure())?;
             ctx.bus.interest_room(&room, 1).await;
             let r = call_node_over(ctx, s, &loc.node, op, body, over).await;
             if let Ok(v) = &r {
@@ -688,10 +683,7 @@ async fn route(ctx: &Arc<Ctx>, s: &Arc<Session>, op: Op, body: serde_json::Value
         }
         Op::RoomLeave => {
             let room = room_of(&body)?;
-            if !valid_room_id(&room) {
-                return Err(Code::InvalidPayload.failure().with_message("room_id"));
-            }
-            let loc = ctx.bus.room_route(&room).ok_or_else(|| Code::RoomNotFound.failure())?;
+            let loc = crate::room::locate(&ctx.bus, &room)?;
             let v = call_node(ctx, s, &loc.node, op, body).await?;
             match serde_json::from_value::<RoomLeaveRes>(v.clone()) {
                 Ok(l) => set_rooms(ctx, s, &loc.node, &l.affiliation.sub_rooms, "ROOM_LEAVE").await,
@@ -701,10 +693,7 @@ async fn route(ctx: &Arc<Ctx>, s: &Arc<Session>, op: Op, body: serde_json::Value
         }
         Op::PublishTracks | Op::Ready | Op::SubscribeLayer | Op::TrackSet => {
             let room = room_of(&body)?;
-            if !valid_room_id(&room) {
-                return Err(Code::InvalidPayload.failure().with_message("room_id"));
-            }
-            let loc = ctx.bus.room_route(&room).ok_or_else(|| Code::RoomNotFound.failure())?;
+            let loc = crate::room::locate(&ctx.bus, &room)?;
             call_node(ctx, s, &loc.node, op, body).await
         }
         _ => Err(Code::UnknownOp.failure()),

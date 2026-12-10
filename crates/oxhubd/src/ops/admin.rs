@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use common::envelope::{CallKind, Envelope, Reply};
+use common::keyspace::Piece;
 use common::policy::LoggingLevel;
 use oxsig::msg::{BotProbeRes, ProbeParams, ProbeSession};
 use oxsig::{Code, Failure};
@@ -199,7 +200,7 @@ pub async fn transit(hub: &Hub) -> Value {
 }
 
 pub async fn room_snapshot(hub: &Hub, room: &str) -> AdminResult {
-    let loc = hub.bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let loc = crate::room::locate(&hub.bus, room)?;
     sfu_admin(hub, &loc.node, "GET", &format!("/admin/rooms/{room}/snapshot"), Value::Null).await
 }
 
@@ -460,14 +461,14 @@ pub async fn probe_local(hub: &Hub, user: &str, params: ProbeParams) -> Vec<Prob
     let Some(c) = s.conn() else {
         return vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }];
     };
-    match crate::aux::probe(&hub.ses.probes, &c, params).await {
+    match crate::aux::probe(&hub.ses.probes, &s.fp, &c, params).await {
         Some(r) => vec![ProbeSession { session: s.fp.clone(), result: Some(r), timeout: None }],
         None => vec![ProbeSession { session: s.fp.clone(), result: None, timeout: Some(true) }],
     }
 }
 
-pub async fn probe_sessions(hub: &Hub, user: &str, params: ProbeParams) -> Vec<ProbeSession> {
-    let mut rows = probe_local(hub, user, params).await;
+pub async fn probe_sessions(hub: &Hub, user: Piece<'_>, params: ProbeParams) -> Vec<ProbeSession> {
+    let mut rows = probe_local(hub, user.as_str(), params).await;
     let ask = serde_json::to_vec(&ProbeAsk { user: user.to_string(), params }).unwrap_or_default();
     for (node, _) in hub.bus.sessions_of_user(user).await {
         if node == hub.node {
@@ -483,7 +484,10 @@ pub async fn probe_sessions(hub: &Hub, user: &str, params: ProbeParams) -> Vec<P
 }
 
 pub async fn probe(hub: &Arc<Hub>, user: &str) -> AdminResult {
-    let rows = probe_sessions(hub, user, ProbeParams::default()).await;
+    let Some(u) = crate::bus::key_piece("user_id", user) else {
+        return Err(Code::SessionNotFound.failure());
+    };
+    let rows = probe_sessions(hub, u, ProbeParams::default()).await;
     if rows.is_empty() {
         return Err(Code::SessionNotFound.failure());
     }
@@ -551,8 +555,11 @@ pub fn shutdown(hub: &Hub, confirm: Option<&str>) -> AdminResult {
 }
 
 pub async fn cut(hub: &Arc<Hub>, user: &str) -> AdminResult {
+    let Some(u) = crate::bus::key_piece("user_id", user) else {
+        return Err(Code::SessionNotFound.failure());
+    };
     let mut cut = ses::cut(&hub.ses, user).await;
-    for (node, _) in hub.bus.sessions_of_user(user).await {
+    for (node, _) in hub.bus.sessions_of_user(u).await {
         if node == hub.node {
             continue;
         }
@@ -570,7 +577,7 @@ pub async fn cut(hub: &Arc<Hub>, user: &str) -> AdminResult {
 }
 
 pub async fn reap(hub: &Hub, room: &str, user: &str) -> AdminResult {
-    let loc = hub.bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let loc = crate::room::locate(&hub.bus, room)?;
     let mut e = admin_env("POST", &format!("/admin/rooms/{room}/reap/{user}"), Value::Null);
     e.target_user = Some(user.to_string());
     match hub.bus.call(&loc.node, &e).await {
@@ -590,24 +597,27 @@ pub async fn destroy(hub: &Hub, room: &str, if_version: Option<&str>) -> AdminRe
     if !if_version_form(iv) {
         return Err(Code::InvalidPayload.failure().with_message("if_version — {epoch}:{seq}"));
     }
-    let loc = hub.bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let id = crate::room::room_id(room)?;
+    let loc = hub.bus.room_route(id).ok_or_else(|| Code::RoomNotFound.failure())?;
     let v = sfu_admin(hub, &loc.node, "POST", &format!("/admin/rooms/{room}/destroy"), json!({ "if_version": iv })).await?;
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    while hub.bus.room_route(room).is_some() && tokio::time::Instant::now() < until {
+    while hub.bus.room_route(id).is_some() && tokio::time::Instant::now() < until {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     Ok(v)
 }
 
+pub fn log_level_ask(body: &Value) -> Result<(LoggingLevel, Option<u32>), Failure> {
+    let name: String = oxsig::code::need(body, "level")?;
+    let lvl = LoggingLevel::parse(&name).ok_or_else(|| Code::InvalidPayload.failure().with_message("level"))?;
+    let ttl: Option<u32> = oxsig::code::field(body, "ttl_secs")?;
+    Ok((lvl, ttl))
+}
+
 pub async fn log_level(hub: &Hub, body: &Value) -> AdminResult {
-    let lvl = body
-        .get("level")
-        .and_then(|v| v.as_str())
-        .and_then(LoggingLevel::parse)
-        .ok_or_else(|| Code::InvalidPayload.failure().with_message("level"))?;
-    let ttl = body.get("ttl_secs").and_then(|v| v.as_u64());
+    let (lvl, ttl) = log_level_ask(body)?;
     let from = hub.sender.level(common::now_ms());
-    let until = ttl.map(|t| common::now_ms() + t * 1000);
+    let until = ttl.map(|t| common::now_ms() + u64::from(t) * 1000);
     hub.sender.set_level(lvl, until);
     let mut units = vec!["hub".to_string()];
     for u in hub.sup.sfu_units() {

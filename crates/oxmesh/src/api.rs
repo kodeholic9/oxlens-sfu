@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::core::{Cmd, Core, Wiring, accept_loop};
-use crate::keyexpr::{concrete, valid};
+use crate::keyexpr::valid;
 use crate::wire::DeclKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +111,10 @@ fn check(e: &str) -> Result<(), MeshError> {
     if valid(e) { Ok(()) } else { Err(MeshError::Invalid(e.to_string())) }
 }
 
+fn check_key(e: &str) -> Result<(), MeshError> {
+    if crate::keyexpr::key_ok(e) { Ok(()) } else { Err(MeshError::Invalid(e.to_string())) }
+}
+
 impl Mesh {
     pub async fn open(cfg: Config) -> Result<Mesh, MeshError> {
         if !crate::keyexpr::valid(&cfg.node) || cfg.node.contains(['/', '*']) {
@@ -170,7 +174,7 @@ impl Mesh {
     }
 
     pub async fn declare_token(&self, key: &str) -> Result<Token, MeshError> {
-        check(key)?;
+        check_key(key)?;
         let (ack, rx) = oneshot::channel();
         self.send(Cmd::DeclareToken { key: key.to_string(), ack })?;
         let id = rx.await.map_err(|_| MeshError::Closed)?;
@@ -201,9 +205,7 @@ impl Mesh {
     }
 
     pub fn put(&self, key: &str, payload: Vec<u8>) -> Result<(), MeshError> {
-        if !valid(key) || !concrete(key) {
-            return Err(MeshError::Invalid(key.to_string()));
-        }
+        check_key(key)?;
         self.send(Cmd::Put { key: key.to_string(), payload })
     }
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::envelope::handle::handle_client::HandleClient;
 use common::envelope::handle::{CallReq, HelloReq};
 use common::envelope::{CallKind, Envelope, Notice, Reply};
-use common::keyspace::{Keys, Parsed};
+use common::keyspace::{Keys, Parsed, Piece};
 use oxmesh::{Mesh, Token, TokenEvent};
 use oxsig::Code;
 use tokio::sync::mpsc;
@@ -23,6 +23,12 @@ pub use view::{TokenEv, View};
 pub const NODE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SESS_GET_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LOCAL_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn key_piece<'a>(what: &str, s: &'a str) -> Option<Piece<'a>> {
+    Piece::new(s)
+        .map_err(|f| tracing::info!(kind = "diag", spec = "SV-RULE-BUS-KEYSPACE", what = %what, "in.why" = %f, "outside value is not a key piece — no bus lookup"))
+        .ok()
+}
 
 pub enum BusEvent {
     RoomNotice { room: String, notice: Notice },
@@ -421,8 +427,8 @@ impl Bus {
         Ok(out)
     }
 
-    pub async fn find_sess(&self, sid: &str) -> Option<(String, String)> {
-        let sel = format!("ox/{}/int/sess/*/*/{sid}", self.keys.ns);
+    pub async fn find_sess(&self, sid: Piece<'_>) -> Option<(String, String)> {
+        let sel = self.keys.sess_of_sid(sid);
         let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.ok()?;
         keys.iter().find_map(|k| match self.keys.parse(k) {
             Some(Parsed::Sess { user, node, .. }) => Some((user, node)),
@@ -440,8 +446,8 @@ impl Bus {
             .collect()
     }
 
-    pub async fn sessions_of_user(&self, user: &str) -> Vec<(String, String)> {
-        let sel = format!("ox/{}/int/sess/{user}/**", self.keys.ns);
+    pub async fn sessions_of_user(&self, user: Piece<'_>) -> Vec<(String, String)> {
+        let sel = self.keys.sess_of_user(user);
         let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.unwrap_or_default();
         keys.iter()
             .filter_map(|k| match self.keys.parse(k) {
@@ -610,8 +616,8 @@ impl Bus {
         query.reply(key, payload);
     }
 
-    pub fn room_route(&self, room: &str) -> Option<view::Loc> {
-        self.view.lock().ok().and_then(|v| v.room_node(room).cloned())
+    pub fn room_route(&self, room: Piece<'_>) -> Option<view::Loc> {
+        self.view.lock().ok().and_then(|v| v.room_node(room.as_str()).cloned())
     }
 
     pub fn node_of_epoch(&self, epoch: &str) -> Option<String> {

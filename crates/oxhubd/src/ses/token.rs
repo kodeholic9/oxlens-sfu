@@ -74,7 +74,7 @@ impl Accounts {
             return Err(Code::InvalidPayload.failure().with_message("user_id"));
         }
         let pt = req.participant_type.unwrap_or(0);
-        if pt > 2 {
+        if !common::system::participant_type_known(pt) {
             return Err(Code::InvalidPayload.failure().with_message("unknown participant_type"));
         }
         if !acc.participant_types.contains(&pt) {

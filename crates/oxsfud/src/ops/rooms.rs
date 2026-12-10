@@ -342,8 +342,7 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
     if let Some(r) = s.rooms.get(&id) {
         return ok(&created(&r));
     }
-    let codecs = crate::trk::resolve_room_codecs(req.media_codecs.as_ref())
-        .ok_or_else(|| Code::CodecRequired.failure().with_details(json!({ "supported": crate::trk::supported_list() })))?;
+    let codecs = crate::trk::resolve_room_codecs(req.media_codecs.as_ref()).map_err(crate::trk::codec_required)?;
     let cap = req.capacity.unwrap_or(s.policy.hub.room_default_capacity);
     let pol_ttl = |v: u32| if v == 0 { PERMANENT } else { v };
     let purpose = Purpose::of(req.bot.as_deref());

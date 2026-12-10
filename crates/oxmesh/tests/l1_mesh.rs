@@ -196,6 +196,17 @@ async fn restart_with_same_node_id_resyncs_and_old_cleanup_keeps_new_tokens() {
     assert_eq!(a.tokens("ox/t/int/node/b/*", LEASE).await.unwrap_or_default(), vec!["ox/t/int/node/b/boot2".to_string()]);
 }
 
+#[tokio::test]
+async fn a_token_key_with_a_wildcard_is_refused_like_a_put() {
+    let r = router("rw", &[]).await;
+    let t = r.declare_token("ox/t/int/sess/*/n1/s1").await;
+    assert!(matches!(t, Err(oxmesh::MeshError::Invalid(_))), "정:RULE-MESH-DECL token keys take no wildcard — the declaration answers an error");
+    assert!(r.put("ox/t/int/ev/room/*", vec![]).is_err(), "the put side of the same check");
+    let _held = r.declare_token("ox/t/int/sess/u1/n1/s1").await.expect("positive control — a concrete token key");
+    assert_eq!(sorted(&r, "ox/t/int/sess/**").await, vec!["ox/t/int/sess/u1/n1/s1".to_string()], "no wildcard token stands in the table");
+    r.close().await;
+}
+
 async fn sorted(m: &Mesh, expr: &str) -> Vec<String> {
     let mut v = m.tokens(expr, LEASE).await.unwrap_or_default();
     v.sort();

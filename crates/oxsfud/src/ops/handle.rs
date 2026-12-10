@@ -23,11 +23,13 @@ pub struct Ctx {
 impl Ctx {
     pub fn from(env: &Envelope) -> Result<Ctx, Failure> {
         let user = env.user_id.clone().ok_or_else(|| Code::NotBound.failure())?;
+        let sid = env.sid.clone().ok_or_else(|| Code::InternalError.failure().with_message("envelope sid"))?;
+        let pc_mode = env.pc_mode.ok_or_else(|| Code::InternalError.failure().with_message("envelope pc_mode"))?;
         Ok(Ctx {
             user,
-            sid: env.sid.clone().unwrap_or_default(),
+            sid,
             session: env.session.clone().unwrap_or_default(),
-            pc_mode: env.pc_mode.unwrap_or(PcMode::Two),
+            pc_mode,
             source_tag: env.source_tag.unwrap_or(false),
             home: env.home.clone(),
             claims: env.claims.clone(),

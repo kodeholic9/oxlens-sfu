@@ -114,7 +114,8 @@ impl Chat {
                 }
                 let space: String = oxsig::code::need(&body, "space_id")?;
                 let msg_id: String = oxsig::code::need(&body, "msg_id")?;
-                if !valid_msg_id(&msg_id) {
+                if let Some(why) = msg_id_fault(&user, &msg_id) {
+                    tracing::info!(kind = "diag", spec = "SV-IMPL-CHAT-TALK", user = %user, "in.why" = why, "message refused");
                     return Err(Code::InvalidPayload.failure().with_message("msg_id"));
                 }
                 let out = outgoing(&body)?;
@@ -287,8 +288,19 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, Code> + Send 
     tokio::task::spawn_blocking(f).await.unwrap_or(Err(Code::InternalError))
 }
 
-pub fn valid_msg_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MSG_ID_MAX
+pub fn user_hash(user: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(user.as_bytes())[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn msg_id_fault(user: &str, id: &str) -> Option<&'static str> {
+    if id.is_empty() || id.len() > MSG_ID_MAX {
+        return Some("msg_id length");
+    }
+    if id.starts_with(store::SYS_HASH) && user_hash(user) != store::SYS_HASH {
+        return Some("msg_id user hash is the server's");
+    }
+    None
 }
 
 fn bad(what: &str) -> Failure {

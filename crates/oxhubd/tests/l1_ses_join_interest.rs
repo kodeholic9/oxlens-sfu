@@ -108,7 +108,7 @@ async fn the_last_member_leaving_while_a_join_is_in_flight_does_not_drop_the_roo
         v.on_token(TokenEv::NodePut { node: "n1".into(), inst: "e1".into() }, now);
         v.on_token(TokenEv::RoomPut { room: ROOM.into(), node: "n1".into(), inst: "e1".into() }, now);
     }
-    assert!(bus.room_route(ROOM).is_some(), "positive control — the room is placed on this node");
+    assert!(bus.room_route(common::keyspace::Piece::new(ROOM).expect("room piece")).is_some(), "positive control — the room is placed on this node");
 
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
     let addr = probe.local_addr().expect("addr");

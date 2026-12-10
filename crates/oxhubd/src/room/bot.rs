@@ -50,10 +50,7 @@ pub fn answer(r: Reply) -> Result<BotCommandRes, Failure> {
 }
 
 pub async fn command(bus: &Bus, sup: &Supervisor, room: &str, caller: &str, req: BotCommandReq) -> Result<BotCommandRes, Failure> {
-    if !super::valid_room_id(room) {
-        return Err(Code::InvalidPayload.failure().with_message("room_id"));
-    }
-    let node = bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?.node;
+    let node = super::locate(bus, room)?.node;
     let detail: GetRoomRes = serde_json::from_value(super::get(bus, room, Some(caller), true, false).await?).map_err(|_| Code::SfuError.failure())?;
     if let Err(c) = judge(&detail) {
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-COMMAND", room = %room, user = %caller, code = c.num(), "bot command refused");
@@ -150,9 +147,10 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
         let st = probe_status(&f);
         (f, st)
     };
-    if !super::valid_room_id(room) || !common::keyspace::valid_piece(target) {
-        return Err(plain(Code::InvalidPayload.failure().with_message("room_id or user_id")));
-    }
+    super::room_id(room).map_err(plain)?;
+    let Ok(target_id) = common::keyspace::Piece::new(target) else {
+        return Err(plain(Code::InvalidPayload.failure().with_message("user_id")));
+    };
     let params = params.map_err(plain)?;
     let got = super::get(&hub.bus, room, Some(caller), true, false).await.map_err(plain)?;
     let detail: GetRoomRes = serde_json::from_value(got).map_err(|_| plain(Code::SfuError.failure()))?;
@@ -161,7 +159,7 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-PROBE", room = %room, user = %caller, target = %target, code = f.code, why = ?r, "bot probe refused");
         return Err((f, r.status()));
     }
-    let sessions = crate::ops::admin::probe_sessions(hub, target, params).await;
+    let sessions = crate::ops::admin::probe_sessions(hub, target_id, params).await;
     Ok(BotProbeRes { user_id: target.to_string(), sessions })
 }
 

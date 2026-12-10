@@ -8,7 +8,7 @@ use common::extsub::{ExtSubs, Subscribe};
 use common::system::{ChatDb, System, Visibility};
 use oxhubd::chat::store::{Cursor, Dir, Lane, Outgoing, Page, SYS, SYS_HASH, Sent, Store, catchup_since_sql, relations_sql};
 use oxhubd::chat::acks::{AckLanes, Push};
-use oxhubd::chat::{BODY_MAX, Chat, Limits, outgoing, valid_msg_id};
+use oxhubd::chat::{BODY_MAX, Chat, Limits, msg_id_fault, outgoing, user_hash};
 use oxhubd::ses::conn::QUEUE_MAX;
 use common::talk::Report;
 use oxsig::msg::{ChatKind, ChatMessage, MessagesBody, TalkState};
@@ -297,11 +297,14 @@ all_forms!(same_msg_id_same_content_answers_the_first_t |db| {
 });
 
 #[test]
-fn msg_id_is_opaque_and_only_bounded() {
-    assert!(valid_msg_id("x"), "any shape is taken");
-    assert!(valid_msg_id(&"a".repeat(64)), "64 bytes is taken");
-    assert!(!valid_msg_id(""), "empty is refused");
-    assert!(!valid_msg_id(&"a".repeat(65)), "65 bytes is refused");
+fn msg_id_is_opaque_and_bounded_but_for_the_servers_user_hash() {
+    assert_eq!(msg_id_fault("a", "x"), None, "any shape is taken");
+    assert_eq!(msg_id_fault("a", &"a".repeat(64)), None, "64 bytes is taken");
+    assert!(msg_id_fault("a", "").is_some(), "empty is refused");
+    assert!(msg_id_fault("a", &"a".repeat(65)).is_some(), "65 bytes is refused");
+    assert!(msg_id_fault("a", &format!("{SYS_HASH}0190000000000123456789abcdef")).is_some(), "연:RULE-CHAT-MSG-ID — the server's user-hash slot is reserved");
+    assert_eq!(msg_id_fault("a", &format!("{}0190000000000123456789abcdef", user_hash("a"))), None, "a member's own user-hash slot is taken");
+    assert_eq!(user_hash(SYS), SYS_HASH, "the reserved slot is SHA-256($sys)");
 }
 
 async_forms!(message_op_refuses_only_that_request_on_bounds [memory = Memory, sqlite = Sqlite, postgres = Postgres] |db| {

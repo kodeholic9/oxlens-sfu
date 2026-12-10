@@ -13,18 +13,38 @@ use tokio::sync::oneshot;
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+struct Waiting {
+    session: String,
+    tx: oneshot::Sender<ProbeResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportFit {
+    Resolves,
+    Unknown,
+    OtherSession,
+}
+
+pub fn report_fit(opened_by: Option<&str>, reporter: &str) -> ReportFit {
+    match opened_by {
+        None => ReportFit::Unknown,
+        Some(s) if s == reporter => ReportFit::Resolves,
+        Some(_) => ReportFit::OtherSession,
+    }
+}
+
 #[derive(Default)]
 pub struct Probes {
     next: AtomicU32,
-    waiting: Mutex<HashMap<u32, oneshot::Sender<ProbeResult>>>,
+    waiting: Mutex<HashMap<u32, Waiting>>,
 }
 
 impl Probes {
-    pub fn open(&self) -> (u32, oneshot::Receiver<ProbeResult>) {
+    pub fn open(&self, session: &str) -> (u32, oneshot::Receiver<ProbeResult>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let (tx, rx) = oneshot::channel();
         if let Ok(mut g) = self.waiting.lock() {
-            g.insert(id, tx);
+            g.insert(id, Waiting { session: session.to_string(), tx });
         }
         (id, rx)
     }
@@ -35,27 +55,34 @@ impl Probes {
         }
     }
 
-    fn report(&self, id: u32, r: ProbeResult) {
-        let tx = self.waiting.lock().ok().and_then(|mut g| g.remove(&id));
-        if let Some(tx) = tx {
-            let _ = tx.send(r);
+    fn report(&self, session: &str, id: u32, r: ProbeResult) -> ReportFit {
+        let Ok(mut g) = self.waiting.lock() else { return ReportFit::Unknown };
+        let fit = report_fit(g.get(&id).map(|w| w.session.as_str()), session);
+        if fit == ReportFit::Resolves
+            && let Some(w) = g.remove(&id)
+        {
+            let _ = w.tx.send(r);
         }
+        fit
     }
 }
 
-pub fn task_from_client(p: &Probes, _session: &str, body: &serde_json::Value) -> Result<serde_json::Value, Failure> {
+pub fn task_from_client(p: &Probes, session: &str, body: &serde_json::Value) -> Result<serde_json::Value, Failure> {
     match serde_json::from_value::<TaskReq>(body.clone()) {
         Ok(TaskReq::Request { .. }) => Ok(serde_json::Value::Null),
         Ok(TaskReq::Report { req_id, result, .. }) => {
-            p.report(req_id, *result);
+            let fit = p.report(session, req_id, *result);
+            if fit == ReportFit::OtherSession {
+                tracing::info!(kind = "diag", spec = "SV-IMPL-AUX-TASK", session = %session, req_id, "in.why" = "report from a session the task was not sent to", "probe report not joined");
+            }
             Ok(serde_json::Value::Null)
         }
         Err(_) => Err(Code::InvalidPayload.failure().with_message("unknown task")),
     }
 }
 
-pub async fn probe(p: &Probes, conn: &crate::ses::Conn, params: ProbeParams) -> Option<ProbeResult> {
-    let (id, rx) = p.open();
+pub async fn probe(p: &Probes, session: &str, conn: &crate::ses::Conn, params: ProbeParams) -> Option<ProbeResult> {
+    let (id, rx) = p.open(session);
     let req = TaskReq::Request { req_id: id, type_: TaskType::Probe, params };
     let sent = conn.send(crate::ses::Out::Notice { op: Op::Task, body: serde_json::to_vec(&req).unwrap_or_default(), receipt: None });
     if !sent {
@@ -80,7 +107,10 @@ mod tests {
         let p = Probes::default();
         let v = task_from_client(&p, "s", &serde_json::json!({"phase":"request","req_id":1,"type":"probe","params":{}}));
         assert_eq!(v, Ok(serde_json::Value::Null));
-        let (id, mut rx) = p.open();
+        let (id, mut rx) = p.open("s");
+        let other = task_from_client(&p, "t", &serde_json::json!({"phase":"report","req_id":id,"type":"probe","result":{"error":"forged"}}));
+        assert_eq!(other, Ok(serde_json::Value::Null), "정:IMPL-AUX-TASK — another session's report is an empty success");
+        assert!(rx.try_recv().is_err(), "정:IMPL-AUX-TASK — another session's report does not close the probe");
         let r = task_from_client(&p, "s", &serde_json::json!({"phase":"report","req_id":id,"type":"probe","result":{}}));
         assert!(r.is_ok());
         assert!(rx.try_recv().is_ok());

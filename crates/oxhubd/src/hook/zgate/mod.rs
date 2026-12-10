@@ -30,7 +30,7 @@ use zenoh_protocol::transport::{BatchSize, Close, InitAck, KeepAlive, OpenAck, T
 
 use crate::bus::Bus;
 use crate::chat::ext::plan;
-use judge::{Accounts, Agreed, Ask, Lane, Refuse, judge_account, judge_init};
+use judge::{Accounts, Agreed, Ask, Lane, Refuse, judge_account, judge_init, judge_lease};
 use session::{Answer, Effect, End, Opened, Session};
 
 pub const LEASE: Duration = Duration::from_secs(10);
@@ -348,6 +348,7 @@ impl Gate {
         if open.cookie.as_slice() != cookie.as_slice() {
             return Err((Refuse::Cookie, true));
         }
+        let lease = judge_lease(open.lease).map_err(|r| (r, true))?;
         let sn_mask = wire::sn_mask(&resolution);
         let tx_initial: TransportSn = rand_u32() & sn_mask;
         let oack = TransportMessage::from(OpenAck {
@@ -370,7 +371,7 @@ impl Gate {
             rid_mask: resolution.get(Field::RequestID).mask() as u32,
             batch: batch as BatchSize,
         });
-        Ok(Est { session, lease: open.lease })
+        Ok(Est { session, lease })
     }
 
     fn set_open(&self, cid: &str, lane: Lane, open: bool) {

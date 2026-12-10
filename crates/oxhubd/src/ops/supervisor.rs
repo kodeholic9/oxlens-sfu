@@ -207,11 +207,11 @@ impl Supervisor {
                 rx: Mutex::new(Some(rx)),
             })
         };
-        for u in units_cfg.iter().filter(|u| u.role == "log") {
+        for u in units_cfg.iter().filter(|u| u.role == common::system::ROLE_LOG) {
             units.push(mk(u.clone(), Role::Log));
         }
         let z = Unit {
-            id: "bus".into(),
+            id: common::system::BUS_UNIT_ID.into(),
             kind: UnitKind::Inproc,
             order: 0,
             role: "bus".into(),
@@ -221,7 +221,7 @@ impl Supervisor {
             api_key: None,
         };
         units.push(mk(z, Role::Bus));
-        let mut rest: Vec<&Unit> = units_cfg.iter().filter(|u| u.role != "log").collect();
+        let mut rest: Vec<&Unit> = units_cfg.iter().filter(|u| u.role != common::system::ROLE_LOG).collect();
         rest.sort_by_key(|u| u.order);
         for u in rest {
             units.push(mk(u.clone(), Role::of_unit(&u.role)));

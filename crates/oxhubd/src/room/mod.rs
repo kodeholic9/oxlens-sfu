@@ -7,6 +7,7 @@ pub mod bot;
 use std::time::Duration;
 
 use common::envelope::{CallKind, Envelope, Reply};
+use common::keyspace::Piece;
 use common::policy::Policy;
 use oxsig::msg::{CreateRoomReq, ListRoomsRes, RoomSummary};
 use oxsig::{Code, Failure};
@@ -19,8 +20,28 @@ pub const MAX_CAPACITY: u32 = 1_000;
 pub const BOT_ROOM_UNUSED_TTL_SECS: u32 = 60;
 pub const BOT_ROOM_DEPARTURE_TTL_SECS: u32 = 0;
 
-pub fn valid_room_id(r: &str) -> bool {
-    !r.is_empty() && r.len() <= 255 && common::keyspace::valid_piece(r)
+pub const ROOM_ID_MAX: usize = 255;
+
+pub fn capacity_ok(c: u32) -> bool {
+    (1..=MAX_CAPACITY).contains(&c)
+}
+
+pub fn room_id_fault(r: &str) -> Result<Piece<'_>, String> {
+    if r.len() > ROOM_ID_MAX {
+        return Err(format!("longer than {ROOM_ID_MAX} bytes"));
+    }
+    Piece::new(r).map_err(|f| f.to_string())
+}
+
+pub fn room_id(r: &str) -> Result<Piece<'_>, Failure> {
+    room_id_fault(r).map_err(|why| {
+        tracing::info!(kind = "diag", spec = "SV-RULE-BUS-KEYSPACE", "in.why" = %why, "room_id refused at the hub entry");
+        Code::InvalidPayload.failure().with_message("room_id")
+    })
+}
+
+pub fn locate(bus: &Bus, room: &str) -> Result<crate::bus::view::Loc, Failure> {
+    bus.room_route(room_id(room)?).ok_or_else(|| Code::RoomNotFound.failure())
 }
 
 fn unwrap(r: Reply) -> Result<serde_json::Value, Failure> {
@@ -140,9 +161,8 @@ pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: 
         None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
         Some(_) => return Err(Code::InvalidPayload.failure().with_message("room_id")),
     }
-    match oxsig::code::field::<u32>(&body, "capacity")? {
-        Some(c) if c > MAX_CAPACITY => return Err(Code::InvalidPayload.failure().with_message("capacity")),
-        _ => {}
+    if oxsig::code::field::<u32>(&body, "capacity")?.is_some_and(|c| !capacity_ok(c)) {
+        return Err(Code::InvalidPayload.failure().with_message("capacity"));
     }
     let mut ask = obj.clone();
     ask.remove("record");
@@ -153,17 +173,15 @@ pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: 
     })?;
     let req = settle(ask, record, bot, policy);
     let room = req.room_id.clone().unwrap_or_default();
-    if !valid_room_id(&room) {
-        return Err(Code::InvalidPayload.failure().with_message("room_id"));
-    }
+    let id = room_id(&room)?;
     let body = serde_json::to_value(&req).map_err(|_| Code::InternalError.failure())?;
     if policy.quota.max_rooms > 0 {
         let n = bus.view.lock().map(|v| v.routing.len()).unwrap_or(0) as u32;
-        if n >= policy.quota.max_rooms && bus.room_route(&room).is_none() {
+        if n >= policy.quota.max_rooms && bus.room_route(id).is_none() {
             return Err(Code::QuotaExceeded.failure());
         }
     }
-    let node = match bus.room_route(&room) {
+    let node = match bus.room_route(id) {
         Some(loc) => loc.node,
         None => {
             let (node, live) = bus.place(&room).ok_or_else(|| Code::SfuUnavailable.failure())?;
@@ -177,17 +195,14 @@ pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: 
     env.body = body;
     let out = unwrap(bus.call(&node, &env).await)?;
     let until = tokio::time::Instant::now() + CREATE_VISIBLE_WAIT;
-    while bus.room_route(&room).is_none() && tokio::time::Instant::now() < until {
+    while bus.room_route(id).is_none() && tokio::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Ok(out)
 }
 
 pub async fn get(bus: &Bus, room: &str, user: Option<&str>, me_allowed: bool, tracks: bool) -> Result<serde_json::Value, Failure> {
-    if !valid_room_id(room) {
-        return Err(Code::InvalidPayload.failure().with_message("room_id"));
-    }
-    let loc = bus.room_route(room).ok_or_else(|| Code::RoomNotFound.failure())?;
+    let loc = locate(bus, room)?;
     let mut env = Envelope::new(CallKind::GetRoom);
     env.body = serde_json::json!({ "room_id": room, "tracks": tracks, "me": me_allowed });
     env.user_id = user.map(|u| u.to_string());

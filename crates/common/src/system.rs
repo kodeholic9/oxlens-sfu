@@ -34,6 +34,16 @@ pub struct System {
     pub data: Option<DataSection>,
 }
 
+pub const ROLE_SFU: &str = "sfu";
+pub const ROLE_LOG: &str = "log";
+pub const ROLES: [&str; 4] = [ROLE_SFU, ROLE_LOG, ROLE_REC, ROLE_BOT];
+pub const BUS_UNIT_ID: &str = "bus";
+pub const PARTICIPANT_TYPE_MAX: u8 = 2;
+
+pub fn participant_type_known(pt: u8) -> bool {
+    pt <= PARTICIPANT_TYPE_MAX
+}
+
 pub const REC_KEEP_DAYS_DEFAULT: u32 = 30;
 pub const BOT_KEEP_DAYS_DEFAULT: u32 = 30;
 pub const ROLE_REC: &str = "rec";
@@ -350,7 +360,7 @@ pub struct Unit {
 }
 
 fn default_role() -> String {
-    "sfu".to_string()
+    ROLE_SFU.to_string()
 }
 
 fn default_true() -> bool {
@@ -481,6 +491,9 @@ impl HookSection {
                 Some(k) if !k.hook_allowed => {
                     return Err(SystemError(format!("hook.webhooks[{i}].key {:?} — hook_allowed 계정이 아니다", w.key)));
                 }
+                Some(k) if !k.wants_facts() => {
+                    return Err(SystemError(format!("hook.webhooks[{i}].key {:?} — 그 계정에 facts 가 없어 받을 사실이 없다", w.key)));
+                }
                 Some(_) => {}
             }
             if !seen.insert(w.key.as_str()) {
@@ -515,9 +528,41 @@ impl System {
         System::parse(&text)
     }
 
+    pub fn value_fault(&self) -> Option<String> {
+        if let Some(u) = self.unit.iter().find(|u| !ROLES.contains(&u.role.as_str())) {
+            return Some(format!("unit {} role = {:?} 는 sfu · log · rec · bot 밖이다", u.id, u.role));
+        }
+        if let Some(u) = self.unit.iter().find(|u| u.role == ROLE_LOG && u.kind != UnitKind::Inproc) {
+            return Some(format!("unit {} role = log 는 kind = inproc 다", u.id));
+        }
+        if self.unit.iter().any(|u| u.id == BUS_UNIT_ID) {
+            return Some(format!("unit id {BUS_UNIT_ID:?} 는 감독자의 버스 유닛 이름이다"));
+        }
+        if let Some(r) = RoomUnit::ALL.into_iter().find(|r| self.unit.iter().filter(|u| u.role == r.role()).count() > 1) {
+            return Some(format!("role = {} 유닛이 둘 이상이다", r.role()));
+        }
+        if self.hub.send_queue_max_bytes == 0 {
+            return Some("hub.send_queue_max_bytes 는 1 이상".into());
+        }
+        let mut keys = std::collections::HashSet::new();
+        if let Some(k) = self.hub.auth.api_keys.iter().find(|k| !keys.insert(k.key.as_str())) {
+            return Some(format!("계정 key {:?} 중복", k.key));
+        }
+        if let Some((k, pt)) = self.hub.auth.api_keys.iter().find_map(|k| k.participant_types.iter().find(|p| !participant_type_known(**p)).map(|p| (k, p))) {
+            return Some(format!("계정 {:?} — participant_types 의 {pt} 는 0 ~ {PARTICIPANT_TYPE_MAX} 밖이다", k.key));
+        }
+        if self.bus.listen.is_empty() && self.unit.iter().any(|u| u.kind == UnitKind::Process && u.enabled) {
+            return Some("process 유닛이 있는데 bus.listen 이 비었다 — 넘길 --bus-connect 가 없다".into());
+        }
+        None
+    }
+
     pub fn validate(&self) -> Result<(), SystemError> {
         if !crate::keyspace::valid_piece(&self.bus.namespace) {
             return Err(SystemError(format!("bus.namespace {:?} 는 키 조각이 못 된다", self.bus.namespace)));
+        }
+        if let Some(why) = self.value_fault() {
+            return Err(SystemError(why));
         }
         let mut seen = std::collections::HashSet::new();
         for u in &self.unit {
@@ -611,7 +656,7 @@ impl System {
     }
 
     pub fn first_sfu_unit(&self) -> Option<&Unit> {
-        self.unit.iter().find(|u| u.role == "sfu")
+        self.unit.iter().find(|u| u.role == ROLE_SFU)
     }
 
     pub fn rec_account(&self) -> Option<&ApiKey> {
@@ -749,7 +794,7 @@ impl System {
 mod tests {
     use super::*;
 
-    const MIN: &str = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n";
+    const MIN: &str = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7447\"]\n";
 
     #[test]
     fn strict_and_fixed() {
@@ -904,8 +949,30 @@ mod tests {
     }
 
     #[test]
+    fn values_are_checked_not_only_keys() {
+        let unit = |id: &str, kind: &str, role: &str| format!("[[unit]]\nid = \"{id}\"\nkind = \"{kind}\"\norder = 1\nrole = \"{role}\"\ncmd = [\"a\"]\n");
+        let bad = [
+            ("모르는 role", format!("{MIN}{}", unit("x", "process", "recorder"))),
+            ("log 인데 process", format!("{MIN}{}", unit("l", "process", "log"))),
+            ("id bus", format!("{MIN}{}", unit("bus", "process", "sfu"))),
+            ("send_queue_max_bytes 0", MIN.replace("[bus]", "send_queue_max_bytes = 0\n[bus]")),
+            ("계정 key 겹침", format!("{MIN}{}{}", acct("k", false, ""), acct("k", false, ""))),
+            ("participant_types 7", format!("{MIN}{}", acct("k", false, "participant_types = [7]\n"))),
+            ("process 유닛인데 bus.listen 없음", format!("{}{}", MIN.replace("listen = [\"tcp/127.0.0.1:7447\"]\n", ""), unit("n1", "process", "sfu"))),
+        ];
+        for (why, text) in bad {
+            assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 값의 기동 실패 — {why}");
+        }
+        let two_rec = format!("{MIN}{}[data]\nroot = \"/d\"\n{}{}", acct("r", false, "participant_types = [1]\nhidden_allowed = true\n"), unit("r1", "process", "rec").replace("cmd", "api_key = \"r\"\ncmd"), unit("r2", "process", "rec").replace("cmd", "api_key = \"r\"\ncmd"));
+        assert!(System::parse(&two_rec).is_err(), "정:IMPL-CFG-SYSTEM-FILE 값의 기동 실패 — rec 유닛 둘");
+        assert!(System::parse(&format!("{MIN}{}", unit("l", "inproc", "log").replace("cmd = [\"a\"]\n", ""))).is_ok(), "positive control — log inproc");
+        assert!(System::parse(&format!("{MIN}{}", acct("k", false, "participant_types = [0, 1, 2]\n"))).is_ok(), "positive control — known participant types");
+        assert!(System::parse(&MIN.replace("listen = [\"tcp/127.0.0.1:7447\"]\n", "")).is_ok(), "no child unit — bus.listen may be empty");
+    }
+
+    #[test]
     fn webhook_boot() {
-        let base = acct("acme", true, "");
+        let base = acct("acme", true, "facts = [\"*\"]\n");
         let ok = System::parse(&format!("{MIN}{base}[hook]\n{}", webhook("https://h.example/in", SECRET32, "acme"))).unwrap();
         let hk = ok.hook.as_ref().unwrap();
         assert_eq!(hk.webhook_of("acme").map(|w| w.url.as_str()), Some("https://h.example/in"), "정:IMPL-CFG-SYSTEM-FILE — webhook 은 key 로 계정에 묶인다");
@@ -934,6 +1001,8 @@ mod tests {
         assert!(System::parse(&format!("{MIN}{base}[hook]\n{}", webhook("https://h/in", SECRET32, "nobody"))).is_err(), "정:IMPL-CFG-SYSTEM-FILE — 계정 목록에 없는 key");
         let plain = acct("acme", false, "");
         assert!(System::parse(&format!("{MIN}{plain}[hook]\n{}", webhook("https://h/in", SECRET32, "acme"))).is_err(), "정:IMPL-CFG-SYSTEM-FILE — hook_allowed 아닌 계정의 webhook");
+        let factless = acct("acme", true, "");
+        assert!(System::parse(&format!("{MIN}{factless}[hook]\n{}", webhook("https://h/in", SECRET32, "acme"))).is_err(), "정:IMPL-CFG-SYSTEM-FILE — facts 없는 계정의 webhook(받을 사실이 없다)");
         let two = format!("{MIN}{base}[hook]\n{}{}", webhook("https://a/in", SECRET32, "acme"), webhook("https://b/in", SECRET32, "acme"));
         assert!(System::parse(&two).is_err(), "정:IMPL-CFG-SYSTEM-FILE — 한 계정에 webhook 둘");
         let nokey = format!("{MIN}{base}[hook]\n[[hook.webhooks]]\nurl = \"https://h/in\"\nsecret = \"{SECRET32}\"\n");

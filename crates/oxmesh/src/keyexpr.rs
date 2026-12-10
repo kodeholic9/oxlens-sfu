@@ -26,6 +26,17 @@ pub fn concrete(e: &str) -> bool {
     !e.contains('*')
 }
 
+pub fn key_ok(e: &str) -> bool {
+    valid(e) && concrete(e)
+}
+
+pub fn decl_ok(kind: crate::wire::DeclKind, e: &str) -> bool {
+    match kind {
+        crate::wire::DeclKind::Token => key_ok(e),
+        crate::wire::DeclKind::Sub | crate::wire::DeclKind::Qabl => valid(e),
+    }
+}
+
 fn next(s: &str) -> (&str, &str) {
     match s.find('/') {
         Some(i) => (&s[..i], &s[i + 1..]),
@@ -87,5 +98,22 @@ pub fn includes(mut l: &str, mut r: &str) -> bool {
             l = lr;
             r = rr;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::DeclKind;
+
+    #[test]
+    fn token_keys_and_puts_pass_one_check_and_take_no_wildcard() {
+        for k in ["ox/t/int/sess/*/n1/s1", "ox/t/int/**", "ox/t/a$"] {
+            assert!(!key_ok(k), "정:RULE-MESH-DECL {k:?} is not a token or put key");
+            assert!(!decl_ok(DeclKind::Token, k), "정:RULE-MESH-DECL a remote token {k:?} is not held");
+        }
+        assert!(key_ok("ox/t/int/sess/u/n1/s1") && decl_ok(DeclKind::Token, "ox/t/int/sess/u/n1/s1"));
+        assert!(decl_ok(DeclKind::Sub, "ox/t/int/ev/room/*") && decl_ok(DeclKind::Qabl, "ox/t/int/q/node/n1/**"), "subscriptions and queryables keep wildcards");
+        assert!(!decl_ok(DeclKind::Sub, "ox/t/a$"), "a bad expression is refused for every kind");
     }
 }

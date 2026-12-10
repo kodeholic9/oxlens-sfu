@@ -162,7 +162,9 @@ async fn who(hub: &Hub, headers: &HeaderMap) -> Result<Who, Failure> {
         if let Some(s) = hub.ses.session(sid) {
             return Ok(Who::Session(s.user_id.clone()));
         }
-        if let Some((user, _node)) = hub.bus.find_sess(sid).await {
+        if let Some(piece) = crate::bus::key_piece("session_id", sid)
+            && let Some((user, _node)) = hub.bus.find_sess(piece).await
+        {
             return Ok(Who::Session(user));
         }
         if bearer.is_none() {
@@ -535,7 +537,9 @@ async fn a_shutdown(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::c
 }
 async fn a_log_level(State(hub): St, ConnectInfo(p): Peer, h: HeaderMap, body: Bytes) -> Response {
     guard!(hub, p, h);
-    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return fail(Code::InvalidPayload.failure());
+    };
     res(admin::log_level(&hub, &v).await)
 }
 

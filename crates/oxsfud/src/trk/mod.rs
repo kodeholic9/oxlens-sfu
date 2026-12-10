@@ -7,6 +7,7 @@ use oxsig::msg::{Kind, MediaCodecs, PublishTrack, TrackEntry, TrackEntryType};
 use crate::r#pub::PubStream;
 
 pub const SUPPORTED_VIDEO: &[&str] = &["VP8", "H264"];
+pub const SUPPORTED_AUDIO: &[&str] = &["opus"];
 pub const DEFAULT_AUDIO: &str = "opus";
 pub const DEFAULT_VIDEO: &str = "H264";
 pub const ROOM_H264_PROFILE: &str = "42e0";
@@ -30,8 +31,15 @@ pub fn canonical_video(name: &str) -> Option<&'static str> {
     SUPPORTED_VIDEO.iter().find(|c| c.eq_ignore_ascii_case(name)).copied()
 }
 
-pub fn supported_list() -> serde_json::Value {
-    serde_json::json!(SUPPORTED_VIDEO)
+pub fn supported_list(kind: Kind) -> serde_json::Value {
+    match kind {
+        Kind::Audio => serde_json::json!(SUPPORTED_AUDIO),
+        Kind::Video => serde_json::json!(SUPPORTED_VIDEO),
+    }
+}
+
+pub fn codec_required(kind: Kind) -> oxsig::Failure {
+    oxsig::Code::CodecRequired.failure().with_details(serde_json::json!({ "supported": supported_list(kind) }))
 }
 
 pub fn row_fmtp(codec: &str) -> Option<String> {
@@ -67,17 +75,17 @@ pub fn h264_profile(fmtp: Option<&str>) -> Option<String> {
     fmtp_param(fmtp, "profile-level-id").filter(|p| p.len() >= 4).map(|p| p[..4].to_ascii_lowercase())
 }
 
-pub fn resolve_room_codecs(req: Option<&MediaCodecs>) -> Option<MediaCodecs> {
+pub fn resolve_room_codecs(req: Option<&MediaCodecs>) -> Result<MediaCodecs, Kind> {
     let audio = match req.and_then(|m| m.audio.as_deref()) {
         None => DEFAULT_AUDIO.to_string(),
         Some(a) if a.eq_ignore_ascii_case("opus") => DEFAULT_AUDIO.to_string(),
-        Some(_) => return None,
+        Some(_) => return Err(Kind::Audio),
     };
     let video = match req.and_then(|m| m.video.as_deref()) {
         None => DEFAULT_VIDEO.to_string(),
-        Some(v) => canonical_video(v)?.to_string(),
+        Some(v) => canonical_video(v).ok_or(Kind::Video)?.to_string(),
     };
-    Some(MediaCodecs { audio: Some(audio), video: Some(video) })
+    Ok(MediaCodecs { audio: Some(audio), video: Some(video) })
 }
 
 pub fn room_video(m: &MediaCodecs) -> &str {
@@ -242,6 +250,8 @@ mod tests {
         assert!(matches_room(Kind::Video, Some("H264"), Some("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"), &r));
         assert!(!matches_room(Kind::Video, Some("H264"), Some("packetization-mode=1;profile-level-id=42001f"), &r));
         assert!(!matches_room(Kind::Video, Some("VP8"), None, &r));
-        assert!(resolve_room_codecs(Some(&MediaCodecs { audio: None, video: Some("vp9".into()) })).is_none());
+        assert_eq!(resolve_room_codecs(Some(&MediaCodecs { audio: None, video: Some("vp9".into()) })).err(), Some(Kind::Video));
+        assert_eq!(resolve_room_codecs(Some(&MediaCodecs { audio: Some("PCMU".into()), video: None })).err(), Some(Kind::Audio));
+        assert_eq!(supported_list(Kind::Audio), serde_json::json!(["opus"]), "연:ERR CODEC_REQUIRED — supported lists the refused kind");
     }
 }

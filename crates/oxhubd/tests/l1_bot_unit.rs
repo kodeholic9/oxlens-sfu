@@ -101,7 +101,7 @@ fn the_gateway_hands_the_bot_unit_its_system_file_and_the_diagnostics_place() {
     let dir = std::env::temp_dir().join(format!("oxhubd-l1-bot-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
-    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_bot\"\nsecret = \"s\"\nparticipant_types = [2]\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"b1\"\nkind = \"process\"\norder = 3\nrole = \"bot\"\ncmd = [\"x\"]\napi_key = \"ox_k_bot\"\n[bus]\nnamespace = \"ox\"\n";
+    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_bot\"\nsecret = \"s\"\nparticipant_types = [2]\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"b1\"\nkind = \"process\"\norder = 3\nrole = \"bot\"\ncmd = [\"x\"]\napi_key = \"ox_k_bot\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7447\"]\n";
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
     let load = |t: &str| {
