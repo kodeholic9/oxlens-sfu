@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:IMPL-MOD-TABLE · 연:TRN.frame.WS · 연:RULE-TRN-FLOW-CONTROL · 연:RULE-TRN-REQ-LIFE · SDK:RULE-API-ASYNC · model: claude-opus-5-5
 //! 시그널링 — WS 소켓 · pid · 윈도우 · 대기표 · ACK(SDK:IMPL-MOD-TABLE internal/signaling · 연:TRN.frame.WS · 연:RULE-TRN-FLOW-CONTROL · 연:RULE-TRN-REQ-LIFE).
 //! 소켓의 읽기 · 쓰기만 태스크고, 대기표는 SDK 루프가 쥔다(루프 하나 — SDK:RULE-API-ASYNC). 응답은 요청에 실어 둔 쓰임새(`Purpose`)로 루프가 직접 가른다 — 콜백을 주입하지 않는다.
 //! ★받은 통지는 ACK 을 먼저 보내고 루프에 넘긴다 · LEAVE 통지는 ACK 하지 않고 끊김 사유로 들고 있는다.
@@ -18,7 +19,6 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::generated::ws_wire::{CODES, Lane, Op};
 use crate::wire::frame::{self, Frame, Kind};
 
-/// 소켓 사건 — sgen = 몇째 소켓(옛 소켓의 사건은 루프가 버린다)
 #[derive(Debug)]
 pub(crate) enum SockIn {
     Open(u64),
@@ -32,7 +32,6 @@ struct Socket {
 }
 
 impl Socket {
-    /// 닫기를 보내고 놓는다 — 쓰기 태스크가 그것을 내보내고 스스로 끝난다(떼어 낼 때 끊지 않는다)
     fn release(mut self) {
         let _ = self.out.send(Message::Close(None));
         self.tasks.clear();
@@ -47,7 +46,6 @@ impl Drop for Socket {
     }
 }
 
-/// WS 하나 — `ws://` 는 TCP · `wss://` 는 TLS 위(context 202611/20261108d E2)
 async fn open_ws(url: &str, auth: &str, tls: Option<&Arc<ClientConfig>>) -> Option<tokio_tungstenite::WebSocketStream<crate::tls::Stream>> {
     let s = crate::tls::dial(auth, tls).await.ok()?;
     tokio_tungstenite::client_async(url, s).await.ok().map(|(ws, _)| ws)
@@ -93,7 +91,6 @@ fn spawn_socket(url: String, auth: String, tls: Option<Arc<ClientConfig>>, sgen:
     Socket { out, tasks: vec![h.abort_handle()] }
 }
 
-/// 요청의 쓰임새 — 응답이 오면 루프가 이것으로 받는 곳을 고른다
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Purpose {
     Bind,
@@ -112,7 +109,6 @@ pub(crate) enum Purpose {
     Message { id: u64 },
 }
 
-/// 요청의 끝 — 응답(성공 · 실패) · 소켓이 끝나 버림(소켓 op) · 세션이 끝나 버림 · 기한 초과
 #[derive(Debug)]
 pub(crate) enum Outcome {
     Ok(Value),
@@ -130,7 +126,6 @@ struct Pending {
     sent_at: Option<Instant>,
 }
 
-/// 소켓에 묶인 op — 소켓이 끝나면 버린다(연:RULE-TRN-REQ-LIFE 2)
 fn socket_op(op: Op) -> bool {
     matches!(op, Op::Bind | Op::Resume | Op::Heartbeat)
 }
@@ -144,14 +139,10 @@ fn lane_rank(l: Lane) -> u8 {
     }
 }
 
-/// 받은 프레임 하나의 결과
 #[derive(Debug, PartialEq)]
 pub(crate) enum Got {
-    /// 아는 op 의 통지 — ACK 은 이미 나갔다
     Notice(Op, Value),
-    /// 모르는 op 의 통지 — `1001` 실패로 이미 답했고 버린다
     Unknown(u16),
-    /// 위로 올릴 것 없음(응답 · LEAVE · HEARTBEAT · 다른 소켓 세대)
     Nothing,
 }
 
@@ -187,7 +178,6 @@ impl Sig {
         self.last_rx
     }
 
-    /// 새 소켓을 연다 — 옛 소켓은 떼고 소켓에 묶인 요청은 버린다 · 대기표는 남긴다
     pub(crate) fn connect(&mut self, tx: &mpsc::UnboundedSender<SockIn>, ended: &mut Vec<(Purpose, Outcome)>) {
         if let Some(s) = self.sock.take() {
             s.release();
@@ -199,7 +189,6 @@ impl Sig {
         self.sock = Some(spawn_socket(self.url.clone(), self.auth.clone(), self.tls.clone(), self.sgen, tx.clone()));
     }
 
-    /// LEAVE 없이 소켓을 닫는다(사유 없는 끊김)
     pub(crate) fn close(&mut self, ended: &mut Vec<(Purpose, Outcome)>) {
         if let Some(s) = self.sock.take() {
             s.release();
@@ -207,7 +196,6 @@ impl Sig {
         self.detach(ended);
     }
 
-    /// 세션 끝 — LEAVE 는 큐를 거치지 않고 곧바로 · 남은 대기표는 closed
     pub(crate) fn send_leave(&mut self, ended: &mut Vec<(Purpose, Outcome)>) {
         let pid = self.next_pid();
         if let Some(s) = self.sock.take() {
@@ -227,7 +215,6 @@ impl Sig {
         true
     }
 
-    /// 소켓이 닫혔다 — 이 소켓의 것이면 들고 있던 LEAVE 사유를 돌려준다
     pub(crate) fn closed(&mut self, sgen: u64, ended: &mut Vec<(Purpose, Outcome)>) -> Option<Option<Value>> {
         if sgen != self.sgen || self.sock.is_none() {
             return None;
@@ -237,7 +224,6 @@ impl Sig {
         Some(leave)
     }
 
-    /// 요청 — 끝은 루프가 `Outcome` 으로 받는다
     pub(crate) fn request(&mut self, op: Op, body: Value, purpose: Purpose, ended: &mut Vec<(Purpose, Outcome)>) {
         if self.ended {
             ended.push((purpose, Outcome::Closed));
@@ -256,7 +242,6 @@ impl Sig {
         self.pump(ended);
     }
 
-    /// 세션이 섰다 — same = 같은 세션이 이어졌다(들고 있던 요청을 처음 차례 · 처음 pid 로) · 아니면 옛 세션 요청을 버린다
     pub(crate) fn session_up(&mut self, same: bool, ended: &mut Vec<(Purpose, Outcome)>) {
         let mut held = std::mem::take(&mut self.held);
         held.sort_by_key(|p| p.pid);
@@ -276,7 +261,6 @@ impl Sig {
         self.pump(ended);
     }
 
-    /// 세션이 끝났다 — 대기표 전부 closed · 다음 connect() 전까지 새 요청도 closed
     pub(crate) fn session_end(&mut self, ended: &mut Vec<(Purpose, Outcome)>) {
         self.ended = true;
         for p in self.held.drain(..) {
@@ -291,7 +275,6 @@ impl Sig {
         self.up = false;
     }
 
-    /// 쓰임새가 맞는 요청을 버린다(그 방의 요청 버림 — 효과 ws.abandon) — 응답이 와도 짝이 없어 버려진다
     pub(crate) fn forget(&mut self, pred: impl Fn(&Purpose) -> bool) {
         self.waiting.retain(|p| !pred(&p.purpose));
         self.held.retain(|p| !pred(&p.purpose));
@@ -343,7 +326,6 @@ impl Sig {
         }
     }
 
-    /// 모르는 통지 op 의 실패 응답 — `1001 UNKNOWN_OP`(연:RULE-TRN-NOTIFY-ACK) · 아는 op 의 body 를 못 읽은 것은 이 길이 아니라 ACK
     fn refuse_unknown(&self, op: u16, pid: u32) {
         let (code, name, permanent) = CODES.iter().copied().find(|c| c.1 == "UNKNOWN_OP").unwrap_or((1001, "UNKNOWN_OP", Some(true)));
         let body = serde_json::json!({ "code": code, "name": name, "permanent": permanent.unwrap_or(true) });
@@ -352,7 +334,6 @@ impl Sig {
         }
     }
 
-    /// 받은 프레임 — 통지면 `Notice(op, body)` · 모르는 op 의 통지면 `Unknown(op)`(실패로 답했다 — 부르는 쪽이 WARN) · 응답이면 그 요청의 끝을 ended 에
     pub(crate) fn receive(&mut self, sgen: u64, f: Frame, ended: &mut Vec<(Purpose, Outcome)>) -> Got {
         if sgen != self.sgen {
             return Got::Nothing;
@@ -384,7 +365,6 @@ impl Sig {
         Got::Nothing
     }
 
-    /// 기한(T-req) — 넘긴 요청만 버리고 소켓을 닫는다 · 들고 있는 요청도 끊긴 동안 센다 · 닫아야 하면 true
     pub(crate) fn check_timeouts(&mut self, ended: &mut Vec<(Purpose, Outcome)>) -> bool {
         let now = Instant::now();
         let over = |p: &Pending| p.sent_at.is_some_and(|t| now.duration_since(t) > self.req_timeout);
@@ -408,12 +388,10 @@ impl Sig {
         cut
     }
 
-    /// 기한 시계를 돌릴 일이 있나(보낸 것 · 들고 있는 것)
     pub(crate) fn counting(&self) -> bool {
         !self.inflight.is_empty() || !self.held.is_empty()
     }
 
-    /// 소켓을 뗀다 — 소켓에 묶인 요청은 버리고 보낸 요청은 대기표에 남긴다
     fn detach(&mut self, ended: &mut Vec<(Purpose, Outcome)>) {
         self.sock = None;
         self.open = false;

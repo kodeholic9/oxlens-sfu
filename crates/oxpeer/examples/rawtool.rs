@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-PART · model: claude-opus-5-5
 //! 원시 파트 읽기 도구(context 202611/20261109d P8) — 녹음 원시 파트(MCAP)에서 프레임 목록을 JSON 한 줄로 낸다. ★판정은 하지 않는다(재는 쪽은 labs).
 //!
 //!   rawtool frames <dir> <stem>            전체 파트를 이어 파이프라인으로 조립한 프레임
@@ -49,7 +50,6 @@ fn main() {
     println!("{}", json!({ "parts": src.parts().len(), "records": recs.len(), "reference": reference, "frames": frames }));
 }
 
-/// 우리 파이프라인 — 세그먼트와 상관없이 조립된 프레임 전부(출처 없는 프레임 포함) · ★메운 PLC 는 뺀다(조립이 아니라 정리층이 지은 것 — SDK:RULE-PLAT-REC-GAP · 202611/20261109f)
 fn our_frames(recs: &[Record]) -> Vec<Value> {
     let mut p = Pipeline::new(Policy::Span { time_ns: u64::MAX, bytes: u64::MAX });
     let mut out = Vec::new();
@@ -66,7 +66,6 @@ fn our_frames(recs: &[Record]) -> Vec<Value> {
     out
 }
 
-/// H264 영상 프레임마다 [줄 SSRC, RTP 시각, 키프레임, [NAL 종류 …]] — Annex-B 시작 부호로 가른다
 fn nal_frames(recs: &[Record]) -> Vec<Value> {
     let mut p = Pipeline::new(Policy::Span { time_ns: u64::MAX, bytes: u64::MAX });
     let mut out = Vec::new();
@@ -100,7 +99,6 @@ fn reference_frames(recs: &[Record]) -> Vec<Value> {
         Vp8(SampleBuilder<Vp8Packet>),
         H264(SampleBuilder<H264Packet>),
     }
-    // 줄 SSRC → (코덱 · 영상인가) — ctl/track rows(SDK:RULE-PLAT-REC-RAW)
     let mut rows: BTreeMap<u32, (String, bool)> = BTreeMap::new();
     let mut sbs: BTreeMap<u32, Sb> = BTreeMap::new();
     let mut out: BTreeMap<u32, Vec<Value>> = BTreeMap::new();

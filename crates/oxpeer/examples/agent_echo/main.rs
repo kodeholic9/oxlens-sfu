@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-PC-MODE · 연:EX-LINK-SDP-LISTEN-ONLY · SDK:RULE-PLAT-REC-TAP · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! 예제 에이전트(context 202611/20261107c C9) — 서버사이드 SDK(oxpeer)로 방에 봇 참가자(`participant_type:2`)로 들어가 ★말한다.
 //! `echo`(기본) — 무전방 되울림: 화자의 발언(무전 슬롯 오디오)을 받아 두었다가 그가 놓으면 발언권을 눌러 허가 사이에 그대로 되돌려 말하고 놓는다.
 //!   받기 · 누르기 · 말하기(반이중 발행 · 송신 시계) · 놓기를 한 판에 다 지난다. 출처가 없는 패킷은 담지 않는다.
@@ -99,7 +100,6 @@ fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 const OPUS_20MS: Duration = Duration::from_millis(20);
 const SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE];
-/// 표지 본문의 「보낸 이」 — 에이전트는 자기 ssrc 를 모른다(SDK 몫) · 표지 쪽 고정값
 const BEACON_TAG_AUDIO: u32 = 0xA6E7_0001;
 const BEACON_TAG_VIDEO: u32 = 0xA6E7_0002;
 
@@ -111,8 +111,6 @@ fn beacon_audio(n: u32) -> Bytes {
     Bytes::from(b)
 }
 
-/// 영상 표지 — 층 표지 바이트(시뮬캐스트 `l` · `h` · 아니면 0) 뒤에 (표지, 번호) · 코덱 꼴로 싼다(2층 봇 `video_marked` 와 같은 꼴)
-/// VP8 = 키 표시 바이트로 시작하는 프레임 · H264 = Annex-B NAL 하나(머리 IDR 0x65 · 비IDR 0x41 · 본문은 에뮬레이션 방지 · 채움 AA)
 fn beacon_video(n: u32, key: bool, layer: u8, codec: &str) -> Bytes {
     let mut mark = vec![layer];
     mark.extend(BEACON_TAG_VIDEO.to_be_bytes());
@@ -179,7 +177,6 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    // 전이 통(SDK:RULE-DIAG-EVENTS `transition`) — 걸음 수 · 받지 않는 사건 수 · 라벨 가짓수를 요약에 싣는다(20261109)
     let diag = std::sync::Arc::new(std::sync::Mutex::new((0u64, 0u64, std::collections::BTreeSet::<String>::new())));
     {
         let mut tr = client.transitions();
@@ -251,7 +248,6 @@ async fn main() {
     println!("{out}");
 }
 
-/// 오디오(전이중 · 반이중) · 영상(`--video` · 전이중 · `--simulcast`) 발행
 async fn publish_all(client: &Client, a: &Args, full: bool) -> Result<(LocalTrack, Option<LocalTrack>), oxpeer::Error> {
     let duplex = if full { Duplex::Full } else { Duplex::Half };
     let audio = client.publish(&a.room, TrackSpec { kind: Kind::Audio, duplex, simulcast: false }).await?;
@@ -259,12 +255,10 @@ async fn publish_all(client: &Client, a: &Args, full: bool) -> Result<(LocalTrac
     Ok((audio, video))
 }
 
-/// 되울림 — 남의 발언을 받아 두고 · 그가 놓으면(화자 없음) 눌러서 허가 뒤 그대로 말하고 놓는다
 #[allow(clippy::too_many_arguments)]
 async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::Media, track: LocalTrack, me: &str, room: &str, stop: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>, out: &mut Value) {
     let mut speaker: Option<String> = None;
     let mut heard: Vec<Bytes> = Vec::new();
-    // 들은 패킷의 출처 주인(SDK:RULE-PLAT-SERVER 「출처 표지」) — 「누가 말했나」를 화자 사건이 아니라 패킷이 알린다
     let mut heard_from: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut echoes: Vec<Value> = Vec::new();
     let mut ptt: Vec<Value> = Vec::new();
@@ -278,7 +272,6 @@ async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::
                     Event::Speaker { room: r, user_id } if r == room => {
                         let was = speaker.take();
                         speaker = user_id.filter(|u| u != me);
-                        // 남의 발언이 끝났다 — 되울린다
                         if speaker.is_none() && let Some(from) = was && !heard.is_empty() {
                             let packets = std::mem::take(&mut heard);
                             let sources: Vec<String> = std::mem::take(&mut heard_from).into_iter().collect();
@@ -292,7 +285,6 @@ async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::
                                     }
                                     sent += 1;
                                 }
-                                // 송신 시계가 다 내보낼 때까지(통에 쌓인 만큼) 기다렸다 놓는다
                                 track.drain().await;
                             }
                             let _ = client.ptt_release(room).await;
@@ -306,7 +298,6 @@ async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::
             }
             p = media.next() => {
                 let Some(p) = p else { break };
-                // 무전 슬롯 오디오(주인 없음)만 · 남이 말하는 동안만 · ★출처가 남인 패킷만(출처 없음은 담지 않는다)
                 let from = p.source.as_ref().and_then(|s| s.user_id.clone());
                 if p.room == room && p.kind == "audio" && p.user_id.is_none() && speaker.is_some() && p.source.is_some() && from.as_deref() != Some(me) {
                     if let Some(u) = from {
@@ -323,7 +314,6 @@ async fn echo(client: &Client, events: &mut oxpeer::Events, media: &mut oxpeer::
     }
 }
 
-/// 누르고 허가(또는 거절 · 시한)를 기다린다
 async fn press_and_wait(client: &Client, events: &mut oxpeer::Events, room: &str, ptt: &mut Vec<Value>, t0: Instant) -> bool {
     if client.ptt_press(room, 0).await.is_err() {
         return false;
@@ -349,7 +339,6 @@ async fn press_and_wait(client: &Client, events: &mut oxpeer::Events, room: &str
     }
 }
 
-/// 걸음 — 형상마다 정해진 때(시작 기준 ms)
 #[derive(Clone, Debug)]
 enum Step {
     Half,
@@ -377,7 +366,6 @@ fn plan(a: &Args) -> Vec<(u64, Step)> {
     }
 }
 
-/// 표지 — 오디오 20ms · 영상 33ms(30 장마다 키프레임 · 키프레임 요청이 오면 그 층 다음 장) · 걸음표대로 밟는다
 async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: Option<LocalTrack>, stop: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>, out: &mut Value) {
     let (mut audio, mut video) = (audio, video);
     let mut layers = video.as_ref().map(|v| v.layers()).unwrap_or(0);
@@ -482,7 +470,6 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
                 Some(Event::Ptt { room, event, ptt: info }) => ptt.push(ptt_json(&event, &info, json!({ "room": room, "wall_ms": wall_ms() }))),
                 Some(Event::Session(s)) => sessions.push(json!({ "state": format!("{:?}", s.state), "wall_ms": wall_ms() })),
                 Some(Event::Rebuilt) => sessions.push(json!({ "state": "Rebuilt", "wall_ms": wall_ms() })),
-                // 입장(처음 · 재구축 · 다시 connect) — 2층이 명단 통지를 셀 때 에이전트의 입장 사실로 쓴다
                 Some(Event::Joined { room }) => joins.push(json!({ "room": room, "wall_ms": wall_ms() })),
                 Some(Event::Closed { .. }) if a.mode != "reconnect" => break,
                 None => break,
@@ -516,7 +503,6 @@ fn fault_json(e: &oxpeer::Error) -> Value {
     json!({ "code": e.code, "name": e.name, "category": e.category.as_str(), "permanent": e.permanent, "details": e.details, "cause": e.cause.as_deref().map(fault_json) })
 }
 
-/// 진짜 코덱 표본 — 오디오 20ms · 영상 33ms 로 되풀이(끝나면 처음부터 — 첫 프레임이 키프레임) · 키프레임 요청이 오면 다음 키프레임으로
 async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: Option<LocalTrack>, stop: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>, out: &mut Value) {
     let read = |p: &Option<String>| p.as_ref().map(|x| std::fs::read(x).unwrap_or_else(|e| panic!("표본 {x}: {e}")));
     let opus = read(&a.opus).map(|b| media::read_ogg(&b)).unwrap_or_default();
@@ -548,7 +534,6 @@ async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: O
             }
             e = events.next() => match e {
                 Some(Event::KeyframeRequested { .. }) => {
-                    // 다음 키프레임으로 — 없으면 처음(첫 프레임은 키프레임)
                     vi = keys.iter().copied().find(|k| *k >= vi).unwrap_or(0);
                     kreq.push(t0.elapsed().as_millis() as u64);
                 }
@@ -566,7 +551,6 @@ async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: O
     }
 }
 
-/// 발언권 사건 한 줄 — 상태 · 사유(거절 · 회수) · 허가 시간 · 순번(SDK:IMPL-FLR-EXPOSE 거울)
 fn ptt_json(event: &str, p: &oxpeer::PttInfo, mut base: Value) -> Value {
     let cause = match event {
         "denied" => p.last_deny.as_ref(),

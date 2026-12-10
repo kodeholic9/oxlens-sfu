@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! 송신 쪽 대역 추정(context 202611/20261108d E4) — 발행 연결마다 하나. 패킷마다 transport-cc 번호를 채워 보낸 때 · 크기를 적고,
 //! 서버 TWCC 피드백(draft-holmer-rmcat-transport-wide-cc-extensions-01 · 서버 `rtcp/mod.rs` `build_twcc`)으로
 //! ①손실 기반(1초 창 — 10% 넘으면 줄이고 2% 밑이면 8% 올린다 · libwebrtc 손실 제어기 꼴) ②지연 기울기(보낸 간격 대비 도착 간격의 추세 — 과사용이면 받힌 비트레이트의 85%)
@@ -10,16 +11,12 @@ use std::time::{Duration, Instant};
 pub(crate) const START_BPS: u64 = 300_000;
 pub(crate) const MIN_BPS: u64 = 30_000;
 pub(crate) const MAX_BPS: u64 = 10_000_000;
-/// 보낸 기록을 쥐는 시간(피드백이 이보다 늦으면 그 번호는 버린다)
 const KEEP: Duration = Duration::from_secs(2);
-/// 손실을 세는 창
 const LOSS_WINDOW: Duration = Duration::from_secs(1);
-/// 지연 기울기 — 한 무리로 볼 보낸 간격 · 추세를 볼 무리 수 · 문턱(ms)
 const GROUP_US: i64 = 5_000;
 const TREND_N: usize = 20;
 const OVERUSE_MS: f64 = 12.5;
 
-/// 받은 TWCC 하나 — (전송 번호, 받은 시각 µs · None = 못 받음)
 pub(crate) fn parse_twcc(p: &[u8]) -> Option<Vec<(u16, Option<i64>)>> {
     if p.len() < 20 || p[1] != 205 || p[0] & 0x1f != 15 {
         return None;
@@ -75,9 +72,7 @@ pub(crate) fn parse_twcc(p: &[u8]) -> Option<Vec<(u16, Option<i64>)>> {
     Some(out)
 }
 
-/// 발행 연결 하나의 추정기
 pub(crate) struct Bwe {
-    /// transport-cc 확장 번호(0 = 끔 — 번호를 채우지 않는다)
     pub ext: u8,
     next: u16,
     sent: HashMap<u16, (Instant, usize)>,
@@ -85,17 +80,14 @@ pub(crate) struct Bwe {
     target: u64,
     remb: Option<u64>,
     reported: u64,
-    /// 손실 창 — (받음, 잃음) · 창 시작
     win: (u64, u64),
     win_at: Option<Instant>,
     pub loss: f64,
-    /// 지연 — 앞 무리(보낸 µs · 받은 µs) · 쌓은 지연 · 매끈한 값 · (받은 ms, 매끈한 값) 이력
     group: Option<(i64, i64)>,
     acc: f64,
     smooth: f64,
     hist: VecDeque<(f64, f64)>,
     pub overuse: bool,
-    /// 받힌 바이트 — (받은 µs, 크기)
     acked: VecDeque<(i64, usize)>,
     t0: Instant,
 }
@@ -111,7 +103,6 @@ impl Bwe {
         self.remb.map_or(self.target, |r| self.target.min(r.max(MIN_BPS)))
     }
 
-    /// 평문 RTP 의 transport-cc 자리에 번호를 채우고 보낸 것을 적는다 — 머리 맨 앞 확장이 우리 번호 · 길이 2 일 때만(`SendTrack::header` 가 그렇게 짓는다)
     pub(crate) fn stamp(&mut self, pkt: &mut [u8], now: Instant) {
         if self.ext == 0 || pkt.len() < 20 || pkt[0] & 0x10 == 0 || pkt[0] & 0x0f != 0 || pkt[12..14] != [0xBE, 0xDE] || pkt[16] != (self.ext << 4) | 1 {
             return;
@@ -133,7 +124,6 @@ impl Bwe {
         self.report()
     }
 
-    /// TWCC 피드백 하나 — 바뀐 목표가 앞서 알린 값과 5% 넘게 다르면 돌려준다
     pub(crate) fn on_feedback(&mut self, fb: &[(u16, Option<i64>)], now: Instant) -> Option<u64> {
         for (seq, rx) in fb {
             let Some(&(sent_at, size)) = self.sent.get(seq) else { continue };
@@ -190,7 +180,6 @@ impl Bwe {
         }
     }
 
-    /// 지연 기울기(trendline) — 보낸 간격 5ms 안을 한 무리로 보고 무리마다 (도착 간격 − 보낸 간격)을 쌓아 추세를 본다
     fn delay(&mut self, sent_us: i64, recv_us: i64) {
         let Some((gs, gr)) = self.group else {
             self.group = Some((sent_us, recv_us));
@@ -223,7 +212,6 @@ impl Bwe {
 mod tests {
     use super::*;
 
-    /// 서버 `build_twcc` 와 같은 꼴 — 두 비트 상태 벡터만(7 개씩) · 받은 것은 작은 차(1 바이트)
     fn twcc(base: u16, rx: &[Option<i64>]) -> Vec<u8> {
         let mut b = vec![0x8f, 205, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2];
         b.extend(base.to_be_bytes());
@@ -253,7 +241,6 @@ mod tests {
     fn parse_vector_and_run() {
         let p = twcc(100, &[Some(1_000), None, Some(2_000)]);
         assert_eq!(parse_twcc(&p).unwrap(), vec![(100, Some(1_000)), (101, None), (102, Some(2_000))]);
-        // 달리기 꼴 — 받음 300 개 같은 상태(작은 차 0)
         let mut b = vec![0x8f, 205, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 5, 1, 44, 0, 0, 1, 0];
         b.extend((0x2000u16 | 300).to_be_bytes());
         b.extend(std::iter::repeat_n(0u8, 300));
@@ -269,7 +256,6 @@ mod tests {
         p
     }
 
-    /// 손실 20% 가 이어지면 목표가 내려가고 · 손실 0 이 이어지면 올라간다 — 앞서 알린 값과 5% 넘게 다를 때만 알린다
     #[test]
     fn loss_lowers_and_clean_raises() {
         for (loss_every, down) in [(5u16, true), (0, false)] {
@@ -291,7 +277,6 @@ mod tests {
                 }
             }
             if down {
-                // 1초 창마다 (1 − 0.5 × 0.2) = 0.9 배 — 다섯 창이면 0.59 배
                 assert!(b.target() < START_BPS * 6 / 10, "손실 20% 6초 — {} {reports:?}", b.target());
                 assert!((b.loss - 0.2).abs() < 0.02);
             } else {
@@ -301,7 +286,6 @@ mod tests {
         }
     }
 
-    /// 도착 간격이 보낸 간격보다 계속 길어지면(줄이 찬다) 과사용 — 목표가 받힌 비트레이트의 85% 아래로(목표 2Mbps 에서 시작 · 받힌 것은 약 680kbps)
     #[test]
     fn growing_delay_is_overuse() {
         let mut b = Bwe { ext: 6, target: 2_000_000, reported: 2_000_000, ..Bwe::default() };
@@ -311,7 +295,6 @@ mod tests {
             let mut p = pkt(6);
             b.stamp(&mut p, now);
             let seq = u16::from_be_bytes([p[17], p[18]]);
-            // 보낸 간격 10ms · 도착 간격 12ms
             b.on_feedback(&[(seq, Some((k * 12_000) as i64))], now);
         }
         assert!(b.overuse);

@@ -16,10 +16,8 @@ use crate::error::Error;
 pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-/// 스트림 하나 — TCP 또는 TLS 위 TCP
 pub(crate) type Stream = Pin<Box<dyn Io>>;
 
-/// 믿을 뿌리 — None 이면 webpki 뿌리
 pub(crate) fn client_config(root_pem: Option<&[u8]>) -> Result<Arc<ClientConfig>, Error> {
     let mut roots = RootCertStore::empty();
     match root_pem {
@@ -43,8 +41,6 @@ pub(crate) fn client_config(root_pem: Option<&[u8]>) -> Result<Arc<ClientConfig>
     Ok(Arc::new(cfg))
 }
 
-/// 인증서 하나 고정 — 받은 끝 인증서가 그 PEM 의 인증서와 바이트로 같을 때만 믿는다(이름 검사 없음 · 시스템 신뢰 저장소 안 씀).
-/// 같은 기계의 hub 에 루프백으로 붙는 녹음 유닛 몫(정:IMPL-OPS-REC-UNIT 로컬 게이트웨이 · `--hub-ca`) — 서명 검증은 rustls 그대로 한다.
 pub fn pinned_config(pem: &[u8]) -> Result<Arc<ClientConfig>, Error> {
     let cert = rustls_pemfile::certs(&mut std::io::BufReader::new(pem))
         .next()
@@ -105,7 +101,6 @@ impl tokio_rustls::rustls::client::danger::ServerCertVerifier for Pinned {
     }
 }
 
-/// `host:port` 로 잇는다 — tls 가 있으면 그 위에 TLS(SNI = host)
 pub(crate) async fn dial(auth: &str, tls: Option<&Arc<ClientConfig>>) -> Result<Stream, Error> {
     let tcp = TcpStream::connect(auth).await.map_err(|e| Error::transport(format!("{auth}: 연결 {e}")))?;
     let _ = tcp.set_nodelay(true);
@@ -126,7 +121,6 @@ mod tests {
     use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio_tungstenite::tungstenite::Message;
 
-    /// 자가 서명 `localhost` — (뿌리 PEM, 수락기)
     fn server() -> (Vec<u8>, TlsAcceptor) {
         let c = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let pem = c.cert.pem().into_bytes();
@@ -136,7 +130,6 @@ mod tests {
         (pem, TlsAcceptor::from(Arc::new(cfg)))
     }
 
-    /// https 토큰 발급 하나 · wss 한 번 오감 — 사설 뿌리를 주면 붙고 · 안 주면(webpki) 거절된다
     #[tokio::test]
     async fn https_and_wss_with_private_root() {
         let (pem, acc) = server();
@@ -181,7 +174,6 @@ mod tests {
         assert_eq!(ws.next().await.unwrap().unwrap(), Message::Binary(vec![1, 2, 3]));
     }
 
-    /// 인증서 하나 고정 — 루프백 IP(이름이 인증서와 다름)로 붙어도 같은 인증서면 붙고 · 다른 인증서면 거절(정:IMPL-OPS-REC-UNIT `--hub-ca`)
     #[tokio::test]
     async fn pinned_cert_matches_bytes_not_names() {
         let (pem, acc) = server();
@@ -209,7 +201,6 @@ mod tests {
         assert!(dial(&auth, Some(&pinned_config(&other).unwrap())).await.is_err(), "다른 인증서는 거절");
     }
 
-    /// 앞에서 읽어 버린 네 바이트를 되돌려 주는 감싸개(시험 서버가 HTTP · WS 를 한 포트에서 가른다)
     struct PrefixIo<S> {
         head: Vec<u8>,
         inner: S,

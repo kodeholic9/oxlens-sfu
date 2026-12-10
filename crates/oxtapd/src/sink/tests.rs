@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-REC-MKV · model: claude-opus-5-5
 //! 1층 — 녹음 유닛 결과물(정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-REC-MKV): Ogg · Matroska 바이트 결정론 · 이름 · 회전 · 디스크 하한 · 회수 · 덮음 요약 · 키프레임 요청
 
 use std::path::{Path, PathBuf};
@@ -30,7 +31,6 @@ fn ogg_sink_bytes_are_identical_for_identical_records() {
 
 #[test]
 fn ogg_files_are_named_by_the_server_talk_id() {
-    // SDK:RULE-PLAT-REC-SPLIT 발언 번호 = `taken` 의 발언 id · 결과물 `{방}-{발언 id}-{화자}.ogg`
     let d = tmp("ogg-talk");
     let mut sink = OggSink::new(&d).unwrap();
     let out = run_pipe(Policy::Utterance, &with_talk(stream()));
@@ -57,7 +57,6 @@ fn ogg_with_filled_frames_spans_rtp_time() {
     assert_eq!(u64::from(f.end_ts.unwrap() - f.first_ts.unwrap()), f.samples, "메운 뒤 표본 수 = RTP 폭");
 }
 
-/// 같은 레코드열 → 같은 Matroska 바이트 · 줄이 바뀐 세그먼트는 `log_time` 차로 잇는다 · UTC 없으면 첫 프레임 레코드 시각
 fn mkv_build(recs: &[Record], dir: &Path) -> Vec<MkvFile> {
     let mut pl = Pipeline::new(Policy::Utterance);
     let mut sink = MkvSink::new(dir).unwrap();
@@ -102,7 +101,6 @@ fn mkv_sink_is_deterministic_and_rebases_across_rows() {
 fn mkv_start_is_back_computed_from_first_synced_frame() {
     let ms = 1_000_000u64;
     let u1 = serde_json::json!([{ "track_id": "cam-u1", "kind": "video", "user_id": "u1", "csrc": 9 }]);
-    // SR — NTP 초 3_000_000_000(1900 기준) ↔ RTP 9000. 첫 프레임(3000)은 SR 전이라 UTC 없음 · 셋째(9000)가 첫 동기
     let ntp = 3_000_000_000u64 << 32;
     let recs = [
         rec(1, 0, Channel::Track, track_list("r", u1, serde_json::json!({ "200": vrow("cam-u1") }))),
@@ -166,14 +164,12 @@ fn mkv_av_file_across_rtp_wrap_of_both_tracks_is_one_file_moving_forward() {
     std::fs::remove_dir_all(&d).ok();
 }
 
-// ── 시험 단계 T2(202611/20261110d) — RTP seq 넘침(설계 §10-3 「seq 넘침도 같은 방식」) ──
 
 #[test]
 fn pipeline_assembles_video_frame_across_seq_wrap_and_ogg_keeps_range() {
     let ms = 1_000_000u64;
     let u1 = serde_json::json!([{ "track_id": "cam-u1", "kind": "video", "user_id": "u1", "csrc": 9 }]);
     let mut recs = vec![rec(1, 0, Channel::Track, track_list("r", u1, serde_json::json!({ "200": vrow("cam-u1") })))];
-    // 키프레임 한 장이 조각 셋 — seq 65535 · 0 · 1(marker) · 다음 델타 2
     recs.push(rec(2, ms, Channel::Rtp(200), pkt(65535, 3000, false, Some(9), &[0x10, 0x00, 0x9d, 1])));
     recs.push(rec(3, ms, Channel::Rtp(200), pkt(0, 3000, false, Some(9), &[0x00, 2])));
     recs.push(rec(4, ms, Channel::Rtp(200), pkt(1, 3000, true, Some(9), &[0x00, 3])));
@@ -185,7 +181,6 @@ fn pipeline_assembles_video_frame_across_seq_wrap_and_ogg_keeps_range() {
     assert_eq!((fr[1].0, fr[1].1), (2, 2));
     assert_eq!(pl.counts().broken, 0);
 
-    // 발언 파일(Ogg) — seq 범위가 넘침을 가로질러도 첫 · 끝이 그대로
     let tracks = serde_json::json!([{ "track_id": "slot-a", "kind": "audio" }]);
     let rows = serde_json::json!({ "100": { "track_id": "slot-a", "kind": "audio", "codec": "opus", "pt": 111 } });
     let mut a = vec![rec(1, 0, Channel::Track, track_list("r", tracks, rows)), rec(1, 0, Channel::Floor, br#"{"room":"r","event":"taken","user_id":"A","sources":[7],"seq":1}"#.to_vec())];
@@ -208,7 +203,6 @@ fn pipeline_assembles_video_frame_across_seq_wrap_and_ogg_keeps_range() {
     std::fs::remove_dir_all(&d).ok();
 }
 
-// ── #4(202611/20261110e) — Matroska 사람마다 영상 · 음성 한 파일 ──
 
 fn mkv_av_build(recs: &[Record], dir: &Path, policy: Policy, cfg: MkvConfig) -> (Vec<MkvFile>, Vec<String>) {
     let mut pl = Pipeline::new(policy);
@@ -238,7 +232,6 @@ fn mkv_person_gets_one_file_with_video_and_audio_on_one_timeline() {
     assert_eq!(f.base, "utc", "두 트랙 모두 SR — 한 시각축");
     let (v, a) = (&f.tracks[0], &f.tracks[1]);
     assert!(v.frames > 170 && a.frames > 290, "영상 {} · 음성 {}", v.frames, a.frames);
-    // 같은 순간(0초)에 시작한 두 트랙 — 파일 원점에서 첫 블록까지가 같다(RTP 경과 · SR 기준)
     assert!(v.first_ms.abs_diff(a.first_ms) <= 1, "영상 첫 블록 {} · 음성 첫 블록 {}", v.first_ms, a.first_ms);
     let b = std::fs::read(&f.path).unwrap();
     assert!(b.windows(15).any(|w| w == b"V_MPEG4/ISO/AVC") && b.windows(6).any(|w| w == b"A_OPUS"));
@@ -253,8 +246,6 @@ fn mkv_span_cuts_both_tracks_at_video_keyframe_and_requests_key() {
     assert_eq!(fs.len(), 3, "4초 지난 첫 키(1초마다)에서 — 0 ~ 4 · 4 ~ 8 · 8 ~ 11");
     assert!(fs[..2].iter().all(|f| f.reason.as_deref() == Some("span")) && fs.iter().all(|f| f.tracks.len() == 2));
     assert_eq!(asked.len(), 3, "파일마다 T − 1초에 한 번");
-    // ★트랙마다 이어진다 — 앞 파일의 그 트랙 끝(시작 벽시계 + 첫 블록 + 프레임 수 × 길이) = 다음 파일의 그 트랙 시작. 빈틈 · 겹침 없음
-    //   (파일 원점은 앞 파일 음성 끝 — 영상은 자른 키프레임에서 시작해 원점에서 조금 뒤)
     for w in fs.windows(2) {
         for (i, per_ms) in [(0usize, 1000.0 / 30.0), (1, 20.0)] {
             let (a, b) = (&w[0].tracks[i], &w[1].tracks[i]);
@@ -268,8 +259,6 @@ fn mkv_span_cuts_both_tracks_at_video_keyframe_and_requests_key() {
 
 #[test]
 fn mkv_span_with_audio_clock_behind_video_places_every_block_on_its_sr_time() {
-    // ★보내는 쪽 음성 시계가 영상보다 3% 느리다 — 음성 RTP 는 프레임마다 960 그대로인데 20.6ms 마다 온다(2층 장시간 판 실측: 봇 음성은 초당 49프레임 · 분당 1.4초 · 202611/20261110e).
-    //   SR 은 그 시계대로 RTP ↔ 벽시계를 잇는다. 자른 키프레임 뒤에 오는 음성은 그 키보다 이른 시각이다 — 이어지는 파일을 키 하나로 열면 그 음성이 원점 앞으로 떨어져 0 에 눌렸다.
     let t0 = 1_800_000_000_000_000_000u64;
     let sr_a = 500 * 48 * 97 / 100;
     let mut recs = av_stream(13, 1000, None);
@@ -306,8 +295,6 @@ fn mkv_span_with_audio_clock_behind_video_places_every_block_on_its_sr_time() {
 
 #[test]
 fn mkv_log_time_file_with_late_sr_moves_video_onto_audio_and_anchors_date_on_audio() {
-    // SR 이 여는 보류(2초) 뒤에 온다 → 파일은 log_time 기준. 영상이 60ms 늦게 닿아 도착 차만큼 어긋난다(D7)
-    //   ★늦은 SR 맞춤(정:RULE-OPS-REC-MKV) — 두 트랙이 UTC 를 받으면 영상만 견본마다 5ms 이하로 옮겨 목표 −60ms 에 닿는다 · DateUTC 닻 = 음성
     let t0_ms = (1_800_000_000_000_000_000u64 / 1_000_000) as f64;
     let d = tmp("mkv-late-sr");
     let (fs, _) = mkv_av_build(&late_sr_av(5, 3_000, 60), &d, Policy::Utterance, MkvConfig::default());
@@ -328,11 +315,9 @@ fn mkv_log_time_file_with_late_sr_moves_video_onto_audio_and_anchors_date_on_aud
 
 #[test]
 fn mkv_slot_utterance_is_one_file_per_speaker_with_both_kinds() {
-    // 무전 슬롯 — 화자 A(출처 7) 영상 · 음성 → 허가 B → 화자 B(출처 8). 발언 번호가 바뀐 세그먼트에서 새 파일 · 그 파일 영상은 B 의 첫 키프레임부터
     let ms = 1_000_000u64;
     let tracks = serde_json::json!([{ "track_id": "slot-a", "kind": "audio" }, { "track_id": "slot-v", "kind": "video" }]);
     let rows = serde_json::json!({ "100": { "track_id": "slot-a", "kind": "audio", "codec": "opus", "pt": 111 }, "200": vrow("slot-v") });
-    // ★같은 화자라도 음성 · 영상 CSRC 가 다르다(실제 — 2층에서 잡힌 결함) · 화자 사용자는 Floor Taken 의 출처 번호로 안다
     let mut recs = vec![rec(1, 0, Channel::Track, track_list("r", tracks, rows))];
     let mut n = 2u32;
     let (mut aseq, mut vseq) = (0u16, 0u16);
@@ -345,7 +330,6 @@ fn mkv_slot_utterance_is_one_file_per_speaker_with_both_kinds() {
             n += 1;
             aseq = aseq.wrapping_add(1);
             if i % 2 == 1 {
-                // 영상은 40ms 마다 · 새 화자의 첫 영상은 델타 둘 뒤 키(키프레임 기다림)
                 let vi = i / 2;
                 let key = vi == 2 || vi == 30;
                 recs.push(rec(n, u64::from(t) * ms, Channel::Rtp(200), pkt(vseq, t * 90, true, Some(src + 10), if key { KEY } else { DELTA })));
@@ -361,7 +345,6 @@ fn mkv_slot_utterance_is_one_file_per_speaker_with_both_kinds() {
     assert_eq!(fs[1].tracks.iter().find(|t| t.kind == "audio").unwrap().frames, 100, "B 의 음성은 첫 프레임부터 B 파일");
     assert_eq!(fs[0].reason.as_deref(), Some("taken"), "다음 허가에서 앞 발언 파일을 닫는다");
     std::fs::remove_dir_all(&d).ok();
-    // 정:RULE-OPS-REC-MKV — 서버 발언 id 가 오면 무전 슬롯 파일 이름 = `{방}-{발언 번호}-{화자}.mkv`(Ogg 와 짝)
     let d = tmp("mkv-slot-talk");
     let (fs, _) = mkv_av_build(&with_talk(recs), &d, Policy::Utterance, MkvConfig::default());
     let names: Vec<String> = fs.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();

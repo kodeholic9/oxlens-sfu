@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-TAP · SDK:RULE-PLAT-REC-RAW · SDK:RULE-PLAT-REC-CLOCK · SDK:RULE-PLAT-REC-PART · SDK:RULE-PLAT-REC-PIPE · SDK:RULE-PLAT-REC-SPLIT · SDK:RULE-PLAT-REC-API · model: claude-opus-5-5
 //! 녹음 원시 기록(SDK:RULE-PLAT-REC-TAP · REC-RAW · REC-CLOCK · REC-PART · context 202611/20261109c) — 정리층 출구의 RTP 원본과 그 시점의 제어 사건을
 //! 받은 차례대로 MCAP 파트에 적고(켰으면) 라이브 통(지점 ①)에 나눈다. 그 위에 파이프라인(분기 · 조립 · 시간축 · 분할 — REC-PIPE · REC-SPLIT)이
 //! 프레임(지점 ②) · 세그먼트 사건(지점 ③)을 낸다. 결과물 파일은 앱 몫이다(REC-API).
@@ -31,12 +32,10 @@ use tokio::sync::mpsc;
 
 use crate::api::Event;
 
-/// 원시 포맷 판(SDK:RULE-PLAT-REC-RAW `oxlens.recording` `format`)
 pub const FORMAT: u32 = 1;
 
 const MIN_FREE_BYTES: u64 = 512 << 20;
 
-/// 청크 압축(실측 M9 — 기본은 없음)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Compression {
     #[default]
@@ -47,24 +46,16 @@ pub enum Compression {
     Zstd,
 }
 
-/// 녹음 설정(SDK:RULE-PLAT-REC-PART 손잡이)
 #[derive(Clone, Debug)]
 pub struct RecordConfig {
-    /// 파트를 둘 디렉터리 — 없으면 원시 기록 없이 라이브 통만(SDK:RULE-PLAT-REC-API 「원시 기록을 끈 구성」)
     pub dir: Option<PathBuf>,
-    /// 녹음 세션 ID — 파트 이름 `<recording_id>-<파트 4자리>.mcap`
     pub recording_id: String,
     pub run: String,
-    /// 파트 크기 S · 시간 T — 먼저 닿는 쪽에서 회전
     pub part_bytes: u64,
     pub part_time: Duration,
-    /// 청크를 닫는 주기 F = 비정상 종료 손실 상한 — `tick` 경계에서 닫는다
     pub flush: Duration,
-    /// `tick` 주기
     pub tick: Duration,
-    /// 이 밑이면 기록을 멈추고 사건
     pub min_free_bytes: u64,
-    /// 청크를 닫을 때마다 fsync(파트를 닫을 때는 늘 한다)
     pub fsync_on_flush: bool,
     pub compression: Compression,
 }
@@ -74,7 +65,6 @@ impl RecordConfig {
         RecordConfig { dir: Some(dir.into()), ..RecordConfig::live(recording_id) }
     }
 
-    /// 원시 파트 없이 라이브 통만
     pub fn live(recording_id: impl Into<String>) -> RecordConfig {
         RecordConfig {
             dir: None,
@@ -95,10 +85,8 @@ impl RecordConfig {
     }
 }
 
-/// 채널(SDK:RULE-PLAT-REC-RAW)
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Channel {
-    /// `rtp/<줄 SSRC 10진>`
     Rtp(u32),
     Track,
     Floor,
@@ -141,17 +129,14 @@ impl Channel {
     }
 }
 
-/// 레코드 하나(공개 지점 ① — 소유한 바이트 · 평범한 값)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub sequence: u32,
-    /// UTC ns(REC-CLOCK — 세션 닻 + 단조 경과)
     pub log_time: u64,
     pub channel: Channel,
     pub data: Vec<u8>,
 }
 
-/// 기록기 — `MediaSink` · core 가 같이 쥔다
 pub struct Recorder {
     inner: Mutex<Inner>,
 }
@@ -257,22 +242,17 @@ struct Inner {
     prev_last: Option<u32>,
     part: Option<Part>,
     last_flush: u64,
-    /// 원시 기록이 멈췄다(디스크 하한) — 라이브 통은 계속 받는다
     stopped: Option<Stop>,
-    /// 닫혔다 — 그 뒤 레코드는 받지 않는다(tick 이 새 파트를 열지 않게)
     closed: bool,
     snap: Snap,
     subs: Vec<Sub>,
-    /// 꼬리 읽기로 갈아탄 통 — 기록기가 닫힐 때 알린다
     tailing: Vec<Arc<Shared>>,
-    /// 꼬리 읽기로 갈아탄 통 누계(운영 `stat` `record_degraded`)
     degraded: u64,
     out: Out,
 }
 
 struct Part {
     w: Writer<BufWriter<File>>,
-    /// fsync 몫 — 쓰기 손잡이와 같은 파일
     file: File,
     channels: HashMap<Channel, u16>,
     start: u64,
@@ -280,7 +260,6 @@ struct Part {
     last_seq: Option<u32>,
 }
 
-/// 파트 머리 스냅숏 재료(REC-PART) — 방마다 마지막 트랙 목록 · 발언권 · 마지막 세션 · 연결 사건 · 줄마다 마지막 SR
 #[derive(Default)]
 struct Snap {
     track: BTreeMap<String, Record>,
@@ -295,7 +274,6 @@ impl Snap {
     }
 }
 
-/// 녹음 계수(운영 로그 `stat`)
 #[derive(Default)]
 pub(crate) struct RecStat {
     pub parts: u32,
@@ -305,14 +283,12 @@ pub(crate) struct RecStat {
     pub disk_free: Option<u64>,
 }
 
-/// 라이브 통 하나(지점 ① — SDK:RULE-PLAT-REC-API)
 struct Sub {
     tx: mpsc::Sender<Record>,
     shared: Arc<Shared>,
 }
 
 impl Recorder {
-    /// 만들기 — 원시 기록을 켰으면 첫 파트는 첫 레코드에서 연다 · `tick` 태스크를 띄운다(기록기가 사라지면 끝난다)
     pub fn open(cfg: RecordConfig) -> std::io::Result<Arc<Recorder>> {
         if let Some(d) = &cfg.dir {
             fs::create_dir_all(d)?;
@@ -333,7 +309,6 @@ impl Recorder {
         Ok(r)
     }
 
-    /// 레코드 하나 — 순번 · 시각을 여기서 매긴다(REC-CLOCK)
     pub(crate) fn push(&self, ch: Channel, data: Vec<u8>) {
         let Ok(mut g) = self.inner.lock() else { return };
         g.push(ch, data);
@@ -359,7 +334,6 @@ impl Recorder {
         Records::new(rx, shared)
     }
 
-    /// 트랙 목록 — 방마다 앞과 같으면 적지 않는다(줄 재배정 · 목록 바뀜만 남긴다)
     pub(crate) fn track(&self, room: &str, body: Value) {
         let Ok(mut g) = self.inner.lock() else { return };
         let data = body.to_string().into_bytes();
@@ -369,8 +343,6 @@ impl Recorder {
         g.push(Channel::Track, data);
     }
 
-    /// 라이브 통을 붙인다 — ★지금 해석 상태(트랙 · 발언권 · 세션 · SR 의 마지막 레코드 — 원래 순번 · 시각 그대로)를 먼저 넣고 그 뒤 레코드 전량.
-    /// 늦게 연 통도 줄 → 트랙 · 출처를 안다(파트 머리 스냅숏과 같은 생각 · SDK:RULE-PLAT-REC-API)
     pub(crate) fn subscribe(&self, tx: mpsc::Sender<Record>, shared: Arc<Shared>) {
         let Ok(mut g) = self.inner.lock() else { return };
         let mut head: Vec<Record> = g.snap.all().into_iter().cloned().collect();
@@ -385,7 +357,6 @@ impl Recorder {
         g.subs.push(Sub { tx, shared });
     }
 
-    /// 운영 로그 프로세스 줄의 녹음 계수
     pub(crate) fn stat(&self) -> RecStat {
         let Ok(g) = self.inner.lock() else { return RecStat::default() };
         RecStat { parts: g.part_no, subscribers: g.subs.len() + g.tailing.len(), degraded: g.degraded, stopped: g.stopped.is_some(), disk_free: g.cfg.dir.as_deref().and_then(free_bytes) }
@@ -435,7 +406,6 @@ impl Inner {
         {
             self.close_part(why);
         }
-        // 청크 닫기는 tick 경계 — 문턱을 반 tick 앞당긴다(tick 이 조금 일찍 와도 한 주기 밀리지 않게 · 정:IMPL-ROOM-STALL 과 같은 꼴)
         let due = (self.cfg.flush.as_nanos() as u64).saturating_sub(self.cfg.tick.as_nanos() as u64 / 2);
         if ch == Channel::Tick && t.saturating_sub(self.last_flush) >= due {
             self.last_flush = t;
@@ -475,7 +445,6 @@ impl Inner {
         }
     }
 
-    /// 순번을 매겨 파트에 쓰고(켰으면) 라이브 통에 나눈다
     fn write(&mut self, ch: Channel, data: Vec<u8>, t: u64) {
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
@@ -499,7 +468,6 @@ impl Inner {
         self.tap(r);
     }
 
-    /// 라이브 통마다 — ★넘치면 버리지 않는다: 원시 파트가 있으면 그 통은 넘친 첫 순번부터 꼬리 읽기로 갈아탄다 · 없으면 멈추고 사건(SDK:RULE-PLAT-REC-API 역압)
     fn tap(&mut self, r: Record) {
         if self.subs.is_empty() {
             return;
@@ -575,7 +543,6 @@ impl Inner {
         }
         self.part = Some(Part { w, file, channels: HashMap::new(), start: t, bytes: 0, last_seq: None });
         self.out.line(crate::log::Line::new(crate::log::Kind::Diag).spec("SD-RULE-PLAT-REC-PART").key("in.part", no).key("in.prev_last_sequence", self.prev_last.map(|x| x.to_string()).unwrap_or_default()).msg("raw part opened"));
-        // 파트 머리 스냅숏(REC-PART) — 트랙 · 발언권 · 세션 · SR
         let head: Vec<(Channel, Vec<u8>)> = self.snap.all().into_iter().map(|r| (r.channel.clone(), r.data.clone())).collect();
         for (ch, d) in head {
             self.write(ch, d, t);
@@ -629,13 +596,11 @@ fn compression(c: Compression) -> Option<mcap::Compression> {
     }
 }
 
-/// 남은 공간(bytes) — 유닉스 계열만(statvfs)
 fn free_bytes(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     Some(s.f_bavail.saturating_mul(s.f_frsize))
 }
 
-/// 제어 사건 본문 — `ctl/session`(REC-RAW)
 pub(crate) fn session_body(e: &Event) -> Option<Value> {
     Some(match e {
         Event::Session(s) => json!({ "event": "session", "state": format!("{:?}", s.state), "recovering": s.recovering, "reason": s.reason }),

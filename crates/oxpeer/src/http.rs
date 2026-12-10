@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:SES.http.TOKEN · 연:ROOM.http.GET_ROOM · model: claude-opus-5-5
 //! 작은 HTTP/1.1 클라 — 토큰 발급(연:SES.http.TOKEN)과 방 재동기(연:ROOM.http.GET_ROOM)만 쓴다.
 //! 요청마다 연결 하나(`Connection: close`) · `http://` 또는 `https://`(context 202611/20261108d E2 — TLS 는 `tls` 모듈).
 
@@ -10,24 +11,19 @@ use tokio_rustls::rustls::ClientConfig;
 
 use crate::error::Error;
 
-/// 앱이 준 `base`(연:RULE-TRN-BASE-GIVEN)를 가른 것
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Base {
     pub secure: bool,
-    /// host:port
     pub auth: String,
-    /// 경로 앞머리(끝 `/` 없음)
     pub prefix: String,
 }
 
 impl Base {
-    /// WS 주소 — `ws://` · `wss://` + 경로 + `/ws`
     pub(crate) fn ws_url(&self) -> String {
         format!("{}://{}{}/ws", if self.secure { "wss" } else { "ws" }, self.auth, self.prefix)
     }
 }
 
-/// `http://host:port/경로` · `https://host:port/경로` — 포트가 없으면 80 · 443
 pub(crate) fn split_base(base: &str) -> Result<Base, Error> {
     let (secure, rest) = if let Some(r) = base.strip_prefix("https://") {
         (true, r)
@@ -53,7 +49,6 @@ pub(crate) struct Reply {
     pub body: Value,
 }
 
-/// 요청 하나 — `tls` 는 `https://` 일 때 쓸 설정(없으면 webpki 뿌리로 짓는다)
 pub(crate) async fn call(base: &str, tls: Option<&Arc<ClientConfig>>, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Result<Reply, Error> {
     let b = split_base(base)?;
     let (auth, prefix) = (b.auth.clone(), b.prefix.clone());

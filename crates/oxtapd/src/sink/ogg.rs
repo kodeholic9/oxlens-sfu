@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · SDK:RULE-PLAT-REC-PIPE · model: claude-opus-5-5
 //! 녹음 유닛 결과물 — Ogg Opus(RFC 7845 · RFC 3533 · 정:IMPL-OPS-REC-UNIT 「결과물」 `talk`).
 //! ★oxpeer 녹음 파이프라인의 프레임(지점 ②)과 세그먼트 사건(지점 ③)만 쓴다 — 세그먼트 하나 = 파일 하나. 받은 Opus 패킷을 그대로 담는다(다시 인코딩하지 않는다).
 //! ★결정론(SDK:RULE-PLAT-REC-PIPE — 같은 레코드열이면 같은 출력열) — 파일 이름 · 일련번호는 세그먼트에서 셈하고 벽시계를 넣지 않는다. 그래뉼 위치는 TOC 가 말하는 길이(RFC 6716 §3.1).
@@ -12,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use oxpeer::record::{Frame, Output, SegmentKind, opus_samples};
 
-/// 닫힌 Ogg 파일 하나
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OggFile {
     pub path: PathBuf,
@@ -21,18 +21,13 @@ pub struct OggFile {
     pub user_id: Option<String>,
     pub source: Option<u32>,
     pub packets: u64,
-    /// 48kHz 표본 수(마지막 그래뉼)
     pub samples: u64,
     pub first_seq: Option<u16>,
     pub last_seq: Option<u16>,
-    /// 첫 프레임 RTP 시각 · 마지막 프레임 끝(RTP 시각 + 길이) — 메운 뒤 `samples` 와 이 폭이 같아야 한다(SDK:RULE-PLAT-REC-GAP)
     pub first_ts: Option<u32>,
     pub end_ts: Option<u32>,
-    /// 메운 PLC 프레임 수
     pub filled: u64,
-    /// 닫힌 까닭(세그먼트 사건)
     pub reason: Option<String>,
-    /// 발언 id(세그먼트의 `talk` — 서버가 지은 발언 기록 `msg_id`)
     pub talk: Option<String>,
 }
 
@@ -54,7 +49,6 @@ impl Default for OggConfig {
     }
 }
 
-/// 세그먼트마다 Ogg Opus 하나(음성 · opus 세그먼트만 · 나머지는 지나친다)
 pub struct OggSink {
     dir: PathBuf,
     open: BTreeMap<u64, Open>,
@@ -77,7 +71,6 @@ impl OggSink {
         Ok(OggSink { dir, open: BTreeMap::new(), done: Vec::new(), talks: std::collections::BTreeSet::new(), cfg, disk: Disk::default(), dropped: 0, ended: false })
     }
 
-    /// 파이프라인 출력 하나
     pub fn write(&mut self, o: &Output) -> io::Result<()> {
         if self.ended {
             return Ok(());
@@ -88,7 +81,6 @@ impl OggSink {
                     return Ok(());
                 }
                 let who = s.user_id.clone().unwrap_or_else(|| s.source.map(|c| format!("csrc{c}")).unwrap_or_else(|| "none".into()));
-                // 발언 id 가 있으면 `{방}-{발언 id}-{화자}.ogg`(SDK:RULE-PLAT-REC-SPLIT 발언 번호 · 무전 슬롯 mkv 와 짝) · 같은 발언의 둘째 세그먼트(구멍 상한)는 세그먼트 번호를 덧붙인다
                 let name = match &s.talk {
                     Some(t) if self.talks.insert(t.clone()) => format!("{}-{}-{}.ogg", safe(&s.room), safe(t), safe(&who)),
                     Some(t) => format!("{}-{}-{}-{:04}.ogg", safe(&s.room), safe(t), safe(&who), s.id),
@@ -183,7 +175,6 @@ impl OggSink {
         self.dropped
     }
 
-    /// 닫힌 파일(닫힌 차례)
     pub fn files(&self) -> &[OggFile] {
         &self.done
     }
@@ -241,7 +232,6 @@ pub fn safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect()
 }
 
-/// Ogg Opus 파일 하나 — 한 쪽에 한 패킷 · 마지막 쪽에 EOS
 struct OggOpus {
     f: Dest,
     len: u64,
@@ -353,7 +343,6 @@ pub(super) fn page_bytes(packet: &[u8], flags: u8, granule: u64, serial: u32, se
 }
 
 
-/// Ogg 의 CRC-32(다항 0x04C11DB7 · 반사 없음 · 초기값 0)
 pub(super) fn crc(b: &[u8]) -> u32 {
     let mut c = 0u32;
     for &x in b {

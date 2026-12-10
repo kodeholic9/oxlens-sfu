@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:RULE-LINK-SDP-1PC · model: claude-opus-5-5
 //! 발행 mid 자리 풀 — 서버(연결)마다 하나(연:RULE-LINK-SDP-1PC 표 「클라가 자기 m-line 을 32개 미만으로」 — `mid` 는 0~31 중 비어 있는 가장 작은 값 · 비게 된 자리는 같은 kind · 구조에 되쓴다).
 //! 선례는 웹 `internal/link/transport.ts` 의 `acquireSlot` · `freeMid` · `releaseSlot` 이다 — 쉬는 자리 가운데 kind · 시뮬캐스트가 같은 첫 자리를 되쓰고, 없으면 자리 장부(쉬는 자리 포함 · `1pc` 면 구독 mid 도)에 없는 가장 작은 값으로 새 자리를 낸다.
 //! 쉬는 자리의 mid 는 다른 구조에 주지 않는다(웹과 같다). 32 를 다 쓰면 자리가 없다.

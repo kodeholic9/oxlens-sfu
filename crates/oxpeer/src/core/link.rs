@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:IMPL-MOD-TABLE · SDK:IMPL-LINK-PROJECTION · SDK:RULE-LINK-LAYERS · SDK:RULE-LINK-REBUILD · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
 //! 서버마다 연결 하나 — 복구 러너(SDK:IMPL-MOD-TABLE PeerLink · SDK:IMPL-LINK-PROJECTION · SDK:RULE-LINK-LAYERS · SDK:RULE-LINK-REBUILD).
 //! 절차는 위 연결 클라 상태기(generated/link_client)가 정한다 — 여기는 층별 사실 → 입구 · 효과 · 이음매 · 위가 값을 두지 않은 손잡이(기다림 · 적용 시한 · 안정 관찰 · DC 다시 열기 · WS 점검 사다리).
 //! 서버마다 전송 하나다(oxpeer 는 늘 1pc — SDK:RULE-PLAT-SERVER `pc_mode`) · 발행 자격으로 서고 · ICE 는 그 전송의 값 · DC 도 그 전송에.
@@ -16,7 +17,6 @@ use crate::generated::{link_binding as lb, link_client as lc, room_client as rc,
 use crate::link::transport::{Creds, Fact, IceState, LinkFact, Route, Routes, Source, Transport};
 use crate::sig::{Outcome, Purpose};
 
-/// 연결 한 걸음 안에서 다시 들어온 재협상 요청을 그 걸음 끝에 하나로 — 배정표 통지 하나가 그 서버의 방마다 낸 sdp_rebuild(표는 연결 단위 — 연:C-sym-R-ROOM-DETAIL-SYMPTOMS-3) · 떠 있는 협상이 있으면 위 상태기가 큐에 적는다
 #[derive(Debug, Default)]
 pub(crate) struct RenegoGate {
     depth: u32,
@@ -32,7 +32,6 @@ impl RenegoGate {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    /// 지금 걸어도 되는가 — 걸음 안이면 적어 두고 거짓
     pub(crate) fn ask(&mut self) -> bool {
         if self.depth > 0 {
             self.asked = true;
@@ -41,7 +40,6 @@ impl RenegoGate {
         true
     }
 
-    /// 바깥 걸음이 끝났고 적힌 요청이 있으면 참(한 번만)
     pub(crate) fn take(&mut self) -> bool {
         if self.depth == 0 && self.asked {
             self.asked = false;
@@ -61,7 +59,6 @@ pub(crate) struct Link {
     dc_open: bool,
     sctp_up: bool,
     pub(crate) table: Option<MlineTable>,
-    /// 이 차례의 표가 실린 협상 — READY{arev} 가 싣는다(연:RULE-SUB-TABLE-PROC)
     pub(crate) sdp_arev: u64,
     pub(crate) pending_table: Option<Value>,
     incoming: Option<MlineTable>,
@@ -95,7 +92,6 @@ impl Link {
         self.main().map(Transport::out_slot)
     }
 
-    /// 앱 투영(SDK:IMPL-LINK-PROJECTION 위 상태 → 앱 값)
     pub(crate) fn state(&self) -> LinkState {
         match self.st.ls {
             lc::LinkSt::NONE => LinkState::Closed,
@@ -121,7 +117,6 @@ impl Link {
     }
 }
 
-/// 배정표 사본(SDK:RULE-MOD-BINDING-VALUES) — mid = track_id → 그 줄 mid · rows = SDP 재료 지문
 fn mid_of(t: &MlineTable) -> lc::Rec<i64> {
     t.mlines.iter().filter_map(|m| Some((m.track_id.clone()?, m.mid.parse::<i64>().ok()?))).collect()
 }
@@ -141,7 +136,6 @@ impl Core {
         self.rooms.values().filter(|r| r.sfu.as_deref() == Some(server)).map(|r| r.id.clone()).collect()
     }
 
-    /// 읽는 값 leaving(READS ROOM.rs) — 그 서버 방이 전부 나가는 중이다(하나 이상 LEAVING · 나머지는 NONE)
     fn leaving_all(&self, server: &str) -> bool {
         let rs: Vec<rc::RoomSt> = self.rooms.values().filter(|r| r.sfu.as_deref() == Some(server)).map(|r| r.st.rs).collect();
         rs.contains(&rc::RoomSt::LEAVING) && rs.iter().all(|x| matches!(x, rc::RoomSt::LEAVING | rc::RoomSt::NONE))
@@ -154,7 +148,6 @@ impl Core {
         Some((g, Transport::open(addr, publish_creds(&sc_.ice), self.cert.clone(), (sc_.sfu_id.clone(), g), self.fact_tx.clone(), self.sink.clone())))
     }
 
-    /// 입장 응답 — 처음 붙는 서버면 연결을 세우고 · 이미 붙은 서버면 그대로 · 자격이 바뀌었거나 연결이 닫혔으면 새 전송으로 갈아 끼운다
     pub(super) fn link_adopt(&mut self, sc_: ServerConfig) {
         let server = sc_.sfu_id.clone();
         let live = |l: &Link| l.wire.is_some();
@@ -182,7 +175,6 @@ impl Core {
             self.link_surface(&server);
             return;
         }
-        // 위 상태기가 서기 전의 첫 수립 — everUp 거짓 · 표 사본은 비어 있다(SDK:IMPL-LINK-PROJECTION connecting)
         let st = lc::St { ever_up: false, mid: lc::Rec::new(), rows: 0, r#gen: ug, ..lc::initial() };
         let link = Link {
             server: server.clone(),
@@ -219,7 +211,6 @@ impl Core {
         self.link_surface(&server);
     }
 
-    // ── 층별 사실 → 위 입구(SDK:IMPL-LINK-PROJECTION 입구 표) ──────────
 
     pub(super) fn link_fact(&mut self, f: LinkFact) {
         let Some(l) = self.links.get_mut(&f.server) else { return };
@@ -271,7 +262,6 @@ impl Core {
                     self.link_step(&server, "assocLost", Some(s), "dc");
                     return;
                 }
-                // 다시 열기 중에 새 DC 가 닫혔다 — 그 시도의 판정은 시한에 한다
                 if l.st.ls == lc::LinkSt::REOPEN {
                     return;
                 }
@@ -325,7 +315,6 @@ impl Core {
         self.ufrag_gen(&u)
     }
 
-    /// 첫 수립 — 전 층이 처음 섰다(위 상태기가 서기 전의 connecting 이 끝난다 · 위 상태 everUp)
     fn first_up(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
         if l.st.ever_up || l.st.ls != lc::LinkSt::OK || !l.dc_open || !l.ice_up() {
@@ -349,7 +338,6 @@ impl Core {
         self.link_step(server, "rebuilt", s, "rebuild");
     }
 
-    /// 그 트랙의 첫 복호 패킷 — receiving · 무전 슬롯 오디오면 발언권 입구 rtpRx(재생은 서버사이드 대상 아님)
     fn first_rtp(&mut self, server: &str, ssrc: u32) {
         let route = self.sink.routes.read().ok().and_then(|g| g.media.get(&ssrc).cloned());
         let Some(r) = route else { return };
@@ -360,7 +348,6 @@ impl Core {
         }
     }
 
-    // ── 위 이음매가 부르는 입구(위 코드 REACTS) ─────────────────────
 
     pub(super) fn link_renego(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
@@ -395,7 +382,6 @@ impl Core {
         self.link_step(server, "roomLeft", Some(s), "leave");
     }
 
-    /// 입장 응답의 자격이 보관값과 달랐나(갈아 끼웠나) — 위가 그 서버를 다시 세운다(연:RULE-ROOM-JOIN-PROC)
     pub(super) fn link_server_ice(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
         let g = l.replaced.take();
@@ -403,7 +389,6 @@ impl Core {
         self.link_step(server, "serverIce", Some(s), "ROOM_JOIN.ice");
     }
 
-    /// 입장 응답 · 이어받기 응답이 실어 온 표 — MLINE_EVENT 와 같게 받는다
     pub(super) fn link_table_carried(&mut self, server: &str, t: Value) {
         let t = match serde_json::from_value::<MlineTable>(t) {
             Ok(t) => t,
@@ -425,7 +410,6 @@ impl Core {
         self.link_table_carried(server, t);
     }
 
-    /// MLINE_EVENT — 그 서버 연결의 배정표 전체
     pub(super) fn mline_event(&mut self, t: Value) {
         let t = match serde_json::from_value::<MlineTable>(t) {
             Ok(t) => t,
@@ -442,7 +426,6 @@ impl Core {
         self.accept_table(&server, t, |st| lc::mline_event(st, &m), "mlineEvent");
     }
 
-    /// 배정표 — 받아들였는가(차례 번호가 올랐다)는 위가 돌려준 상태로 읽는다
     fn accept_table(&mut self, server: &str, t: MlineTable, f: impl Fn(&lc::St) -> lc::Step, entry: &'static str) {
         let Some(l) = self.links.get_mut(server) else { return };
         l.incoming = Some(t);
@@ -461,7 +444,6 @@ impl Core {
         self.link_step(server, "linkEvent", Some(s), "LINK_EVENT");
     }
 
-    /// 세션 층 복구가 끝났다 — 보류했던 WS 점검을 이어 간다
     pub(super) fn link_session_back(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
         if l.pending_check {
@@ -470,7 +452,6 @@ impl Core {
         }
     }
 
-    // ── 한 걸음 ──────────────────────────────────────────────────────
 
     pub(super) fn link_step(&mut self, server: &str, entry: &'static str, step: Option<lc::Step>, cause: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
@@ -489,7 +470,6 @@ impl Core {
         }
         self.take_table(server, &prev);
         for f in &fx {
-            // 드러내기 손잡이 — unreachableAfter 회째에 드러낸다 · 포기하지 않는다
             if *f == lc::Fx::app_link_blocked
                 && let Some(l) = self.links.get_mut(server) {
                     l.blocked_seen += 1;
@@ -540,7 +520,6 @@ impl Core {
         }
     }
 
-    /// 위가 받아들인 표를 이음매보다 먼저 보관한다 · 재료가 그대로면 이 표가 적용된 협상의 가장 새 표다
     fn take_table(&mut self, server: &str, prev: &lc::St) {
         let Some(l) = self.links.get_mut(server) else { return };
         let Some(t) = l.incoming.clone() else { return };
@@ -571,15 +550,12 @@ impl Core {
             lc::SeamFx::sub_nego_fail => rooms.iter().for_each(|r| self.sub_enter(r, "negoFail", |s| Some(uc::nego_fail(s)), "nego")),
             lc::SeamFx::sub_table_changed => rooms.iter().for_each(|r| self.sub_enter(r, "tableChanged", |s| Some(uc::table_changed(s)), "table")),
             lc::SeamFx::sub_table_rebound => rooms.iter().for_each(|r| self.sub_enter(r, "tableRebound", |s| Some(uc::table_rebound(s)), "table")),
-            // 발행은 첫 단계에 없다
-            // 발행(20261107c) — 그 서버 연결이 닫혔다 · 다시 섰다(재구축의 다시 발행). 협상 결과는 발행이 SDP 없이 곧바로 받는다
             lc::SeamFx::pub_drop_server => self.pub_server(server, false),
             lc::SeamFx::pub_reregister_server => self.pub_server(server, true),
             lc::SeamFx::pub_nego_ok | lc::SeamFx::pub_nego_fail => {}
         }
     }
 
-    /// 한 걸음 뒤 — 위가 값을 두지 않은 손잡이 · 협상 큐 · 표면
     fn link_follow(&mut self, server: &str, prev: &lc::St, plan: &lb::Plan) {
         let s = server.to_string();
         let Some(l) = self.links.get(server) else { return };
@@ -596,7 +572,6 @@ impl Core {
         if ls != lc::LinkSt::APPLY {
             self.timers.stop(&Tk::LinkApply(s.clone()));
         }
-        // 협상 중에 받은 새 자격 — 위는 큐에 적기만 한다 · 다음 협상이 싣도록 연결에 넘긴다
         if ls == lc::LinkSt::APPLY && prev.ls == lc::LinkSt::RESTART && !plan.actions.contains(&lb::LinkAction::SdpRestart) {
             self.load_creds(server);
         }
@@ -643,7 +618,6 @@ impl Core {
             self.link_step(server, "applied", st, "nego");
         }
         if ls == lc::LinkSt::NONE && prev.ls != lc::LinkSt::NONE {
-            // 사슬의 끝 줄(운영:RULE-LOG-TRANSITION 「마지막 줄은 소멸 to=-」) — 같은 서버 연결을 다시 만들면 새 사슬이 `from=-` 로 선다
             self.record("LINK", server, ls.as_str(), "-", "SDK.link_drop", "close");
             self.links.remove(server);
             self.timers.stop_where(|t| matches!(t, Tk::LinkGrace(x) | Tk::LinkApply(x) | Tk::LinkReopenTry(x) | Tk::LinkReopenJudge(x) | Tk::LinkStable(x) | Tk::LinkCheck(x) | Tk::LinkProbe(x) if *x == s));
@@ -655,7 +629,6 @@ impl Core {
         self.link_surface(server);
     }
 
-    /// 협상 — 배정표를 받는 경로표에 싣는다(SDP 가 없다 · 늘 성공) · 결과는 입구 negoRes
     pub(super) fn negotiate(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
         l.negotiating = false;
@@ -667,7 +640,6 @@ impl Core {
         self.link_step(server, "negoRes", Some(s), "nego.ok");
     }
 
-    /// 새 ICE 자격을 전송에 넘긴다(지문 · setup 은 그대로)
     fn load_creds(&mut self, server: &str) {
         let Some(l) = self.links.get(server) else { return };
         if let (Some(p), Some(t)) = (l.restart_creds.clone(), &l.wire) {
@@ -699,9 +671,7 @@ impl Core {
         self.link_step(server, "restartRes", Some(s), "ICE_RESTART");
     }
 
-    // ── 손잡이 ──────────────────────────────────────────────────────
 
-    /// DC 다시 열기 — 시도 k(1 부터)는 DC 가 닫힌 뒤 k × intervalMs 에 연다 · 판정 시한은 다음 시도 시각
     fn schedule_reopen(&mut self, server: &str, first: bool) {
         let Some(l) = self.links.get_mut(server) else { return };
         if first {
@@ -751,7 +721,6 @@ impl Core {
         }
     }
 
-    /// WS 점검 — 같은 치료를 다시 할 때의 간격은 사다리 칸값(정책:sdk.iceRestartBackoffMs = 연 사다리) · 시도 번호 = 칸 번호(`check_rung`) · 끝 칸 되풀이 · 상한 없음
     fn ws_check(&mut self, server: &str) {
         let active = self.ses.cs == sc::Conn::ACTIVE;
         let Some(l) = self.links.get_mut(server) else { return };
@@ -773,7 +742,6 @@ impl Core {
             return;
         }
         if !active {
-            // 보내지 않은 점검은 치료로 세지 않는다 — 세션이 돌아오면 같은 칸에서 다시
             (l.attempt, l.rung) = l.check_before;
             l.pending_check = true;
             return;
@@ -783,7 +751,6 @@ impl Core {
         self.timers.start(Tk::LinkProbe(server.to_string()), Duration::from_millis(dflt::WS_PROBE_TIMEOUT_MS as u64));
     }
 
-    /// 점검 시한 — 그 사이 무엇이든 받았으면 산 것이다 · 아니면 소켓을 LEAVE 없이 닫는다
     pub(super) fn link_probe_due(&mut self, server: &str) {
         let Some(l) = self.links.get(server) else { return };
         if l.st.ls != lc::LinkSt::CHECK {
@@ -802,7 +769,6 @@ impl Core {
         }
     }
 
-    // ── 표면 · 경로표 ───────────────────────────────────────────────
 
     fn link_surface(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
@@ -815,12 +781,10 @@ impl Core {
         self.surface(false);
     }
 
-    /// 받는 경로표 — 배정표 줄(ssrc · mid · 트랙 · RTX 짝) + 방 보관본(주인) + 서버 코덱 정책(`rtcp_fb`) + 앱이 고른 단위 · 층 차례 · 미디어 경로가 이것으로 가른다
     pub(super) fn rebuild_routes(&mut self) {
         let mut routes = Routes::default();
         for l in self.links.values() {
             let Some(t) = &l.table else { continue };
-            // 구독 피드백은 `codecs_sub` 가 오면 그것 · 없으면 `codecs`(연:RULE-LINK-SDP-SUB-MLINE)
             let policy = l.sc.codecs_sub.as_ref().unwrap_or(&l.sc.codecs);
             for m in &t.mlines {
                 let Some(tid) = &m.track_id else { continue };
@@ -860,7 +824,6 @@ impl Core {
         for (c, u) in &self.talk_sources {
             routes.sources.entry(*c).or_insert_with(|| Source { csrc: *c, user_id: Some(u.clone()), track_id: None });
         }
-        // 트랙 목록 전체 + 줄 SSRC → track_id(SDK:RULE-PLAT-REC-RAW `ctl/track`) — 방마다 앞과 같으면 기록기가 거른다
         #[cfg(feature = "record")]
         if let Some(rec) = &self.sink.recorder {
             let me = self.user_id.clone();
@@ -886,7 +849,6 @@ impl Core {
     }
 }
 
-/// 시도 번호 = 칸 번호 — 첫 점검(`attempt` 0)은 칸[0] · n 번째 다시 하기는 칸[n] · 칸을 다 쓰면 끝 칸(연:RULE-LINK-RECOVERY-UNIT) · 반환 = (쓴 칸, 기다릴 ms)
 pub(crate) fn check_rung(attempt: u32, waits: &[i64]) -> (u32, u64) {
     let i = (attempt as usize).min(waits.len().saturating_sub(1));
     (i as u32, waits.get(i).copied().unwrap_or(0).max(0) as u64)

@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-PC-MODE · SDK:RULE-PLAT-SERVER · 연:LINK.fact.ServerExtMap · model: claude-opus-5-5
 //! 연결 모드(SDK:RULE-PLAT-PC-MODE · SDK:RULE-PLAT-SERVER `pc_mode`) — oxpeer 는 늘 `1pc` 다(앱 설정 없음 · 능력표 밖). 서버마다 전송 하나 · BIND 에 늘 `1pc` · `ROOM_JOIN` 에 늘 번호표.
 //! 번호표는 oxpeer 의 고정 표다(SDK:RULE-PLAT-SERVER 번호표 — 확장은 연:LINK.fact.ServerExtMap 전량 그 번호 · PT 는 opus 111 · VP8 96/97 · H264 102/103).
 //! 발행 PT · 확장 번호도 이 표에서 읽는다(표는 여기 하나).

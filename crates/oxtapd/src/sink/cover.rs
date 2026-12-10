@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 정:RULE-OPS-REC-MKV · model: claude-opus-5-5
 
 use std::collections::BTreeMap;
 

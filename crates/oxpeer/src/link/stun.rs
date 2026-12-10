@@ -12,10 +12,8 @@ const ATTR_PRIORITY: u16 = 0x0024;
 const ATTR_USE_CANDIDATE: u16 = 0x0025;
 const ATTR_ICE_CONTROLLING: u16 = 0x802A;
 const ATTR_FINGERPRINT: u16 = 0x8028;
-/// 호스트 후보 우선순위(연:RULE-LINK-SDP-COMMON `a=candidate` 고정값과 같은 꼴)
 const PRIORITY: u32 = 2_113_937_151;
 
-/// 요청 하나 — (바이트, 트랜잭션 id)
 pub(crate) fn binding_request(server_ufrag: &str, local_ufrag: &str, server_pwd: &str, tie: u64) -> (Vec<u8>, [u8; 12]) {
     let mut tid = [0u8; 12];
     let _ = getrandom::fill(&mut tid);
@@ -41,7 +39,6 @@ pub(crate) fn binding_request(server_ufrag: &str, local_ufrag: &str, server_pwd:
     (b, tid)
 }
 
-/// 성공 응답이면 그 트랜잭션 id
 pub(crate) fn binding_success(b: &[u8]) -> Option<[u8; 12]> {
     if b.len() < HEADER || u16::from_be_bytes([b[0], b[1]]) != BINDING_SUCCESS || u32::from_be_bytes([b[4], b[5], b[6], b[7]]) != MAGIC_COOKIE {
         return None;
@@ -73,7 +70,6 @@ fn hmac_sha1(data: &[u8], key: &[u8]) -> [u8; 20] {
 mod tests {
     use super::*;
 
-    /// RFC 5769 의 꼴 검사 — 길이 · 지문 · 무결성 자리
     #[test]
     fn request_shape() {
         let (b, tid) = binding_request("srv", "cli", "pwd", 7);

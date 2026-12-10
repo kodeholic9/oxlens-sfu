@@ -25,7 +25,6 @@ fn dir() -> Option<PathBuf> {
     std::env::var_os("OXPEER_MEDIA_DIR").map(PathBuf::from)
 }
 
-/// IVF(VP8) — 32바이트 머리 · 프레임마다 12바이트 머리(길이 LE · pts)
 fn read_ivf(p: &Path) -> Vec<Vec<u8>> {
     let b = std::fs::read(p).expect("ivf");
     assert_eq!(&b[..4], b"DKIF");
@@ -61,7 +60,6 @@ fn split_annexb(b: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// H264 Annex-B — 접근 단위 경계는 AUD(9) · AUD 는 빼고 NAL 목록으로
 fn read_h264(p: &Path) -> Vec<Vec<Vec<u8>>> {
     let mut aus: Vec<Vec<Vec<u8>>> = Vec::new();
     for n in split_annexb(&std::fs::read(p).expect("h264")) {
@@ -75,7 +73,6 @@ fn read_h264(p: &Path) -> Vec<Vec<Vec<u8>>> {
     aus
 }
 
-/// Ogg Opus — 머리 두 패킷(OpusHead · OpusTags)은 뺀다
 fn read_ogg(p: &Path) -> Vec<Vec<u8>> {
     let b = std::fs::read(p).expect("ogg");
     let (mut at, mut cur, mut out) = (0, Vec::new(), Vec::new());
@@ -95,12 +92,10 @@ fn read_ogg(p: &Path) -> Vec<Vec<u8>> {
     out.split_off(2)
 }
 
-/// 제품 패킷화(`send::packetize` — 보내는 쪽과 같은 것)로 쪼갠다
 fn pack(codec: Codec, f: &[u8]) -> Vec<Vec<u8>> {
     send::packetize(codec, f)
 }
 
-/// 접근 단위(NAL 목록) → Annex-B
 fn annexb(nals: &[Vec<u8>]) -> Vec<u8> {
     nals.iter().flat_map(|n| [&[0, 0, 0, 1][..], n].concat()).collect()
 }
@@ -110,7 +105,6 @@ fn route(kind: &str, codec: &str) -> Route {
     Route { room: "r".into(), track_id: format!("t-{codec}"), user_id: Some("u".into()), kind: kind.into(), codec: codec.into(), mid: "1".into(), ssrc: 7, pt: 96, nack: video, pli: video, unit: Unit::Frame, layer_gen: 0, key_gen: 0 }
 }
 
-/// 패킷 열(프레임마다 [페이로드]) → 정리층 — 7번째마다 이웃과 뒤바꾸고 · 50번째마다 빼서 6 패킷 뒤 RTX 로 되돌린다
 fn run(rt: &Route, frames: &[(u32, Vec<Vec<u8>>)]) -> (Vec<Frame>, Arc<Counters>) {
     let mut pkts: Vec<Rtp> = Vec::new();
     let mut seq = 40_000u16;
@@ -210,7 +204,6 @@ fn media_fixture_opus() {
     let src = read_ogg(&d.join("opus.ogg"));
     let frames: Vec<(u32, Vec<Vec<u8>>)> = src.iter().enumerate().map(|(i, p)| (i as u32 * 960, vec![p.clone()])).collect();
     let (got, _) = run(&route("audio", "opus"), &frames);
-    // 오디오는 NACK 이 없다 — RTX 로 되돌린 패킷은 순서 기다림(50ms) 안에 와서 제자리에 들어간다
     assert_eq!(got.iter().map(|f| f.data.clone()).collect::<Vec<_>>(), src);
     assert!(got.windows(2).all(|w| w[1].ts == w[0].ts + 960));
     save(&d, "opus", &got);

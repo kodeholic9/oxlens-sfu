@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-LINK-LAYERS · model: claude-opus-5-5
 //! 전송 하나(웹의 PeerConnection 한 개 자리) — UDP 소켓 하나 · 첫 바이트로 가른다(RFC 7983: STUN 0-3 · DTLS 20-63 · RTP/RTCP 128-191).
 //! ICE(서버 ICE-lite · 클라 controlling · consent) → DTLS 능동(서버가 클라 인증서를 요구한다) → SRTP 키 → (발행 연결이면) SCTP + DCEP `"unreliable"`.
 //! 층마다 사실을 따로 낸다(SDK:RULE-LINK-LAYERS — ICE · DTLS · SCTP · DC 를 섞지 않는다) · 판정은 SDK 루프의 연결 상태기가 한다.
@@ -32,18 +33,14 @@ use super::send::{self, SendTrack};
 use super::stun;
 use crate::wire::dc::CHANNEL_LABEL;
 
-/// 검사 간격 — 서기 전(빠르게) · 선 뒤(consent · RFC 7675 의 5초보다 촘촘히)
 const CHECK_EARLY: Duration = Duration::from_millis(500);
 const CHECK_CONSENT: Duration = Duration::from_millis(2_500);
-/// 응답이 이만큼 없으면 disconnected · failed(브라우저의 ICE 상태와 같은 뜻 — SDK:RULE-LINK-LAYERS)
 const ICE_DISCONNECTED: Duration = Duration::from_millis(7_500);
 const ICE_FAILED: Duration = Duration::from_secs(30);
 const DTLS_TIMEOUT: Duration = Duration::from_secs(30);
 const DCEP_OPEN: u8 = 0x03;
 const DCEP_ACK: u8 = 0x02;
-/// DCEP 채널 종류 — 순서 없음 · 재전송 횟수 한도(웹 `ordered:false · maxRetransmits:0` 과 같다)
 const DCEP_PARTIAL_REXMIT_UNORDERED: u8 = 0x81;
-/// 수신 정리층 시계 — NACK 을 이만큼 안에 낸다
 const RECV_TICK: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,22 +59,15 @@ pub(crate) enum IceState {
 #[derive(Debug)]
 pub(crate) enum Fact {
     Ice(IceState),
-    /// DTLS 가 섰다(true) · 닫혔다 · 실패했다(false)
     Dtls(bool),
-    /// SCTP 연관이 섰다(true) · 잃었다(false)
     Sctp(bool),
-    /// DC 가 열렸다(true · DCEP ACK) · 닫혔다(false)
     Dc(bool),
     DcData(Vec<u8>),
-    /// 이 ssrc 의 첫 복호 RTP 패킷(SDK:RULE-PLAT-SERVER `receiving`)
     FirstRtp(u32),
-    /// 서버가 내 발행 ssrc 에 키프레임을 청했다(PLI · FIR) — 앱 몫(SDK 는 인코딩하지 않는다)
     Pli(u32),
-    /// 대역 추정 목표가 바뀌었다(bps — `bwe`)
     Bwe(u64),
 }
 
-/// 사실 하나 — 어느 서버 · 몇째 전송 묶음 · 어느 연결
 #[derive(Debug)]
 pub(crate) struct LinkFact {
     pub server: String,
@@ -85,7 +75,6 @@ pub(crate) struct LinkFact {
     pub fact: Fact,
 }
 
-/// 받는 트랙 하나의 경로 — 배정표 줄 + 트랙 보관본 + 서버 코덱 정책에서 루프가 짓는다
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
     pub room: String,
@@ -94,46 +83,34 @@ pub(crate) struct Route {
     pub kind: String,
     pub codec: String,
     pub mid: String,
-    /// 줄 ssrc(다운링크) · PT
     pub ssrc: u32,
     pub pt: u8,
-    /// 그 줄의 `rtcp_fb` 에 `nack` · `nack pli` 가 있나(연:RULE-LINK-SDP-SUB-MLINE)
     pub nack: bool,
     pub pli: bool,
     pub unit: Unit,
-    /// 앱이 이 트랙의 층을 바꾼 차례 — 바뀌면 정리층이 키프레임을 기다린다
     pub layer_gen: u64,
-    /// 앱이 이 트랙에 키프레임을 요청한 차례 — 바뀌면 정리층이 다음 차례에 PLI(SDK:RULE-PLAT-SERVER 수신 정리층)
     pub key_gen: u64,
 }
 
-/// 경로표 — 줄 ssrc → 경로 · RTX ssrc → 줄 ssrc
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Routes {
     pub media: HashMap<u32, Route>,
     pub rtx: HashMap<u32, u32>,
-    /// 출처 번호(CSRC) → 주인 — 트랙 목록 `csrc`(연:RULE-TRK-CSRC) · `TAKEN` 화자 출처 번호(연:RULE-FLR-SLOT-SOURCES)
     pub sources: HashMap<u32, Source>,
 }
 
-/// 패킷 · 프레임의 출처 — 다운링크 패킷의 CSRC(연:RULE-LINK-EGRESS-REWRITE ⑤) · ★발행 신원의 정본(SDK:RULE-PLAT-SERVER 「출처 표지」)
-/// 주인을 아직 모르면(목록 · `TAKEN` 이 아직 안 왔다) `user_id` · `track_id` 가 비고 번호만 든다 — 번호는 트랙이 사는 동안 같다
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub csrc: u32,
     pub user_id: Option<String>,
-    /// 개인 트랙이면 그 `track_id` — 반이중 발행(무전 슬롯)은 목록에 없어 비어 있다
     pub track_id: Option<String>,
 }
 
-/// 받은 RTP 한 패킷(SRTP 를 푼 것 · 코덱 페이로드 그대로 — 디코딩은 앱 몫, SDK:RULE-PLAT-SERVER `mediaStreamTrack` 의 뜻)
 #[derive(Clone, Debug)]
 pub struct MediaPacket {
     pub room: String,
     pub track_id: String,
-    /// 트랙 주인(개인 트랙) — 무전 슬롯은 없다(화자는 발언권 `speaker` 가 알린다)
     pub user_id: Option<String>,
-    /// `audio` · `video`
     pub kind: String,
     pub codec: String,
     pub mid: String,
@@ -144,38 +121,27 @@ pub struct MediaPacket {
     pub marker: bool,
     pub payload: Bytes,
     pub received_at: Instant,
-    /// 이 패킷의 발행 출처 — 없으면 서버가 지은 패킷(대역 probe 패딩) · 표지를 끈 연결
     pub source: Option<Source>,
 }
 
-/// 경로표와 미디어 통로 — 모든 구독 연결이 같이 쓴다
 #[derive(Clone)]
 pub(crate) struct MediaSink {
     pub routes: Arc<RwLock<Routes>>,
     pub tx: mpsc::Sender<MediaPacket>,
     pub frames: mpsc::Sender<MediaFrame>,
-    /// 통로가 가득 차 버린 패킷 수(앱이 늦게 꺼낸다)
     pub dropped: Arc<AtomicU64>,
     pub frames_dropped: Arc<AtomicU64>,
     pub counters: Arc<Counters>,
-    /// ★QA 스위치(`OXPEER_QA_DROP_VIDEO_EVERY`) — 받은 영상 원본 패킷 N 개마다 하나를 정리층 앞에서 버린다(망 손실 흉내 · RTX 는 안 버린다). 0 = 끔 · 2층 손실 시나리오의 시험 수단
     pub qa_drop_every: u64,
-    /// ★QA 스위치(`OXPEER_QA_DROP_VIDEO_UNTIL_MS`) — 영상 버림을 이 시각까지만(손실이 멎는 판 — 서버가 층을 되올리나 · context 202611/20261110e 2-①). 없으면 내내
     pub qa_drop_until: Option<Instant>,
-    /// ★QA 스위치(`OXPEER_QA_DROP_AUDIO_EVERY`) — 받은 음성 원본 N 개마다 하나를 정리층 앞에서 버린다(녹음 구멍 메우기 시험 — context 202611/20261109f) · `qa_dropped` 에 함께 센다
     pub qa_drop_audio_every: u64,
     pub qa_dropped: Arc<AtomicU64>,
-    /// 보내는 트랙(발행 ssrc → RTP 상태) — 송신 시계가 쥐고 발행 연결의 NACK 이 빌린다
     pub senders: Arc<RwLock<HashMap<u32, Arc<Mutex<SendTrack>>>>>,
-    /// 서버가 준 대역 상한(REMB · bps) · RTX 로 다시 보낸 패킷 수
     pub remb: Arc<AtomicU64>,
     pub rtx_sent: Arc<AtomicU64>,
-    /// 녹음 원시 기록(SDK:RULE-PLAT-REC-TAP) — 정리층 출구 · SR 을 여기 직접 적는다
     #[cfg(feature = "record")]
     pub recorder: Option<Arc<crate::record::Recorder>>,
-    /// 운영 로그(SDK:RULE-PLAT-SERVER 「운영 로그」) — 전송로 수명 진단 · 받는 줄마다 수신 계수
     pub log: Arc<crate::log::Logger>,
-    /// 경로표에 없는 ssrc 로 온 패킷 수
     pub unrouted: Arc<AtomicU64>,
     pub decrypt_fail: Arc<AtomicU64>,
 }
@@ -197,18 +163,15 @@ pub(crate) struct Transport {
     out: Arc<OnceLock<PubOut>>,
 }
 
-/// 내보내는 손잡이 — 소켓 · 서버 주소 · 송신 SRTP 문맥(DTLS 가 서면 찬다). 송신 시계가 복제해 쥔다
 #[derive(Clone)]
 pub(crate) struct PubOut {
     sock: Arc<UdpSocket>,
     server: SocketAddr,
     tx: Arc<OnceLock<Mutex<Context>>>,
-    /// 이 연결의 대역 추정(transport-cc 번호 공간은 연결의 것)
     bwe: Arc<Mutex<Bwe>>,
 }
 
 impl PubOut {
-    /// 평문 RTP 하나 — transport-cc 번호를 채워 싸서 보낸다(아직 DTLS 전이면 false)
     pub(crate) fn rtp(&self, plain: &[u8]) -> bool {
         let Some(ctx) = self.tx.get() else { return false };
         let mut p = plain.to_vec();
@@ -219,7 +182,6 @@ impl PubOut {
         self.sock.try_send_to(&enc, self.server).is_ok()
     }
 
-    /// ★QA 손실 — 번호는 채워 보낸 것으로 적되 내보내지 않는다(망에서 잃은 것과 같다 — 서버 TWCC 가 「못 받음」으로 알리고 NACK 이 RTX 를 부른다)
     pub(crate) fn rtp_lost(&self, plain: &[u8]) {
         let mut p = plain.to_vec();
         if let Ok(mut b) = self.bwe.lock() {
@@ -227,14 +189,12 @@ impl PubOut {
         }
     }
 
-    /// transport-cc 확장 번호(서버 선언) — 발행이 처음 쓸 때 알린다
     pub(crate) fn set_twcc(&self, ext: u8) {
         if let Ok(mut b) = self.bwe.lock() {
             b.ext = ext;
         }
     }
 
-    /// (목표 bps, 손실률)
     pub(crate) fn bwe_now(&self) -> (u64, f64) {
         self.bwe.lock().map(|b| (b.target(), b.loss)).unwrap_or((0, 0.0))
     }
@@ -246,7 +206,6 @@ impl PubOut {
 }
 
 impl Transport {
-    /// 연다 — 곧바로 돌아오고 층마다의 사실은 `facts` 로 온다
     pub(crate) fn open(server: SocketAddr, creds: Creds, cert: Certificate, tag: (String, u64), facts: mpsc::UnboundedSender<LinkFact>, sink: MediaSink) -> Transport {
         let (name, sgen) = tag;
         let (ctl, ctl_rx) = mpsc::unbounded_channel();
@@ -266,12 +225,10 @@ impl Transport {
         Transport { ctl, tasks, out }
     }
 
-    /// 내보내는 손잡이 자리(소켓이 서면 찬다)
     pub(crate) fn out_slot(&self) -> Arc<OnceLock<PubOut>> {
         self.out.clone()
     }
 
-    /// ICE 재시작 — 새 자격으로 검사한다(DTLS · SRTP 는 그대로 — 지문 · setup 이 같다)
     pub(crate) fn set_creds(&self, c: Creds) {
         let _ = self.ctl.send(Ctl::Creds(c));
     }
@@ -280,7 +237,6 @@ impl Transport {
         self.ctl.send(Ctl::SendDc(b)).is_ok()
     }
 
-    /// 같은 연관 위에 DC 를 새로 연다(SDK:RULE-LINK-LAYERS DC 다시 열기)
     pub(crate) fn reopen_dc(&self) {
         let _ = self.ctl.send(Ctl::ReopenDc);
     }
@@ -315,7 +271,6 @@ fn keep(tasks: &Arc<Mutex<Vec<AbortHandle>>>, h: AbortHandle) {
     }
 }
 
-/// 선 DTLS 와 SRTP 문맥 둘(로컬 · 원격)
 type Secured = (Arc<DTLSConn>, Context, Context);
 
 enum Inner {
@@ -370,7 +325,6 @@ async fn run(server: SocketAddr, mut creds: Creds, cert: Certificate, say: Say, 
                     }
                 }
                 _ = tick.tick() => {
-                    // 받는 줄마다 수신 계수(운영 `stat` — W3C 이름) · 주기는 운영 로그 `stat_interval`
                     if stat_at.elapsed() >= sink2.log.config().stat_interval {
                         stat_at = Instant::now();
                         for x in rv.stats() {
@@ -404,7 +358,6 @@ async fn run(server: SocketAddr, mut creds: Creds, cert: Certificate, say: Say, 
     let mut dtls_rx = Some(dtls_rx);
     let mut cert = Some(cert);
     let mut sctp: Option<mpsc::UnboundedSender<SctpCtl>> = None;
-    // 전송로가 끝나면(돌아가든 abort 되든) DTLS 를 닫는다 — dtls 크레이트가 띄운 읽기 고리를 정식 닫힘 통로로 멈춘다
     let mut _dtls_guard: Option<DtlsGuard> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     loop {
@@ -511,7 +464,6 @@ fn on_rtp(pkt: &[u8], rx: &Arc<OnceLock<Mutex<Context>>>, sink: &MediaSink, seen
     };
     let body = p.slice(h.start..h.end);
     let rtp = if rtx {
-        // RFC 4588 §4 — 앞 두 바이트가 원래 seq(OSN) · 나머지가 원래 페이로드. 그보다 짧으면 채움(대역 탐침)이라 버린다
         if body.len() < 2 {
             return;
         }
@@ -554,7 +506,6 @@ fn on_rtcp(pkt: &[u8], rx: &Arc<OnceLock<Mutex<Context>>>, rv: &mut Recv, sink: 
             r.push(crate::record::Channel::Sr, serde_json::json!({ "ssrc": ssrc, "ntp": ntp, "rtp": rtp }).to_string().into_bytes());
         }
     }
-    // 발행자 몫 — 서버가 내 발행에 묻는 것(정:IMPL-RTCP-TERMINATE): NACK → RTX · PLI → 앱 · REMB → 계수
     let fb = send::feedback(&p);
     for (ssrc, seqs) in fb.nacks {
         let st = sink.senders.read().ok().and_then(|g| g.get(&ssrc).cloned());
@@ -619,7 +570,6 @@ fn deliver(outs: Vec<Out>, sink: &MediaSink) {
 }
 
 impl MediaSink {
-    /// 녹음 원시 기록을 켰나
     pub(crate) fn recording(&self) -> bool {
         #[cfg(feature = "record")]
         {
@@ -632,7 +582,6 @@ impl MediaSink {
     }
 }
 
-/// RTX 패킷 → 원래 패킷(SDK:RULE-PLAT-REC-TAP) — seq = OSN · PT = 원래 PT · SSRC = 원래 줄 · 앞 두 바이트(OSN)를 뗀다 · 채움을 뗀다(P 비트 내림) · CSRC · 확장은 그대로
 fn rtx_original(p: &Bytes, h: &RtpHeader, osn: u16, pt: u8, ssrc: u32) -> Bytes {
     let mut v = Vec::with_capacity(h.end.saturating_sub(2));
     v.extend_from_slice(&p[..h.start]);
@@ -655,7 +604,6 @@ pub(crate) struct RtpHeader {
     pub end: usize,
 }
 
-/// RTP 머리(RFC 3550) — CSRC · 확장 머리를 건너뛰고 채움을 뗀다
 pub(crate) fn rtp_header(p: &[u8]) -> Option<RtpHeader> {
     if p.len() < 12 || p[0] >> 6 != 2 {
         return None;
@@ -689,7 +637,6 @@ pub(crate) fn rtp_header(p: &[u8]) -> Option<RtpHeader> {
     })
 }
 
-/// DTLS 능동 → SRTP 키(로컬 · 원격)
 async fn handshake(sock: Arc<UdpSocket>, server: SocketAddr, rx: mpsc::Receiver<Vec<u8>>, cert: Certificate) -> Result<Secured, String> {
     let conn: Arc<dyn Conn + Send + Sync> = Arc::new(ChanConn { rx: AsyncMutex::new(rx), sock, peer: server });
     let cfg = Config {
@@ -713,11 +660,9 @@ async fn handshake(sock: Arc<UdpSocket>, server: SocketAddr, rx: mpsc::Receiver<
     Ok((dtls, tx, rx))
 }
 
-/// 프로세스의 살아 있는 전송로 · 닫히지 않은 DTLS 수 — 운영 로그 `stat` 의 `links` · `dtls_open`(같은 프로세스의 Client 를 다 합친다)
 pub(crate) static LINKS_ALIVE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DTLS_OPEN: AtomicU64 = AtomicU64::new(0);
 
-/// 전송로 하나가 산 동안 — 놓이면(돌아가든 abort 되든) 줄이고 진단 한 줄
 struct LinkAlive {
     log: Arc<crate::log::Logger>,
     server: SocketAddr,
@@ -731,7 +676,6 @@ impl Drop for LinkAlive {
 }
 
 
-/// 전송로 수명에 묶인 DTLS 닫기 — 놓일 때(전송로 끝 · abort) `close()` 를 띄운다(Drop 은 기다릴 수 없다) · 닫히면 `dtls_open` 을 줄인다
 struct DtlsGuard(Arc<DTLSConn>, Arc<crate::log::Logger>);
 
 impl Drop for DtlsGuard {
@@ -747,7 +691,6 @@ impl Drop for DtlsGuard {
     }
 }
 
-/// DTLS 를 UDP 소켓 위에 — 받는 것은 갈라 받은 DTLS 레코드만
 struct ChanConn {
     rx: AsyncMutex<mpsc::Receiver<Vec<u8>>>,
     sock: Arc<UdpSocket>,
@@ -767,8 +710,6 @@ impl Conn for ChanConn {
                 buf[..n].copy_from_slice(&p[..n]);
                 Ok(n)
             }
-            // ★통로가 닫혔으면(전송로 태스크가 끝났다) 기다린다 — 오류를 내면 dtls 읽기 고리가 ErrAlertFatalOrClose 가 아닌 오류에서 곧바로 다시 돌아
-            //   코어 하나를 태운다(20261109d 2층 — close 뒤 살아 있는 녹음기 CPU 100%). 고리는 DtlsGuard 가 닫아 멈춘다
             None => std::future::pending().await,
         }
     }
@@ -816,7 +757,6 @@ async fn write_payload(dtls: &DTLSConn, p: Payload) -> bool {
     true
 }
 
-/// SCTP 연관(클라) — DTLS 클라는 짝수 스트림(RFC 8832 §6). 서면 DCEP OPEN · ACK 를 받으면 DC 열림 · 그 뒤 받은 이진 메시지를 낸다.
 async fn sctp_client(dtls: Arc<DTLSConn>, say: Say, mut ctl: mpsc::UnboundedReceiver<SctpCtl>) {
     let (pkt_tx, mut pkt_rx) = mpsc::channel::<Vec<u8>>(256);
     let reader = dtls.clone();
@@ -954,7 +894,6 @@ mod tests {
 
     #[test]
     fn rtx_original_restores_seq_pt_ssrc_and_keeps_csrc_ext() {
-        // SDK:RULE-PLAT-REC-TAP — RTX(PT 97 · ssrc 0xBB · seq 900 · OSN 57) → 원래 패킷(PT 96 · ssrc 0xAA · seq 57) · CSRC · 확장 그대로 · 채움 뗌
         let mut p = vec![0xB1, 0x80 | 97, 0x03, 0x84, 0, 0, 0, 9, 0, 0, 0, 0xBB];
         p.extend_from_slice(&[0, 0, 0, 0x12]);
         p.extend_from_slice(&[0xBE, 0xDE, 0, 1, 1, 2, 3, 4]);

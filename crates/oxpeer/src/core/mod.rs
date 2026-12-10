@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-API-ASYNC · model: claude-opus-5-5
 //! SDK 루프 — 세션 · 방 · 연결 · 구독 · 트랙 · 발언권의 상태를 한 태스크가 쥔다(SDK:RULE-API-ASYNC 스레드 — 서버사이드 = SDK 루프 하나).
 //! ★절차는 위(연동규격서)가 지은 영역 상태기(generated/*_client)가 정한다 — 이 루프는 입구 표(어느 사건이 어느 입구를) · 효과 표(위 효과를 어느 사건으로 —
 //!   generated/*_binding) · 이음매(위가 받는 곳까지 정했다) 집행 · 위가 값을 두지 않은 손잡이(시계 · 사다리)만 한다.
@@ -35,7 +36,6 @@ use crate::sig::{Outcome, Purpose, Sig, SockIn};
 pub(crate) use link::Link;
 pub(crate) use room::Room;
 
-/// 발행 응답 — (발행 번호, track_id, 코덱)
 pub(crate) type PublishReply = oneshot::Sender<Result<(u64, String, String), Error>>;
 
 pub(crate) enum Cmd {
@@ -48,50 +48,38 @@ pub(crate) enum Cmd {
     Diag(mpsc::UnboundedSender<crate::api::Transition>),
     SetUnit(String, Unit),
     SetLayer(String, Layer, oneshot::Sender<Result<(), Error>>),
-    /// 받는 영상 트랙에 키프레임 요청(SDK:RULE-PLAT-SERVER 수신 정리층 — 녹화 조각 경계)
     RequestKey(String),
-    /// 말하는 쪽(20261107c)
     JoinSpeaking(String, oneshot::Sender<Result<(), Error>>),
     SetSpeakingRoom(String, oneshot::Sender<Result<(), Error>>),
     Publish(String, TrackSpec, Vec<mpsc::Receiver<OutFrame>>, PublishReply),
     Unpublish(u64),
     SetDuplex(u64, bool, oneshot::Sender<Result<(), Error>>),
     SetMuted(u64, bool, oneshot::Sender<Result<(), Error>>),
-    /// 송신 시계 — 게이트가 열린 뒤 첫 패킷이 나갔다
     RtpTx(u64),
     PttPress(String, u8, oneshot::Sender<Result<(), Error>>),
     PttRelease(String, oneshot::Sender<Result<(), Error>>),
     Chat(String, String, Option<String>, oneshot::Sender<Result<u64, Error>>),
     ChatCatchup(Option<String>, Option<u64>, oneshot::Sender<Result<u64, Error>>),
     Snapshot(oneshot::Sender<Snapshot>),
-    /// 앱 운영 로그 줄(SDK:RULE-PLAT-SERVER 운영 로그)
     Log(crate::log::AppLine),
-    /// 라이브 레코드 통(지점 ①)
     #[cfg(feature = "record")]
     Records(mpsc::Sender<crate::record::Record>, std::sync::Arc<crate::record::Shared>),
 }
 
-/// 재동기 응답(HTTP — 루프 밖 태스크가 받아 넘긴다)
 pub(crate) struct HttpDone {
     room: String,
     epoch: u64,
     result: Result<http::Reply, Error>,
 }
 
-/// 루프가 거는 시계 — 이름 하나에 하나
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Tk {
     Ses(sc::TimerName),
-    /// 끊긴 뒤 경과가 재개 창을 넘었나
     Window,
-    /// 요청 기한(T-req)을 센다
     ReqCheck,
-    /// 재구축 칸 첫 입장 분산(massJitterMs)
     Jitter,
-    /// 과부하 하한 · 재시도 사다리 — 방마다
     RoomRetry(String),
     RoomResend(String),
-    /// 재동기 실패 뒤 다시
     Resync(String),
     Floor(String, flr::TimerName),
     LinkGrace(String),
@@ -101,7 +89,6 @@ pub(crate) enum Tk {
     LinkStable(String),
     LinkCheck(String),
     LinkProbe(String),
-    /// 운영 로그 프로세스 계수(`stat`) 주기
     LogStat,
 }
 
@@ -152,7 +139,6 @@ impl Timers {
     }
 }
 
-/// 불투명 신원 → 작은 수(SDK:RULE-MOD-BINDING-VALUES) — 같은 문자열 ⇔ 같은 수 · 처음 본 차례로 1 부터 · 0 은 내지 않는다
 #[derive(Default)]
 pub(crate) struct Interner {
     to: HashMap<String, i64>,
@@ -174,14 +160,12 @@ impl Interner {
     }
 }
 
-/// 루프 안에서 미룬 일 — 웹의 비동기 협상 · 다음 틱 자리
 pub(crate) enum Job {
     Negotiate(String),
 }
 
 pub(crate) struct Core {
     pub(crate) base: String,
-    /// `https://` 면 TLS 설정(재동기 HTTP 가 같이 쓴다)
     pub(crate) tls: Option<Arc<tokio_rustls::rustls::ClientConfig>>,
     pub(crate) token: String,
     pub(crate) ses: sc::St,
@@ -200,7 +184,6 @@ pub(crate) struct Core {
     pub(crate) sids: Interner,
     pub(crate) epochs: Interner,
     pub(crate) jids: Interner,
-    /// 배정표 줄의 SDP 재료 지문(SDK:RULE-MOD-BINDING-VALUES `rows`)
     pub(crate) materials: Interner,
     pub(crate) timers: Timers,
     pub(crate) ev: mpsc::UnboundedSender<Event>,
@@ -209,39 +192,29 @@ pub(crate) struct Core {
     pub(crate) fact_tx: mpsc::UnboundedSender<LinkFact>,
     pub(crate) http_tx: mpsc::UnboundedSender<HttpDone>,
     pub(crate) sink: MediaSink,
-    /// 받는 단위 — 앱 기본 · 트랙마다 고친 것
     pub(crate) unit: Unit,
     pub(crate) units: HashMap<String, Unit>,
-    /// 트랙마다 층을 바꾼 차례(정리층이 키프레임을 기다리는 표시)
     pub(crate) layer_gen: HashMap<String, u64>,
-    /// 앱 키프레임 요청 차례(트랙마다 — `Client::request_keyframe`)
     pub(crate) key_gen: HashMap<String, u64>,
-    /// 화자 출처 번호 → 사용자 — `TAKEN` 이 준다(연:RULE-FLR-SLOT-SOURCES · 번호는 트랙이 사는 동안 같다)
     pub(crate) talk_sources: BTreeMap<u32, String>,
-    /// 운영 로그
     pub(crate) log: Arc<crate::log::Logger>,
     pub(crate) cert: Certificate,
     pub(crate) connect_waiters: Vec<oneshot::Sender<Result<(), Error>>>,
-    /// ACTIVE 를 기다리는 입장(SDK:RULE-API-ASYNC 연결 전 요청)
     pub(crate) parked: Vec<(String, oneshot::Sender<Result<(), Error>>)>,
     pub(crate) jitter_rooms: Vec<String>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) ended: Vec<(Purpose, Outcome)>,
     pub(crate) link_gen: u64,
     trace: bool,
-    /// 말하는 쪽 — 발행 트랙 · 서버마다 발행 mid 차례 · 내보내는 손잡이 자리 · 루프 자신의 명령 통(송신 시계가 쓴다)
     pub(crate) pubs: BTreeMap<u64, pubs::PubTrack>,
     pub(crate) pub_seq: u64,
     pub(crate) pub_mids: HashMap<String, midpool::Pool>,
     pub(crate) pub_outs: Arc<std::sync::RwLock<HashMap<String, Arc<std::sync::OnceLock<PubOut>>>>>,
-    /// 루프 자신의 명령 통(송신 시계가 쓴다) — 앱 통과 따로라 앱이 `Client` 를 다 놓으면 앱 통이 닫혀 루프가 끝난다
     pub(crate) cmd_tx: mpsc::UnboundedSender<Cmd>,
-    /// 세션의 소속(발언 방 — 위 AFF 상태기) · 기다리는 앱
     pub(crate) aff: crate::generated::aff_client::St,
     pub(crate) aff_waiters: Vec<oneshot::Sender<Result<(), Error>>>,
     pub(crate) msg_waiters: HashMap<u64, oneshot::Sender<Result<u64, Error>>>,
     pub(crate) msg_seq: u64,
-    /// 다음 입장의 모양 — (방, select:true 로) · 아니면 (방, 들어간 뒤 소속 전환)
     pub(crate) join_mode: Option<(String, bool)>,
     pub(crate) qa_collide: u32,
 }
@@ -259,7 +232,6 @@ pub(crate) fn spawn(cfg: Config, ev: mpsc::UnboundedSender<Event>, media: mpsc::
     let (sock_tx, sock_rx) = mpsc::unbounded_channel();
     let (fact_tx, fact_rx) = mpsc::unbounded_channel();
     let (http_tx, http_rx) = mpsc::unbounded_channel();
-    // 운영 로그(SDK:RULE-PLAT-SERVER 「운영 로그」) — 기동 줄 하나(hub · sfud 와 같은 `spec` · `build`)
     let log = crate::log::Logger::start(cfg.log.clone());
     log.emit(crate::log::Line::new(crate::log::Kind::Ev).spec("SV-STATE-UNIT-STATE").key("build", concat!("oxpeer-", env!("CARGO_PKG_VERSION"))).msg("oxpeer boot"));
     let sink = MediaSink {
@@ -378,7 +350,6 @@ async fn run(mut core: Core, mut cmd: mpsc::UnboundedReceiver<Cmd>, mut int: mps
 }
 
 impl Core {
-    /// 전이 기록 — OXPEER_TRACE 가 있으면 표준 오류로(층 · 열쇠 · 앞 → 뒤 · 라벨 · 까닭)
     pub(crate) fn record(&self, layer: &str, key: &str, from: &str, to: &str, label: &str, cause: &str) {
         if self.trace {
             eprintln!("[oxpeer] {layer} {key} {from}→{to} {label} ({cause})");
@@ -387,8 +358,6 @@ impl Core {
         self.diag_send(layer, key, from, Some(to), Some(label), cause);
     }
 
-    /// 전이 줄(운영:RULE-LOG-TRANSITION 꼴 — SDK:RULE-PLAT-SERVER 「운영 로그」) — 걸음마다 한 줄 · 받지 않는 사건은 `spec` · `to` 없이 `impossible=1`.
-    /// 방 단위 상태기(방 · 구독 · 트랙 · 발언권 — 열쇠가 방)는 `room` 을 싣는다(방으로 물을 때 사슬이 이어진다)
     fn log_transition(&self, area: &str, key: &str, from: &str, to: Option<&str>, label: Option<&str>, cause: &str) {
         let mut l = crate::log::Line::new(crate::log::Kind::Ev);
         if let Some(sp) = label {
@@ -408,7 +377,6 @@ impl Core {
         self.log.emit(l);
     }
 
-    /// 프로세스 계수(운영 `stat` — `proc=peer` 프로세스 줄) — 「닫았는데 아직 도는 것」을 줄 하나로 가른다(links · dtls_open · cpu_time_ms)
     pub(crate) fn log_stat(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
         let (cpu, rss) = crate::log::rusage().unwrap_or((0, 0));
@@ -436,7 +404,6 @@ impl Core {
         self.timers.start(Tk::LogStat, every);
     }
 
-    /// 받지 않는 사건 — 조용히 무시하지 않는다(SDK:IMPL-LINK-PROJECTION 받지 않는 사건) · 전이 통에도 `impossible` 로 낸다
     pub(crate) fn impossible(&self, layer: &str, key: &str, from: &str, entry: &str) {
         if self.trace {
             eprintln!("[oxpeer] {layer} {key} {from} — 입구 {entry} 를 받지 않는다");
@@ -474,7 +441,6 @@ impl Core {
         let _ = self.ev.send(e);
     }
 
-    /// 요청 — 끝은 drain 이 쓰임새로 가른다
     pub(crate) fn request(&mut self, op: crate::generated::ws_wire::Op, body: Value, purpose: Purpose) {
         let mut ended = std::mem::take(&mut self.ended);
         self.sig.request(op, body, purpose, &mut ended);
@@ -488,7 +454,6 @@ impl Core {
         }
     }
 
-    /// 걸음 뒤 — 요청의 끝과 미룬 일을 바닥까지
     pub(crate) fn drain(&mut self) {
         for _ in 0..10_000 {
             if !self.ended.is_empty() {
@@ -609,7 +574,6 @@ impl Core {
         }
     }
 
-    /// 통지 — 받는 영역으로 가른다
     fn notify(&mut self, op: crate::generated::ws_wire::Op, body: Value) {
         use crate::generated::ws_wire::Op;
         let room_of = |b: &Value| b.get("room_id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -675,7 +639,6 @@ impl Core {
         }
     }
 
-    /// 요청의 끝 — 쓰임새대로 받는 곳에
     fn outcome(&mut self, p: Purpose, o: Outcome) {
         match p {
             Purpose::Bind => self.bind_reply(o),
@@ -695,13 +658,11 @@ impl Core {
         }
     }
 
-    /// 발행 연결들의 대역 추정 — (가장 큰 목표, 그 연결의 손실률) · 발행 연결이 없으면 (0, 0)
     fn bwe_view(&self) -> (u64, f64) {
         let outs: Vec<PubOut> = self.pub_outs.read().map(|g| g.values().filter_map(|o| o.get().cloned()).collect()).unwrap_or_default();
         outs.iter().map(|o| o.bwe_now()).max_by_key(|x| x.0).unwrap_or((0, 0.0))
     }
 
-    /// 재동기 — HTTP(세션 헤더 · 연:RULE-TRN-HTTP-AUTH-TWO) · 응답은 루프로 돌아온다
     pub(crate) fn spawn_resync(&self, room: &str, epoch: u64) {
         let (base, tls, sid, token, tx, r) = (self.base.clone(), self.tls.clone(), self.session_id.clone(), self.token.clone(), self.http_tx.clone(), room.to_string());
         tokio::spawn(async move {
@@ -716,7 +677,6 @@ impl Core {
     }
 }
 
-/// 요청 본문 — ★생성 wire 의 요청 형(연동규격서가 정한 칸)에서만 짓는다(손으로 json 을 짓지 않는다 — 빠진 칸을 형이 막는다 · 20261108d)
 pub(crate) fn to_body<T: serde::Serialize>(req: &T) -> Value {
     serde_json::to_value(req).unwrap_or(Value::Null)
 }

@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:IMPL-SES-API · SDK:IMPL-SES-EVENTS · SDK:IMPL-SES-CLOCK · model: claude-opus-5-5
 //! 세션 — 입구 표 · 효과 표 · 이음매 · 시계(SDK:IMPL-SES-API · SDK:IMPL-SES-EVENTS · SDK:IMPL-SES-CLOCK).
 //! 절차는 위 세션 클라 상태기(generated/session_client) · 이벤트는 결합(generated/session_binding)이 정한다.
 
@@ -15,7 +16,6 @@ use crate::generated::{room_client as rc, session_binding as sb, session_client 
 use crate::sig::{Outcome, Purpose};
 
 impl Core {
-    // ── 앱 조작 셋 ──────────────────────────────────────────────────────
 
     pub(super) fn connect(&mut self, tx: oneshot::Sender<Result<(), Error>>) {
         if self.ses.cs == sc::Conn::ACTIVE {
@@ -48,7 +48,6 @@ impl Core {
         }
     }
 
-    /// 끊기 — 위 입구 disconnect 하나 · 응답을 기다리지 않는다 · 클라 주도 종료라 사유는 없다
     pub(super) fn close_for_app(&mut self) {
         self.app_closed = true;
         self.resume_on_token = false;
@@ -70,9 +69,7 @@ impl Core {
         }
         self.links.clear();
         self.timers = super::Timers::default();
-        // 프로세스 계수(운영 로그 `stat`)는 Client 가 사는 동안 계속 낸다 — 닫은 뒤에도 「아직 도는 것」을 줄로 가르게(context 202611/20261109e)
         self.timers.start(super::Tk::LogStat, self.log.config().stat_interval);
-        // 같은 객체로 다시 connect 하면 새 세션이다(SDK:ses.md `close()`) — 방 · 발행 · 소속 · 출처 대응은 이 세션의 것이라 비운다(방은 앱이 다시 join)
         self.rooms.clear();
         self.pubs.clear();
         self.pub_mids.clear();
@@ -86,9 +83,7 @@ impl Core {
         self.rebuild_routes();
     }
 
-    // ── 한 걸음 ────────────────────────────────────────────────────────
 
-    /// 입구 하나의 결과 — 위가 안 받으면(None) 받지 않는 사건 · plan() 목록대로 직접 한다
     pub(super) fn ses_step(&mut self, entry: &'static str, step: Option<sc::Step>, cause: &str) -> bool {
         let Some(step) = step else {
             self.impossible("SES", "session", self.ses.cs.as_str(), entry);
@@ -147,7 +142,6 @@ impl Core {
             let tx = self.sock_tx.clone();
             self.sig.connect(&tx, &mut ended);
         }
-        // 닫힘 = 열린 소켓도 여는 중인 소켓도 닫는다 · 내가 닫은 소켓의 닫힘 사건은 사건이 아니다(Sig 가 뗀 소켓)
         if self.ses.sock == sc::Sock::CLOSED && prev.sock != sc::Sock::CLOSED {
             self.sig.close(&mut ended);
         }
@@ -157,7 +151,6 @@ impl Core {
     fn ses_send(&mut self, tx: &sc::Tx) {
         match tx {
             sc::Tx::Bind { session_id, .. } => {
-                // 출처 표지는 늘 켠다 — 패킷마다 발행 신원(SDK:RULE-PLAT-SERVER 「출처 표지」 · 연:RULE-SES-SOURCE-TAG-SESSION)
                 let req = BindReq {
                     token: Some(self.token.clone()),
                     session_id: session_id.and_then(|id| self.sids.str(id).map(str::to_string)),
@@ -177,7 +170,6 @@ impl Core {
         }
     }
 
-    // ── 소켓 · 응답 → 입구 ─────────────────────────────────────────────
 
     pub(super) fn sock_open(&mut self, sgen: u64) {
         if !self.sig.opened(sgen) {
@@ -195,7 +187,6 @@ impl Core {
         self.dropped(leave);
     }
 
-    /// 루프가 스스로 소켓을 닫았다(T-req 초과 · WS 점검 실패) — 사유 없는 끊김으로 넣는다
     pub(super) fn sock_closed_now(&mut self, _gen: u64) {
         self.dropped(None);
     }
@@ -205,7 +196,6 @@ impl Core {
         let name = leave.as_ref().and_then(|b| b.get("name")).and_then(Value::as_str).unwrap_or("TRANSPORT").to_string();
         self.reason = Some((code, name.clone()));
         self.failure = Some(if leave.is_some() { Error::coded(code, &name, Category::Closed, false) } else { Error::closed("TRANSPORT") });
-        // 읽는 값 carry = 들어가 있는 방이나 발행이 있다(발행은 첫 단계에 없다)
         let carry = self.rooms.values().any(|r| r.st.rs != rc::RoomSt::NONE);
         let s = sc::drop(&self.ses, i64::from(code), carry);
         self.ses_step("drop", Some(s), "ws.close");
@@ -255,9 +245,7 @@ impl Core {
         self.resume_body = None;
     }
 
-    // ── 시계 ──────────────────────────────────────────────────────────
 
-    /// 한 걸음 뒤 — 새로 걸라고 한 것을 걸고 armed() 밖은 멈춘다 · 끊긴 시각을 적고 재개 창을 잰다
     fn ses_clock(&mut self, entry: &str, prev: &sc::St, start: &[sc::TimerName]) {
         let armed = sc::armed(&self.ses);
         for t in sc::TimerName::ALL {
@@ -271,14 +259,12 @@ impl Core {
                 self.timers.start(tk, Duration::from_millis(ms));
             }
         }
-        // 끊긴 시각 = 서버에 살아 있던(하트비트가 돌던) 세션의 소켓이 끊긴 때
         if entry == "drop" && prev.hb {
             self.dropped_at = Some(Instant::now());
         }
         self.ses_window_arm();
     }
 
-    /// 타이머 값 — 위 원장 · 위 상태가 보관한 하트비트 주기 · 사다리 칸값(+ 지터)
     fn ses_ms(&self, t: sc::TimerName) -> u64 {
         let s = &self.ses;
         match t {
@@ -320,7 +306,6 @@ impl Core {
         self.ses_step("late", s, "clock");
     }
 
-    // ── 이음매 — 받는 곳은 위가 정했다 ───────────────────────────────
 
     fn ses_seam(&mut self, fx: sc::SeamFx) {
         let rooms: Vec<String> = self.rooms.keys().cloned().collect();
@@ -333,7 +318,6 @@ impl Core {
             sc::SeamFx::media_repair => servers.iter().for_each(|s| self.link_repair(s)),
             sc::SeamFx::rooms_rejoin => self.rejoin_all(rooms),
             sc::SeamFx::rooms_snapshot => self.resume_snapshots(),
-            // 발행(20261107c) — 새 세션이면 다시 발행 · 이어받기면 응답의 발행 목록과 맞댄다
             sc::SeamFx::pub_reregister_all => self.pub_reregister_all(),
             sc::SeamFx::pub_resume_check => {
                 let body = self.resume_body.clone().unwrap_or(Value::Null);
@@ -342,7 +326,6 @@ impl Core {
         }
     }
 
-    /// 이어받기 응답의 방마다 몫 · 배정표
     fn resume_snapshots(&mut self) {
         let body = self.resume_body.clone().unwrap_or(Value::Null);
         if let Some(ts) = body.get("mline_tables").and_then(Value::as_array) {
@@ -360,7 +343,6 @@ impl Core {
         }
     }
 
-    // ── 효과 표 ───────────────────────────────────────────────────────
 
     fn ses_effect(&mut self, f: sc::Fx, entry: &str) {
         let event = sb::effect(f).event;
@@ -372,7 +354,6 @@ impl Core {
                     let _ = tx.send(Ok(()));
                 }
             }
-            // 최초 접속 — 이벤트 대신 기다리던 connect() 를 reject(auth)
             sc::Fx::app_need_token if !self.connect_waiters.is_empty() => {
                 let fault = self.failure.clone().unwrap_or(Error::coded(2003, "TOKEN_EXPIRED", Category::Auth, false));
                 for tx in self.connect_waiters.drain(..) {
@@ -381,7 +362,6 @@ impl Core {
                 return;
             }
             sc::Fx::app_need_token => self.resume_on_token = true,
-            // 최초 접속의 BIND 거절(위조 · 손상 토큰) — 이벤트 대신 reject
             sc::Fx::app_disconnected if entry == "bindRes" && !self.connect_waiters.is_empty() => {
                 let fault = self.failure.clone().unwrap_or(Error::coded(2002, "TOKEN_INVALID", Category::Auth, true));
                 for tx in self.connect_waiters.drain(..) {
@@ -400,7 +380,6 @@ impl Core {
         if let Some(e) = event {
             self.ses_emit(e, entry);
         }
-        // 덧붙임 — 앱이 끊은 것이 아니면 closed 도 낸다
         if f == sc::Fx::app_disconnected && !self.app_closed {
             self.ses_emit(sb::SessionEvent::Closed, entry);
         }
@@ -422,7 +401,6 @@ impl Core {
         }
     }
 
-    // ── 표면 — 파생값은 여기 한 곳에서만 ────────────────────────────
 
     pub(crate) fn session_info(&self) -> SessionInfo {
         let state = match self.ses.cs {
@@ -445,7 +423,6 @@ impl Core {
         SessionInfo { state, recovering, reason: self.reason.clone(), user_id: self.user_id.clone(), pc_mode, health }
     }
 
-    /// 상태 · recovering · reason · health 가 바뀔 때마다 Session 사건
     pub(crate) fn surface(&mut self, force: bool) {
         let i = self.session_info();
         if !force && self.last_info.as_ref() == Some(&i) {
@@ -456,7 +433,6 @@ impl Core {
     }
 }
 
-/// [0, n) 균등 — 지터
 pub(crate) fn rand_below(n: u64) -> u64 {
     if n == 0 {
         return 0;

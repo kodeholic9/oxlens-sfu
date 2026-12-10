@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-PIPE · SDK:RULE-PLAT-REC-SPLIT · model: claude-opus-5-5
 //! 녹음 파이프라인(SDK:RULE-PLAT-REC-PIPE · REC-SPLIT) — 레코드 하나를 받아 출력 열을 돌려주는 ★순수 상태기.
 //! 분기(줄 → 트랙 · CSRC → 출처) → 조립(차례가 선 패킷 · `gap` 은 깨진 프레임 · 영상은 키프레임부터) → 시간축(SR → UTC) → 분할 정책.
 //! ★시스템 시계를 읽지 않는다 — 시간은 레코드의 `log_time` 과 RTP · SR 뿐이다. 그래서 라이브 레코드열과 파일 레코드열이 같으면 출력도 같다.
@@ -11,45 +12,34 @@ use super::{Channel, Record};
 use crate::link::depack::{self, Codec};
 use crate::link::transport::rtp_header;
 
-/// NTP(1900) → 유닉스(1970)
 const NTP_UNIX: u64 = 2_208_988_800;
 
-/// 분할 정책(SDK:RULE-PLAT-REC-SPLIT)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// 줄마다 출처가 바뀌면 새 세그먼트 · 출처 없는 프레임은 세그먼트 밖(`Output::Orphan`)
     Utterance,
-    /// 트랙마다 시간(ns) · 크기(bytes)가 지난 뒤 영상은 첫 키프레임 · 음성은 아무 프레임에서 새 세그먼트
     Span { time_ns: u64, bytes: u64 },
 }
 
-/// 프레임(지점 ②)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub segment: Option<u64>,
     pub room: String,
     pub track_id: String,
-    /// 트랙 주인(개인 트랙) — 무전 슬롯은 없다
     pub owner: Option<String>,
     pub kind: String,
     pub codec: String,
-    /// 줄(다운링크) SSRC
     pub ssrc: u32,
-    /// 출처 번호(CSRC) · 그 주인 — 없으면 출처 없는 프레임(표지를 끈 연결 · 서버는 미디어 프레임을 짓지 않는다 — 20261111)
     pub source: Option<u32>,
     pub user_id: Option<String>,
     pub keyframe: bool,
     pub rtp_ts: u32,
-    /// SR 로 이은 UTC(ns) — 첫 SR 전이면 없다
     pub utc_ns: Option<u64>,
-    /// 첫 패킷 레코드의 시각
     pub log_time: u64,
     pub seq_first: u16,
     pub seq_last: u16,
     pub rec_first: u32,
     pub rec_last: u32,
     pub data: Vec<u8>,
-    /// 메운 프레임(Opus PLC — SDK:RULE-PLAT-REC-GAP) — 받은 것이 아니다
     pub filled: bool,
 }
 
@@ -59,7 +49,6 @@ pub enum SegmentKind {
     Closed,
 }
 
-/// 세그먼트 사건(지점 ③)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub event: SegmentKind,
@@ -77,13 +66,9 @@ pub struct Segment {
     pub last_log_time: u64,
     pub frames: u64,
     pub bytes: u64,
-    /// 메운 프레임 수(SDK:RULE-PLAT-REC-GAP)
     pub filled: u64,
-    /// 닫힌 까닭 — `taken` · `idle` · `span` · `gap` · `track` · `end`
     pub reason: Option<&'static str>,
-    /// 발언 번호 — 발언 정책의 무전 슬롯 세그먼트(발언권 허가마다 · 같은 발언의 음성 · 영상이 같은 번호 — SDK:RULE-PLAT-REC-SPLIT)
     pub utterance: Option<u64>,
-    /// 발언 id — 그 허가의 `taken` 이 실은 서버 발언 id(연:RULE-FLR-TLV `0x20` · 발언 기록의 `msg_id` — SDK:RULE-PLAT-REC-SPLIT) · 없으면(이 필드 전의 서버) `utterance` 를 쓴다
     pub talk: Option<String>,
 }
 
@@ -91,7 +76,6 @@ pub struct Segment {
 pub enum Output {
     Frame(Frame),
     Segment(Segment),
-    /// 발언 정책이 어느 발언에도 담지 않은 프레임(출처 없음 · 지금 화자가 아님 · 허가 없이 1초)
     Orphan(Frame),
 }
 
@@ -122,28 +106,20 @@ struct Line {
     need_key: bool,
 }
 
-/// 파이프라인 계수 — 결과물 요약 · 시험이 읽는다
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub records: u64,
     pub packets: u64,
-    /// 줄을 모르는 패킷(`ctl/track` 전)
     pub unrouted: u64,
     pub frames: u64,
     pub broken: u64,
-    /// 키프레임 전이라 버린 영상 프레임
     pub before_key: u64,
-    /// 메운 PLC 프레임(SDK:RULE-PLAT-REC-GAP)
     pub filled: u64,
-    /// 목록에서 빠진 개인 트랙으로 판정된 늦은 프레임(SDK:RULE-PLAT-REC-SPLIT 트랙이 사라짐) — 세그먼트에 넣지 않았다
     pub late: u64,
-    /// 발언 정책 — 지금 화자가 아닌 출처의 슬롯 프레임(앞 화자의 늦은 패킷) · 담지 않았다
     pub other_speaker: u64,
-    /// 발언 정책 — 허가 전에 와 들고 있던 프레임 중 그 허가와 안 맞거나 1초를 넘은 것 · 담지 않았다
     pub unheld: u64,
 }
 
-/// 방의 지금 화자(`ctl/floor` `taken`) — 허가 번호(MBCP SEQ — 같은 허가의 재전송 · 파트 머리 다시 적기를 가린다) · 출처 번호 · 발언 번호
 #[derive(Clone)]
 struct Speaker {
     seq: Option<u64>,
@@ -152,7 +128,6 @@ struct Speaker {
     talk: Option<String>,
 }
 
-/// 끝나는 발언 — 반환 · 다음 허가 뒤 유예 동안 앞 화자의 늦은 패킷을 그 발언에 넣는다
 struct Ending {
     old: Speaker,
     deadline: u64,
@@ -168,12 +143,9 @@ impl Speaker {
     }
 }
 
-/// 허가 전에 온 슬롯 프레임을 드는 시간(`log_time` ns — SDK:RULE-PLAT-REC-SPLIT 발언)
 const HOLD_BEFORE_TAKEN_NS: u64 = 1_000_000_000;
-/// 반환 · 다음 허가 뒤 앞 화자의 늦은 패킷을 그 발언에 받는 유예(`log_time` ns — 발언권 사건과 미디어는 길이 달라 뒤바뀐다)
 const ENDING_GRACE_NS: u64 = 200_000_000;
 
-/// 음성 세그먼트의 꼬리 — 다음 프레임이 이어 붙을 RTP 시각 · 앞 TOC · 넘긴 나머지(표본)
 #[derive(Clone, Copy)]
 struct Tail {
     end_ts: u32,
@@ -184,7 +156,6 @@ struct Tail {
     end_log: u64,
 }
 
-/// 구멍 상한 기본(표본 — 5분 · Jitsi 기본과 같다)
 const GAP_MAX_SAMPLES: u64 = 5 * 60 * 48_000;
 
 pub struct Pipeline {
@@ -194,11 +165,8 @@ pub struct Pipeline {
     rows: HashMap<u32, Row>,
     owners: HashMap<String, Option<String>>,
     sources: HashMap<u32, String>,
-    /// 출처 번호 → 개인 트랙(SDK:RULE-PLAT-REC-PIPE 분기 — 프레임의 트랙 = 출처 트랙)
     src_tracks: HashMap<u32, String>,
-    /// 방마다 목록에 있는 개인 트랙(빠질 때 세그먼트를 닫는 데만 쓴다)
     listed: HashMap<String, BTreeSet<String>>,
-    /// 방마다 지금 목록의 트랙 전부(개인 · 슬롯) — 늦은 프레임 판정은 이 스냅숏만 본다(SDK:RULE-PLAT-REC-PART 파트 k 는 앞 파트 없이 읽힌다)
     present: HashMap<String, BTreeSet<String>>,
     lines: HashMap<u32, Line>,
     sr: HashMap<u32, (u64, u32)>,
@@ -217,7 +185,6 @@ impl Pipeline {
         Pipeline { policy, gap_max: GAP_MAX_SAMPLES, tails: HashMap::new(), rows: HashMap::new(), owners: HashMap::new(), sources: HashMap::new(), src_tracks: HashMap::new(), listed: HashMap::new(), present: HashMap::new(), lines: HashMap::new(), sr: HashMap::new(), open: BTreeMap::new(), next_id: 0, counts: Counts::default(), speaking: HashMap::new(), held: HashMap::new(), ending: BTreeMap::new(), next_utt: 0, last_at: 0 }
     }
 
-    /// 구멍 상한(SDK:RULE-PLAT-REC-GAP — 넘으면 세그먼트를 새로 연다)
     pub fn with_gap_max(mut self, d: std::time::Duration) -> Pipeline {
         self.gap_max = (d.as_millis() as u64) * 48;
         self
@@ -227,7 +194,6 @@ impl Pipeline {
         &self.counts
     }
 
-    /// 레코드 하나 → 출력 열
     pub fn push(&mut self, r: &Record) -> Vec<Output> {
         self.counts.records += 1;
         self.last_at = self.last_at.max(r.log_time);
@@ -266,7 +232,6 @@ impl Pipeline {
         out
     }
 
-    /// 끝 — 열린 세그먼트를 닫는다(번호 차례) · 조립 중인 프레임은 끝이 없어 버린다
     pub fn finish(&mut self) -> Vec<Output> {
         let mut out = Vec::new();
         let ending: Vec<String> = self.ending.keys().cloned().collect();
@@ -309,7 +274,6 @@ impl Pipeline {
             }
         }
         self.present.insert(room.to_string(), all);
-        // 목록에서 빠진 개인 트랙 — 세그먼트를 닫는다(SDK:RULE-PLAT-REC-SPLIT 트랙이 사라짐) · 늦은 프레임은 finish_frame 이 지금 목록으로 거른다
         let before = self.listed.insert(room.to_string(), personal.clone()).unwrap_or_default();
         for tid in before.difference(&personal) {
             self.close(&format!("track/{tid}"), "track", out);
@@ -328,7 +292,6 @@ impl Pipeline {
             };
             now.insert(ssrc, row);
         }
-        // 그 방의 줄 — 빠진 줄 · 트랙이 바뀐 줄은 조립을 버린다 · ★줄이 바뀐 것만으로는 세그먼트를 닫지 않는다 — 무전 슬롯은 그 트랙을 실은 줄이 없어질 때 닫는다
         let mut gone: Vec<u32> = self.rows.iter().filter(|(k, r)| r.room == room && now.get(k) != Some(r)).map(|(k, _)| *k).collect();
         gone.sort_unstable();
         let carried: HashSet<&str> = now.values().map(|r| r.track_id.as_str()).collect();
@@ -349,11 +312,9 @@ impl Pipeline {
         }
     }
 
-    /// 발언권 사건 — ★발언 경계(SDK:RULE-PLAT-REC-SPLIT 발언) · 출처 번호 → 사용자(식별)
     fn floor(&mut self, data: &[u8], at: u64, out: &mut Vec<Output>) {
         let Ok(v) = serde_json::from_slice::<Value>(data) else { return };
         let Some(room) = v["room"].as_str().map(str::to_string) else { return };
-        // ★`granted` = 내 허가(나는 내 발언을 받지 않는다) — 지금 화자 발언은 다음 허가처럼 닫고 · 새 화자는 열지 않는다
         let (taken, opens) = match v["event"].as_str() {
             Some("taken") => (true, true),
             Some("granted") => (true, false),
@@ -397,7 +358,6 @@ impl Pipeline {
         }
     }
 
-    /// 끝나는 발언을 닫고(유예가 지났다) 그동안 들고 있던 새 화자 프레임을 낸다
     fn end_utterance(&mut self, room: &str, at: u64, out: &mut Vec<Output>) {
         let Some(e) = self.ending.remove(room) else { return };
         let slots: Vec<String> = self.open.iter().filter(|(_, s)| s.room == room && s.owner.is_none()).map(|(k, _)| k.clone()).collect();
@@ -407,7 +367,6 @@ impl Pipeline {
         self.release_held(room, at, out);
     }
 
-    /// 들고 있던 프레임 — 지금 화자의 것이고 1초 안이면 그 발언에 · 다른 사람 것이면 센다 · 화자가 아직 없으면 1초까지 더 든다
     fn release_held(&mut self, room: &str, at: u64, out: &mut Vec<Output>) {
         let held = self.held.remove(room).unwrap_or_default();
         let sp = self.speaking.get(room).cloned();
@@ -481,7 +440,6 @@ impl Pipeline {
 
     fn finish_frame(&mut self, ssrc: u32, row: &Row, a: Asm, out: &mut Vec<Output>) {
         let video = row.kind == "video";
-        // 분기 — 프레임의 트랙 = 출처 트랙(개인) · 아니면 줄 트랙(SDK:RULE-PLAT-REC-PIPE) · 목록에서 빠진 트랙의 늦은 프레임은 센다(키프레임 대기보다 먼저)
         let track_id = a.source.and_then(|c| self.src_tracks.get(&c).cloned()).unwrap_or_else(|| row.track_id.clone());
         if !listed_now(&self.present, &track_id) {
             self.counts.late += 1;
@@ -535,7 +493,6 @@ impl Pipeline {
     }
 
     fn split(&mut self, mut f: Frame, out: &mut Vec<Output>) {
-        // ★열쇠 = 트랙 — 두 정책 같다(SDK:RULE-PLAT-REC-SPLIT)
         let key = format!("track/{}", f.track_id);
         match self.policy {
             Policy::Utterance => {
@@ -583,7 +540,6 @@ impl Pipeline {
             }
         }
         if !self.open.contains_key(&key) {
-            // ★영상 세그먼트는 키프레임에서만 연다(SDK:RULE-PLAT-REC-SPLIT)
             if f.kind == "video" && !f.keyframe {
                 self.counts.before_key += 1;
                 return;
@@ -614,7 +570,6 @@ impl Pipeline {
             out.push(Output::Segment(s.clone()));
             self.open.insert(key.clone(), s);
         }
-        // 음성 구멍 — 같은 세그먼트 안에서 앞 프레임 끝보다 늦게 시작하면 PLC 로 메운다 · 상한을 넘으면 세그먼트를 새로 연다(SDK:RULE-PLAT-REC-GAP)
         if f.kind == "audio" && f.codec.eq_ignore_ascii_case("opus") && !f.data.is_empty() {
             if let Some(t) = self.tails.get(&key).copied() {
                 let hole = if t.ssrc == f.ssrc { i64::from(f.rtp_ts.wrapping_sub(t.end_ts) as i32) } else { moved_hole(t.end_log, f.log_time) as i64 };
@@ -646,7 +601,6 @@ impl Pipeline {
         out.push(Output::Frame(f));
     }
 
-    /// 구멍 하나를 PLC 패킷으로(앞 TOC 의 config · code 0 · 빈 프레임) — 개수 = (구멍 + 넘긴 나머지) ÷ 앞 프레임 길이 · 나머지는 넘긴다
     fn fill(&mut self, key: &str, f: &Frame, t: Tail, hole: u64, out: &mut Vec<Output>) {
         let toc = t.toc & 0xFC;
         let per = opus_samples(&[toc]).max(1);
@@ -690,9 +644,6 @@ impl Pipeline {
     }
 }
 
-/// 프레임의 트랙이 지금 어느 방 목록에든 있나 — 없으면 목록에서 빠진 트랙의 늦은 프레임(SDK:RULE-PLAT-REC-SPLIT).
-/// ★지금 스냅숏의 순수 함수다 — 앞 목록과의 차이(이력)로 가르면 파트 머리 스냅숏만으로 읽는 파트 k 가 같은 패킷을 프레임으로 낸다(202611/20261119c D17).
-/// 방을 가리지 않는다 — 출처 트랙(CSRC)이 다른 방 목록에 있는 청취방 화자는 늦지 않다.
 pub(crate) fn listed_now(present: &HashMap<String, BTreeSet<String>>, track_id: &str) -> bool {
     present.values().any(|s| s.contains(track_id))
 }
@@ -708,7 +659,6 @@ fn same_talk(sp: &Speaker, seq: Option<u64>, talk: Option<&str>) -> bool {
     }
 }
 
-/// Opus 패킷 하나의 길이(48kHz 표본) — TOC 의 config · 프레임 수(RFC 6716 §3.1)
 pub fn opus_samples(p: &[u8]) -> u64 {
     let Some(&toc) = p.first() else { return 0 };
     let config = toc >> 3;

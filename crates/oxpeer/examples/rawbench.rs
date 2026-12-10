@@ -18,22 +18,17 @@ use serde_json::{Value, json};
 
 struct Shape {
     name: &'static str,
-    /// (트랙 수, 초당 패킷, 페이로드 바이트)
     tracks: Vec<(u32, u32, usize)>,
 }
 
 fn shapes() -> Vec<Shape> {
     vec![
-        // Opus 20ms · 32kbps 근처 — 페이로드 80B
         Shape { name: "audio_1", tracks: vec![(1, 50, 80)] },
-        // 영상 1 트랙 1.5Mbps — 1,100B 패킷 170개/s + 음성 1
         Shape { name: "video_1", tracks: vec![(1, 170, 1_100), (1, 50, 80)] },
-        // 줄 상한 26 영상(낮은 층 300kbps 근처 — 35개/s) + 음성 슬롯 4
         Shape { name: "video_26", tracks: vec![(26, 35, 1_100), (4, 50, 80)] },
     ]
 }
 
-/// 결정론 의사 난수(코덱 출력처럼 압축이 안 되는 바이트)
 struct Rng(u64);
 impl Rng {
     fn fill(&mut self, b: &mut [u8]) {
@@ -66,7 +61,6 @@ fn run(out: &Path, sh: &Shape, flush_s: u64, comp: Option<Compression>, cname: &
     let (mut payload, mut flushes) = (0u64, 0u64);
     let mut buf = vec![0u8; 1_500];
     let t0 = Instant::now();
-    // 1ms 칸마다 그 칸에 떨어지는 패킷을 쓴다 · 250ms 마다 tick · F 마다 청크를 닫는다
     for ms in 0..secs * 1_000 {
         let t = 1_800_000_000_000_000_000u64 + ms * 1_000_000;
         for (id, pps, size, s) in &chans {
@@ -74,7 +68,6 @@ fn run(out: &Path, sh: &Shape, flush_s: u64, comp: Option<Compression>, cname: &
             if !due {
                 continue;
             }
-            // RTP 머리 12 + CSRC 4 + 확장 8 = 24B
             let n = 24 + size;
             buf[0] = 0x91;
             buf[1] = 0x6f;

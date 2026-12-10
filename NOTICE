@@ -3,7 +3,7 @@ Copyright kodeholic
 
 This product includes logic derived from third-party software.
 
-The zenoh gate (crates/oxhubd/src/chat/zgate/) links the Eclipse zenoh
+The zenoh gate (crates/oxhubd/src/hook/zgate/) links the Eclipse zenoh
 1.10.1 crates zenoh-protocol, zenoh-codec and zenoh-buffers for the wire
 types and encoding, and implements the accepting side of the zenoh unicast
 establishment and transport (InitSyn/InitAck/OpenSyn/OpenAck, frames,

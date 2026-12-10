@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:RULE-LINK-EGRESS-REWRITE · SDK:RULE-PLAT-SERVER · 연:RULE-LINK-SDP-SUB-MLINE · model: claude-opus-5-5
 //! 보내는 쪽(20261107c 에이전트 단계) — 앱이 넣은 인코딩된 프레임을 RTP 로 쪼개고(코덱 꼴 → RTP 꼴 · 조립의 거꾸로) 확장을 싣고 기록한다.
 //! 확장은 서버 선언 번호(연:RULE-LINK-EGRESS-REWRITE ② — 발행 확장 ID 는 클라 번호로 나가고 `PUBLISH_TRACKS` 의 `*_extmap_id` 로 신고) — mid(첫 패킷들) · 오디오 음량(SDK:RULE-PLAT-SERVER 음량 표시).
 //! 영상만 보낸 기록을 쥐고 NACK 에 RTX(RFC 4588)로 답한다(오디오 NACK 미채택 — 연:RULE-LINK-SDP-SUB-MLINE). SR(RFC 3550 §6.4.1)은 보낸 수 · 바이트와 지금 시각의 NTP · RTP 짝.
@@ -11,35 +12,26 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::depack::Codec;
 
-/// libwebrtc 의 RTP 페이로드 상한 근처(경로 MTU 안 · SRTP 꼬리 · 확장 여유)
 pub(crate) const MTU: usize = 1_150;
-/// mid 확장을 싣는 첫 패킷 수(브라우저 실측 꼴 — 처음 몇 장만)
 const MID_PACKETS: u32 = 5;
-/// 보낸 기록 — 이만큼 지난 패킷은 다시 못 보낸다(NACK 이 늦었다)
 const HISTORY_MS: u128 = 1_000;
 const HISTORY_MAX: usize = 1_024;
 const NTP_UNIX: u64 = 2_208_988_800;
 
-/// 확장 번호 — 서버 선언(`server_config.extmap`)에서 고른 것(0 = 안 싣는다)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExtIds {
     pub mid: u8,
     pub audio_level: u8,
-    /// 시뮬캐스트 층 이름(rtp-stream-id) · RTX 의 원 층 이름(repaired-rtp-stream-id) — 서버가 이것으로 업링크 층을 배운다(연:RULE-PUB-RID-TO-SPATIAL)
     pub rid: u8,
     pub rrid: u8,
-    /// transport-cc — 패킷마다 전송 차례 번호(보내는 순간 `bwe` 가 채운다 · context 202611/20261108d E4)
     pub twcc: u8,
 }
 
-/// 앱이 넣는 프레임 하나 — 코덱 꼴(H264 Annex-B · VP8 프레임 · Opus 패킷)
 #[derive(Clone, Debug)]
 pub struct OutFrame {
     pub data: bytes::Bytes,
-    /// 이 프레임이 차지하는 시간(Opus 는 보통 20ms · 영상은 프레임 간격) — 송신 시계가 이만큼 뒤에 다음 것을 낸다
     pub duration: std::time::Duration,
     pub keyframe: bool,
-    /// 오디오 음량(dBov 0 ~ 127 · 0 이 가장 크다 — RFC 6464) · None 이면 말소리로 싣는다
     pub audio_level: Option<u8>,
     pub rtp_time: Option<RtpTime>,
 }
@@ -87,10 +79,8 @@ pub(crate) fn ticks(d: std::time::Duration, clock: u32) -> u32 {
     (d.as_secs_f64() * f64::from(clock)).round() as u32
 }
 
-/// 말소리로 볼 기본 음량(서버는 50 dBov 보다 작은 값을 「말하는 중」으로 잰다)
 pub(crate) const VOICE_LEVEL: u8 = 30;
 
-/// 코덱 꼴 → RTP 페이로드들(마지막이 marker)
 pub(crate) fn packetize(codec: Codec, f: &[u8]) -> Vec<Vec<u8>> {
     match codec {
         Codec::Vp8 => f.chunks(MTU).enumerate().map(|(i, c)| [&[if i == 0 { 0x10 } else { 0x00 }][..], c].concat()).collect(),
@@ -123,7 +113,6 @@ fn annexb(b: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-/// RFC 6184 packetization-mode 1 — 작은 SPS · PPS 는 STAP-A 로 묶고 · MTU 를 넘는 NAL 은 FU-A · 나머지는 단일 NAL(libwebrtc 꼴)
 fn h264(f: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut stap: Vec<&[u8]> = Vec::new();
@@ -173,7 +162,6 @@ struct Sent {
     at: Instant,
 }
 
-/// 보내는 트랙 하나의 RTP 상태 — 송신 시계가 쥐고 · 전송의 RTCP 처리가 NACK 때 빌린다
 pub(crate) struct SendTrack {
     pub ssrc: u32,
     pub pt: u8,
@@ -182,7 +170,6 @@ pub(crate) struct SendTrack {
     pub clock: u32,
     pub mid: String,
     pub ext: ExtIds,
-    /// 시뮬캐스트 층 이름(`l` · `h`) — 아니면 None
     pub rid: Option<String>,
     seq: u16,
     rtx_seq: u16,
@@ -190,7 +177,6 @@ pub(crate) struct SendTrack {
     sent_n: u32,
     pub packets: u32,
     pub octets: u32,
-    /// 마지막으로 보낸 프레임의 (RTP 시각, 보낸 때) — SR 의 짝
     last: Option<(u32, Instant)>,
     history: VecDeque<Sent>,
 }
@@ -219,7 +205,6 @@ impl SendTrack {
         }
     }
 
-    /// 다른 서버(발행 연결)로 옮겼다 — 그 연결의 mid 로 바꾸고 첫 패킷들에 다시 싣는다(SDK:pub.md `LocalTrack.server`)
     pub(crate) fn rebind(&mut self, mid: String) {
         self.mid = mid;
         self.sent_n = 0;
@@ -235,12 +220,10 @@ impl SendTrack {
         self.history.clear();
     }
 
-    /// 송신 시계가 정한 때 `media` 의 RTP 시각
     pub(crate) fn ts_at(&self, media: std::time::Duration) -> u32 {
         self.ts_base.wrapping_add(ticks(media, self.clock))
     }
 
-    /// 머리 — 확장 차례: ★transport-cc 가 맨 앞(보내는 순간 번호를 채우는 자리가 정해져 있다 — `bwe::stamp`) · mid · 층 이름 · 음량
     #[allow(clippy::too_many_arguments)]
     fn header(&self, seq: u16, ts: u32, marker: bool, pt: u8, ssrc: u32, level: Option<u8>, with_mid: bool, repair: bool) -> Vec<u8> {
         let mut ext: Vec<u8> = Vec::new();
@@ -260,7 +243,6 @@ impl SendTrack {
         if let Some(l) = level
             && self.ext.audio_level != 0
         {
-            // RFC 6464 — V 비트(말소리 있음)는 서버가 보지 않는다 · 음량만
             ext.push(self.ext.audio_level << 4);
             ext.push(0x80 | (l & 0x7f));
         }
@@ -281,7 +263,6 @@ impl SendTrack {
         h
     }
 
-    /// 프레임 하나 → 평문 RTP 패킷들(보낸 기록에 남긴다) · `spurt` = 오디오 말 덩어리의 첫 프레임(RFC 3551 §4.1 marker)
     pub(crate) fn frame(&mut self, f: &OutFrame, ts: u32, now: Instant, spurt: bool) -> Vec<Vec<u8>> {
         let video = matches!(self.codec, Codec::Vp8 | Codec::H264) || self.clock == 90_000;
         let parts = packetize(self.codec, &f.data);
@@ -308,7 +289,6 @@ impl SendTrack {
         out
     }
 
-    /// NACK 받은 seq 들 → RTX 패킷들(RFC 4588 — 앞 두 바이트 원래 seq) · 기록에 없으면 건너뛴다
     pub(crate) fn retransmit(&mut self, seqs: &[u16]) -> Vec<Vec<u8>> {
         let Some((rssrc, rpt)) = self.rtx else { return Vec::new() };
         let mut out = Vec::new();
@@ -324,7 +304,6 @@ impl SendTrack {
         out
     }
 
-    /// SR(RFC 3550 §6.4.1) — 지금 벽시계 · 그에 맞는 RTP 시각(마지막 프레임에서 흐른 만큼) · 보낸 수 · 바이트
     pub(crate) fn sender_report(&self, now: Instant, wall: SystemTime) -> Option<Vec<u8>> {
         let (ts, at) = self.last?;
         let rtp = ts.wrapping_add((now.duration_since(at).as_secs_f64() * f64::from(self.clock)) as u32);
@@ -340,13 +319,11 @@ impl SendTrack {
     }
 }
 
-/// 받은 RTCP 묶음에서 발행자가 볼 것 — NACK(미디어 ssrc · seq 들) · PLI(미디어 ssrc) · REMB(bps)
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Feedback {
     pub nacks: Vec<(u32, Vec<u16>)>,
     pub plis: Vec<u32>,
     pub remb: Option<u64>,
-    /// TWCC — 전송 번호마다 받은 시각(µs · None 못 받음)
     pub twcc: Vec<Vec<(u16, Option<i64>)>>,
 }
 
@@ -477,11 +454,9 @@ mod tests {
         let h = rtp_header(&first[0]).unwrap();
         assert_eq!((h.pt, h.marker), (111, true));
         assert!(!rtp_header(&first[1]).unwrap().marker);
-        // 확장 머리 BEDE · mid(1) "0" · 음량(4) 30
         assert_eq!(&first[0][12..14], &[0xBE, 0xDE]);
         assert!(first[0][16..20].windows(2).any(|w| w == [0x10, b'0']));
         assert!(first[0][16..20].windows(2).any(|w| w == [0x40, 0x80 | 30]));
-        // 다섯 장 뒤엔 mid 를 안 싣는다
         assert!(!first[6][16..20].windows(2).any(|w| w == [0x10, b'0']));
         assert_eq!(&first[6][first[6].len() - 2..], &[0xf8, 6]);
         assert_eq!(t.packets, 7);
@@ -559,7 +534,6 @@ mod tests {
         assert_eq!(&sr[4..8], &0xA1u32.to_be_bytes());
         assert_eq!(&sr[8..12], &((1 + NTP_UNIX) as u32).to_be_bytes());
         assert_eq!(u32::from_be_bytes([sr[16], sr[17], sr[18], sr[19]]), 48_000 + 24_000);
-        // NACK(0xB1: 10, 12) · PLI(0xB1) · REMB 300k
         let mut fb = vec![0x81, 205, 0, 3, 0, 0, 0, 9];
         fb.extend(0xB1u32.to_be_bytes());
         fb.extend([0, 10, 0, 2]);

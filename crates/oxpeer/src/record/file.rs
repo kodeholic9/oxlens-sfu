@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-CLOCK · SDK:RULE-PLAT-REC-PART · model: claude-opus-5-5
 //! 다시 읽기(SDK:RULE-PLAT-REC-CLOCK 재생 차례 · REC-PART 정상 · 비정상) — 파트를 처음부터 선형으로 읽어 기록기가 적은 레코드를 같은 차례로 낸다.
 //! Footer 가 없는 파트(비정상 종료 · 아직 쓰는 중)는 마지막 닫힌 청크까지 읽고 멈춘다 — 색인을 쓰지 않는다(색인 차례로 다시 늘어놓지 않는다).
 
@@ -12,11 +13,9 @@ use mcap::sans_io::linear_reader::{LinearReadEvent, LinearReader, LinearReaderOp
 
 use super::{Channel, Record};
 
-/// 파트 하나를 훑은 결과 — 사슬 · 회전 · 비정상 종료 판정 재료
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartScan {
     pub path: PathBuf,
-    /// `oxlens.recording` · `oxlens.part` · `oxlens.part_end` 메타데이터
     pub recording: BTreeMap<String, String>,
     pub part: BTreeMap<String, String>,
     pub part_end: Option<BTreeMap<String, String>>,
@@ -25,13 +24,10 @@ pub struct PartScan {
     pub last_sequence: Option<u32>,
     pub first_log_time: Option<u64>,
     pub last_log_time: Option<u64>,
-    /// Footer 까지 읽혔나(정상으로 닫힌 파트)
     pub complete: bool,
-    /// 끝까지 못 읽은 까닭(잘린 꼬리 등)
     pub error: Option<String>,
 }
 
-/// 파트 하나를 선형으로 읽는다 — `each` 는 메시지마다 · 끝까지 못 읽으면 `error` 에 적고 거기까지
 fn read_part(path: &Path, mut each: impl FnMut(Record)) -> PartScan {
     let mut scan = PartScan { path: path.to_path_buf(), ..PartScan::default() };
     let mut f = match File::open(path) {
@@ -92,12 +88,10 @@ fn read_part(path: &Path, mut each: impl FnMut(Record)) -> PartScan {
     scan
 }
 
-/// 파트 하나를 훑는다(메시지는 세기만)
 pub fn scan_part(path: &Path) -> PartScan {
     read_part(path, |_| {})
 }
 
-/// 원시 파트를 다시 흘리는 Source — 한 녹음의 파트를 파트 번호 차례로 이어 읽는다(파트 하나만 줘도 된다 — 머리 스냅숏이 있다)
 pub struct FileSource {
     parts: Vec<PathBuf>,
     scans: Vec<PartScan>,
@@ -120,7 +114,6 @@ impl FileSource {
         Ok(FileSource { parts: parts.into_iter().map(|(_, p)| p).collect(), scans: Vec::new() })
     }
 
-    /// 주어진 파트들만(차례 그대로)
     pub fn of(parts: Vec<PathBuf>) -> FileSource {
         FileSource { parts, scans: Vec::new() }
     }
@@ -129,7 +122,6 @@ impl FileSource {
         &self.parts
     }
 
-    /// 레코드 전부를 파일 차례로 `each` 에 준다 — 파트마다 훑은 결과를 남긴다(`scans`)
     pub fn run(&mut self, mut each: impl FnMut(Record)) {
         self.scans.clear();
         for p in self.parts.clone() {

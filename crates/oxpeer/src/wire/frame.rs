@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:TRN.frame.WS · model: claude-opus-5-5
 //! WS 프레임(연:TRN.frame.WS) — `ver(1)=0x01 · flags(1) · op(u16 BE) · pid(u32 BE) · body(JSON)`.
 //! 빈 body 는 0바이트로 나가고 받을 때는 `{}` 로 돌아온다 · flags bit2-7 은 원본을 지킨다 · 끊는 조건이면 `Err`.
 
@@ -6,16 +7,12 @@ use serde_json::Value;
 
 pub(crate) const VER: u8 = 0x01;
 pub(crate) const HEADER_LEN: usize = 8;
-/// 프레임 길이 상한 — 넘으면 끊는다(연:TRN.frame.WS)
 pub(crate) const MAX_FRAME_LEN: usize = 1_048_576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// 요청 · 통지(00)
     Msg,
-    /// 성공 응답(01)
     Ok,
-    /// 실패 응답(10)
     Fail,
 }
 
@@ -88,7 +85,6 @@ mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
-    /// 판정 근거는 규격 벡터(oxlens-spec/vectors/frame.json — 웹 SDK 와 같은 것)다
     #[test]
     fn spec_vectors_frame() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../oxlens-spec/vectors/frame.json");

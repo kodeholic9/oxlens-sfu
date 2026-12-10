@@ -19,7 +19,6 @@ fn ir_sha(src: &str) -> &str {
     &src[at..at + 16]
 }
 
-/// 벡터 하나하나를 부르고 결과를 TS 판 꼴(JSON)로 견준다 — 다른 것은 처음 열 개만 보인다.
 fn check(name: &str, src: &str, call: impl Fn(&str, &Value, &[Value]) -> Result<Value, String>) {
     let v = vectors(name);
     assert_eq!(v["ir_sha"].as_str(), Some(ir_sha(src)), "{name}: 벡터가 상태기보다 낡았다(IR sha) — TOOLS 짓기 뒤 sync:peer");
@@ -38,7 +37,6 @@ fn check(name: &str, src: &str, call: impl Fn(&str, &Value, &[Value]) -> Result<
     assert!(bad.is_empty(), "{name}: {} 중 {} 다르다\n  {}", rows.len(), bad.len(), bad.iter().take(10).cloned().collect::<Vec<_>>().join("\n  "));
 }
 
-/// 영역 상태기 하나 — Step 을 TS 판 꼴로(out 한 줄 = {ws|http: op, part, 칸 …})
 macro_rules! axis {
     ($test:ident, $file:literal, $m:ident) => {
         #[test]

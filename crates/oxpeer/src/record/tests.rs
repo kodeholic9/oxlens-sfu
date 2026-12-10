@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-RAW · SDK:RULE-PLAT-REC-CLOCK · SDK:RULE-PLAT-REC-PART · SDK:RULE-PLAT-REC-PIPE · SDK:RULE-PLAT-REC-SPLIT · SDK:RULE-PLAT-REC-GAP · model: claude-opus-5-5
 //! 1층 — 녹음 원시 기록(SDK:RULE-PLAT-REC-RAW · REC-CLOCK · REC-PART): 왕복 · 회전 · 사슬 · 머리 스냅숏 · 잘린 파트 · 디스크 하한 · 파이프라인(REC-PIPE · REC-SPLIT · REC-GAP)
 
 use std::path::Path;
@@ -177,7 +178,6 @@ async fn rotation_by_size_chains_parts_and_repeats_head_snapshot() {
         assert_eq!(prev + 1, sc.first_sequence.unwrap(), "사슬 — 직전 마지막 + 1 = 첫 순번");
         assert_eq!(scans[k - 1].part_end.as_ref().unwrap()["reason"], "size");
     }
-    // 파트 1 을 따로 읽으면 머리가 트랙 · 발언권 · SR 상태를 다시 세운다
     let mut one = FileSource::of(vec![scans[1].path.clone()]);
     let mut head = Vec::new();
     one.run(|r| head.push(r.channel));
@@ -218,7 +218,6 @@ async fn unclosed_part_reads_up_to_last_flushed_chunk() {
     for s in 10..20u16 {
         r.push(Channel::Rtp(1), rtp(s));
     }
-    // 프로세스가 죽은 것처럼 — 닫지 않은 파일을 그대로 베낀다
     let live = d.join("r1-run0-0000.mcap");
     let cut = d.join("cut.mcap");
     std::fs::copy(&live, &cut).unwrap();
@@ -397,7 +396,6 @@ async fn overflow_without_raw_stops_with_event() {
 
 #[tokio::test]
 async fn closed_recorder_takes_nothing_and_opens_no_new_part() {
-    // 닫힌 뒤 tick 이 밀어 넣어도 새 파트를 열지 않는다(꼬리 읽기가 끝을 볼 수 있게 — 20261109d 에서 드러남)
     let d = tmp("closed");
     let (ev, _rx) = mpsc::unbounded_channel();
     let r = start(cfg(&d), ev, quiet()).unwrap();
@@ -412,7 +410,6 @@ async fn closed_recorder_takes_nothing_and_opens_no_new_part() {
 
 #[tokio::test]
 async fn late_subscriber_gets_current_state_first() {
-    // 늦게 연 통 — 트랙 · 발언권 · SR 의 마지막 레코드를 원래 순번 · 시각으로 먼저 받아 줄 → 트랙을 안다(20261109d 2층에서 드러남 — 입장 뒤 연 통이 줄 표를 몰라 패킷 전부가 「줄 모름」)
     let (ev, _rx) = mpsc::unbounded_channel();
     let mut c = RecordConfig::live("late");
     c.tick = Duration::from_secs(3_600);
@@ -442,16 +439,13 @@ async fn late_subscriber_gets_current_state_first() {
     assert!(ssrcs.iter().all(|s| rows.contains_key(&s.to_string())), "늦게 연 통이 줄 표를 먼저 받아 RTP 줄을 모두 안다");
 }
 
-// ── 김대리 검토 #13(202611/20261110e) — 단계 안 시스템 시계 금지(SDK:RULE-PLAT-REC-PIPE 「★시계 금지」 · 설계 D7)를 기계로 ──
 
 #[test]
 fn pipeline_stages_and_tap_reading_never_read_the_system_clock() {
-    // 기록기(`mod.rs`)만 `log_time` 닻으로 시계를 읽는다. 단계 · 결과물 · 꼬리 읽기 · 파일 읽기는 레코드의 시각만 쓴다 — 「라이브 = 파일」의 전제
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/record");
     let mut seen = 0;
     for f in ["pipeline.rs", "live.rs", "file.rs"] {
         let src = std::fs::read_to_string(dir.join(f)).unwrap();
-        // 시험 모듈(`#[cfg(test)]` 뒤)은 검사 밖 — 본문만
         let body = src.split("#[cfg(test)]").next().unwrap_or(&src);
         for bad in ["Instant::now", "SystemTime::now", "SystemTime", "UNIX_EPOCH", "chrono::"] {
             assert!(!body.contains(bad), "{f} 가 시스템 시계({bad})를 쓴다 — 단계 안 시계 금지(D7)");
@@ -484,7 +478,6 @@ fn utterance_policy_splits_at_taken_and_leaves_frames_without_source_out() {
     assert!(closed[1..].iter().all(|c| c.1 == Some("end")));
 }
 
-/// 발언 정책 출력 → (세그먼트 번호, 출처) 열 · 고아 출처 열 · 닫힌 까닭 열
 type Utter = (Vec<(Option<u64>, Option<u32>)>, Vec<Option<u32>>, Vec<&'static str>);
 
 fn utter(out: &[Output]) -> Utter {
@@ -543,7 +536,6 @@ fn previous_speaker_tail_goes_to_its_utterance_within_grace_and_never_to_the_new
 
 #[test]
 fn own_grant_closes_the_previous_speaker_and_opens_no_one() {
-    // 큐 승계 허가가 나에게 오면 남들은 TAKEN 을 받고 나는 GRANTED 를 받는다 — 앞 화자 발언이 그때 닫혀야 한다(20261112f)
     let ms = 1_000_000u64;
     let recs = [
         rec(1, 0, Channel::Track, tracks("r")),
@@ -627,7 +619,6 @@ fn video_starts_at_keyframe_and_gap_breaks_until_next_key() {
 fn sr_maps_rtp_time_to_utc() {
     let out = run_pipe(Policy::Utterance, &stream());
     let utc: Vec<Option<u64>> = out.iter().filter_map(|o| if let Output::Frame(f) = o { (f.kind == "video").then_some(f.utc_ns) } else { None }).collect();
-    // NTP 16045690984503098046 = 유닉스 1527000000.5 초 무렵 · RTP 3000 기준 · 90kHz
     let base = (16045690984503098046u64 >> 32) - 2_208_988_800;
     let frac = ((16045690984503098046u64 & 0xffff_ffff) * 1_000_000_000) >> 32;
     let t0 = base * 1_000_000_000 + frac;
@@ -649,7 +640,6 @@ fn span_policy_cuts_audio_anywhere_and_video_at_keyframe() {
 
 #[test]
 fn audio_hole_is_filled_with_plc_and_remainder_carries() {
-    // 20ms 프레임(960) · seq 3 · 4 를 잃음(구멍 1,920) · 그다음 구멍 1,000(= 960 하나 + 40 넘김) · 그다음 920(+40 = 960 하나)
     let out = run_pipe(Policy::Utterance, &opus_stream(&[(1, 0), (2, 960), (5, 3_840), (6, 5_800), (7, 7_680)], 0x78));
     let frames: Vec<(u32, bool, usize)> = out.iter().filter_map(|o| if let Output::Frame(f) = o { Some((f.rtp_ts, f.filled, f.data.len())) } else { None }).collect();
     assert_eq!(frames, vec![(0, false, 3), (960, false, 3), (1_920, true, 1), (2_880, true, 1), (3_840, false, 3), (4_800, true, 1), (5_800, false, 3), (6_760, true, 1), (7_680, false, 3)]);
@@ -721,7 +711,6 @@ fn late_packet_of_departed_track_is_not_mixed_into_new_track() {
     let recs = [
         rec(1, 0, Channel::Track, track_list("r", serde_json::json!([u1]), serde_json::json!({ "200": vrow("cam-u1") }))),
         rec(2, ms, Channel::Rtp(200), pkt(1, 3000, true, Some(9), KEY)),
-        // 재배정 — 줄 200 이 u2 로 · u1 은 목록에서 빠짐
         rec(3, 2 * ms, Channel::Track, track_list("r", serde_json::json!([u2]), serde_json::json!({ "200": vrow("cam-u2") }))),
         rec(4, 3 * ms, Channel::Rtp(200), pkt(2, 6000, true, Some(9), DELTA)),
         rec(5, 4 * ms, Channel::Rtp(200), pkt(3, 9000, true, Some(10), KEY)),
@@ -735,8 +724,6 @@ fn late_packet_of_departed_track_is_not_mixed_into_new_track() {
     assert_eq!(segs(&out)[1], (SegmentKind::Closed, 0, "cam-u1".into(), Some("track")), "목록에서 빠질 때 닫는다");
 }
 
-/// 퇴장 직후 파트가 바뀌고 늦은 패킷이 새 파트에 실린 판(2층 e2e-20261120-201922 `peer_raw_part_selfcontained` 빨강 · context 202611/20261119c D17).
-/// 파트 머리는 그때의 목록 하나(목록에서 빠진 트랙은 안 실림)인데 줄 표는 빠진 트랙의 줄을 그대로 갖는다.
 fn departed_then_late(part_alone: bool) -> Vec<(String, u32)> {
     let ms = 1_000_000u64;
     let a = serde_json::json!({ "track_id": "mic-u1", "kind": "audio", "user_id": "u1", "csrc": 9 });

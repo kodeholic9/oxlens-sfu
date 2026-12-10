@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:ERR.type.Failure · SDK:IMPL-ERR-TYPE · model: claude-opus-5-5
 //! 실패 하나 — wire 의 실패 응답(연:ERR.type.Failure)이면 그 code · name · permanent, SDK 가 낸 것이면 code 0 + 이름.
 //! 분류(category)는 SDK 정의서 오류 장의 갈래다(SDK:IMPL-ERR-TYPE) — 앱이 다시 부를지 가른다.
 //! wire 실패의 `details` 는 그대로 나르고, SDK 가 wire 실패를 감싸 올리면(두 번째 3008 → `NEGOTIATION_SSRC_COLLISION`) 원 실패는 `cause` 에 둔다.
@@ -7,7 +8,6 @@ use std::fmt;
 
 use serde_json::Value;
 
-/// 실패 갈래(SDK:IMPL-ERR-TYPE) — `auth` 토큰 · `state` 방 · `limit` 상한 · `negotiation` 연결 모드 · `closed` 끝남 · `bug` 클라 잘못 · `transport` 망
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
     Auth,
@@ -65,7 +65,6 @@ impl Error {
         Error { message: Some(why.into()), ..Error::sdk("TRANSPORT", Category::Transport) }
     }
 
-    /// 실패 응답 body(연:ERR.type.Failure) → 실패 — 갈래는 번호대로(연:ERR.fact.Codes)
     pub(crate) fn from_failure(body: &Value) -> Error {
         let code = body.get("code").and_then(Value::as_u64).unwrap_or(5003) as u16;
         let name = body.get("name").and_then(Value::as_str).unwrap_or("INTERNAL_ERROR").to_string();

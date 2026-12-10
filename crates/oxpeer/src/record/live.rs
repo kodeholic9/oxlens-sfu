@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-REC-API · model: claude-opus-5-5
 //! 라이브 레코드 통(지점 ① — SDK:RULE-PLAT-REC-API) · ★넘치면 꼬리 읽기로 강등(역압).
 //!
 //! 기록기는 통이 차면 그 통에 더 보내지 않고(`degraded = (넘친 첫 순번, 그때 열린 파트)`) 보낼 손잡이를 놓는다 — 기록기 · 다른 통은 막히지 않는다.
@@ -25,7 +26,6 @@ const OP_CHANNEL: u8 = 0x04;
 const OP_MESSAGE: u8 = 0x05;
 const OP_CHUNK: u8 = 0x06;
 
-/// 기록기와 통이 같이 보는 상태
 #[derive(Default)]
 pub(crate) struct Shared {
     pub(crate) state: Mutex<SubState>,
@@ -33,18 +33,13 @@ pub(crate) struct Shared {
 
 #[derive(Default)]
 pub(crate) struct SubState {
-    /// 원시 파트(디렉터리 · 녹음 ID) — 없으면 강등할 곳이 없다
     pub(crate) raw: Option<(PathBuf, String)>,
     pub(crate) tick: Duration,
-    /// 넘쳤다 — (넘친 첫 순번, 그때 열린 파트 번호)
     pub(crate) degraded: Option<(u32, u32)>,
-    /// 원시 기록을 끈 구성에서 넘쳐 멈췄다
     pub(crate) stopped: bool,
-    /// 기록기가 닫혔다
     pub(crate) closed: bool,
 }
 
-/// 라이브 레코드 통 — `Client::records` 가 연다
 pub struct Records {
     rx: mpsc::Receiver<Record>,
     shared: Arc<Shared>,
@@ -56,7 +51,6 @@ impl Records {
         Records { rx, shared, tail: None }
     }
 
-    /// 다음 레코드 — 넘쳤으면 원시 파트 꼬리에서 이어 준다 · 끝나면 None
     pub async fn next(&mut self) -> Option<Record> {
         loop {
             if let Some(t) = self.tail.as_mut() {
@@ -73,12 +67,10 @@ impl Records {
         }
     }
 
-    /// 넘쳐 꼬리 읽기로 갈아탔나
     pub fn degraded(&self) -> bool {
         self.tail.is_some()
     }
 
-    /// 원시 기록을 끈 구성에서 넘쳐 멈췄나(그 뒤 레코드는 이 통에 없다)
     pub fn stopped(&self) -> bool {
         self.shared.state.lock().map(|s| s.stopped).unwrap_or(false)
     }
@@ -121,7 +113,6 @@ impl Tail {
                 }
             }
             if shared.state.lock().map(|s| s.closed).unwrap_or(true) && self.cur.as_ref().is_none_or(|c| c.done) {
-                // 닫힌 뒤 — 마지막으로 한 번 더 보고 끝
                 let next = self.dir.join(format!("{}-{:04}.mcap", self.id, self.part));
                 if !next.exists() {
                     return None;
@@ -133,7 +124,6 @@ impl Tail {
     }
 }
 
-/// 쓰는 중일 수 있는 파트 하나 — 다 읽힌 맨 위 레코드 끝(`off`)까지만 나아간다
 struct TailPart {
     path: PathBuf,
     off: u64,
@@ -177,9 +167,7 @@ impl TailPart {
         Ok(())
     }
 
-    /// 청크 하나를 읽어 `out` 에 낸다 — `Ok(false)` = 닫는 중이라 아직 없음(아무것도 내지 않았다 · 부른 쪽은 오프셋을 이 청크 앞에 둔다)
     fn chunk(&mut self, body: &[u8], from: u32, out: &mut VecDeque<Record>) -> std::io::Result<bool> {
-        // 청크 = 시작 · 끝 시각 u64 · 풀린 크기 u64 · crc u32 · 압축 이름 · 레코드 길이 u64 · 레코드
         let bad = || std::io::Error::other("청크 꼴");
         let n = u32::from_le_bytes(body.get(28..32).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
         if n != 0 {
@@ -224,7 +212,6 @@ impl TailPart {
     }
 }
 
-/// `at` 의 맨 위 레코드(op · 본문 · 다음 자리) — 다 안 적혔거나(쓰는 중인 청크의 길이 자리) 모자라면 None
 fn record_at(b: &[u8], at: usize) -> Option<(u8, &[u8], usize)> {
     let op = *b.get(at)?;
     let len = u64::from_le_bytes(b.get(at + 1..at + 9)?.try_into().ok()?);
@@ -251,7 +238,6 @@ mod tests {
         rec(OP_MESSAGE, &[&id.to_le_bytes()[..], &seq.to_le_bytes(), &u64::from(seq).to_le_bytes(), &0u64.to_le_bytes(), b"x"].concat())
     }
 
-    /// 청크 레코드 — 안쪽 레코드 길이 칸을 `inner` 로 적는다(닫힌 청크는 `recs.len()`)
     fn chunk(recs: &[u8], inner: u64) -> Vec<u8> {
         let head = [&0u64.to_le_bytes()[..], &0u64.to_le_bytes(), &(recs.len() as u64).to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
         rec(OP_CHUNK, &[&head[..], &inner.to_le_bytes(), recs].concat())

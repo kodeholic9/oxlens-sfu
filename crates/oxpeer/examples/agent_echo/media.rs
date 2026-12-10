@@ -4,7 +4,6 @@
 
 use bytes::Bytes;
 
-/// Ogg Opus — 머리 두 패킷(OpusHead · OpusTags)은 뺀다
 pub fn read_ogg(b: &[u8]) -> Vec<Bytes> {
     let (mut at, mut cur, mut out) = (0, Vec::new(), Vec::new());
     while at + 27 <= b.len() && &b[at..at + 4] == b"OggS" {
@@ -22,7 +21,6 @@ pub fn read_ogg(b: &[u8]) -> Vec<Bytes> {
     out.split_off(2.min(out.len()))
 }
 
-/// IVF(VP8) — (프레임, 키프레임)
 pub fn read_ivf(b: &[u8]) -> Vec<(Bytes, bool)> {
     if b.len() < 32 || &b[..4] != b"DKIF" {
         return Vec::new();
@@ -38,7 +36,6 @@ pub fn read_ivf(b: &[u8]) -> Vec<(Bytes, bool)> {
     out
 }
 
-/// H264 Annex-B — AUD(9) 를 경계로 접근 단위마다 (AUD 뺀 Annex-B, IDR 있음)
 pub fn read_h264(b: &[u8]) -> Vec<(Bytes, bool)> {
     let mut starts = Vec::new();
     let mut i = 0;

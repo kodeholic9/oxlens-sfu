@@ -1,4 +1,5 @@
 // author: kodeholic (powered by Claude)
+// spec: v1.14 · SDK:RULE-PLAT-SERVER · 연:RULE-LINK-SDP-SUB-MLINE · model: claude-opus-5-5
 //! 수신 정리층(SDK:RULE-PLAT-SERVER 수신 정리층 · 패딩만 든 RTP) — 브라우저에서는 libwebrtc 수신 쪽이 하던 일이다. 다운링크 스트림(줄 ssrc)마다:
 //! 재정렬 · ★영상만 NACK(재전송은 RTX 로 와서 원래 seq 로 푼다) · 포기한 손실 뒤 키프레임까지 기다리고 PLI · 층을 바꾼 뒤 키프레임이 없으면 PLI · RR · SR 로 벽시계 잇기.
 //! 무엇을 보낼지는 그 줄의 `rtcp_fb` 가 정한다(연:RULE-LINK-SDP-SUB-MLINE — 오디오에는 NACK 이 없다). 앱은 RTCP 를 짓지 않는다.
@@ -14,66 +15,48 @@ use bytes::Bytes;
 use super::depack::{self, Codec};
 use super::transport::{MediaPacket, Route, Source};
 
-/// NACK 다시 묻기 간격 · 횟수 — libwebrtc NackRequester 기본(RTT 를 모를 때 100ms · 10회)과 같다. 다 묻고도 안 오면 그 패킷을 포기한다
 const NACK_INTERVAL: Duration = Duration::from_millis(100);
 const NACK_TRIES: u8 = 10;
-/// NACK 을 안 하는 스트림(오디오)이 순서를 기다리는 시간
 const HOLD_NO_NACK: Duration = Duration::from_millis(50);
-/// 이보다 큰 seq 틈은 묻지 않고 스트림을 새로 잡는다(libwebrtc 의 NACK 목록 상한과 같은 뜻)
 const MAX_GAP: u64 = 1_000;
-/// 키프레임을 기다리는 동안 PLI 간격 — 서버가 층마다 스로틀한다(정책 media.pli_throttle 높은 층 1000ms)
 const PLI_INTERVAL: Duration = Duration::from_millis(1_000);
-/// 층을 바꾼 뒤 이만큼 키프레임이 없으면 한 번 묻는다
 const LAYER_KEY_WAIT: Duration = Duration::from_millis(1_000);
 const RR_INTERVAL: Duration = Duration::from_millis(1_000);
-/// 확장 seq 의 바닥 — 첫 패킷 앞으로 조금 늦은 것도 음수 없이 센다
 const EXT_BASE: u64 = 1 << 16;
 const RING: usize = 2_048;
-/// NTP(1900) → 유닉스(1970)
 const NTP_UNIX: u64 = 2_208_988_800;
 
-/// 트랙마다 받는 단위(SDK:RULE-PLAT-SERVER 수신 단위 · 시각)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {
-    /// 복호 RTP 그대로(받은 순서 · RTX 로 메운 것은 원래 seq 로)
     #[default]
     Packet,
-    /// 정리층을 지나 조립한 코덱 프레임(순서대로 · 깨진 프레임은 빼고 · 영상은 키프레임부터)
     Frame,
 }
 
-/// 조립한 코덱 프레임 하나 — H264 는 Annex-B · VP8 은 서술자를 뗀 프레임 · Opus 는 패킷 하나
 #[derive(Clone, Debug)]
 pub struct MediaFrame {
     pub room: String,
     pub track_id: String,
-    /// 트랙 주인(개인 트랙) — 무전 슬롯은 없다
     pub user_id: Option<String>,
     pub kind: String,
     pub codec: String,
     pub mid: String,
     pub ssrc: u32,
-    /// RTP 시각(그 코덱의 시계)
     pub timestamp: u32,
     pub keyframe: bool,
     pub data: Bytes,
-    /// 벽시계 — `synced` 면 SR(NTP · RTP 짝)로 이은 발행 쪽 시계 · 아니면 첫 SR 전이라 받은 시각
     pub wallclock: SystemTime,
     pub synced: bool,
     pub received_at: Instant,
-    /// 이 프레임의 발행 출처(조각마다 같아야 한다 — 갈리면 깨진 프레임) · 없으면 출처 없음
     pub source: Option<Source>,
 }
 
-/// 정리층이 내는 것
 #[derive(Debug)]
 pub(crate) enum Out {
     Packet(MediaPacket),
     Frame(MediaFrame),
-    /// 정리층 출구 — 차례가 선 패킷의 원본(녹음 원시 기록 · SDK:RULE-PLAT-REC-TAP) · `record` 기능이 없으면 만들어지지 않는다
     #[cfg_attr(not(feature = "record"), allow(dead_code))]
     Raw { ssrc: u32, data: Bytes },
-    /// 빈 번호 · 스트림 재설정(SDK:RULE-PLAT-REC-TAP 빈 번호) — 녹음을 켰을 때만
     #[cfg_attr(not(feature = "record"), allow(dead_code))]
     Gap(Gap),
     Pli(PliSent),
@@ -87,7 +70,6 @@ pub(crate) struct PliSent {
     pub why: String,
 }
 
-/// 빈 번호 사건 — `from` · `to` 는 16비트 seq(양 끝 포함)
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(feature = "record"), allow(dead_code))]
 pub(crate) struct Gap {
@@ -98,7 +80,6 @@ pub(crate) struct Gap {
     pub reason: &'static str,
 }
 
-/// 정리층 계수 — 모든 전송이 같이 센다
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
     pub nack_sent: AtomicU64,
@@ -107,7 +88,6 @@ pub(crate) struct Counters {
     pub pli_sent: AtomicU64,
     pub rr_sent: AtomicU64,
     pub frames_broken: AtomicU64,
-    /// 키프레임을 기다리느라 버린 프레임
     pub frames_skipped: AtomicU64,
 }
 
@@ -117,7 +97,6 @@ impl Counters {
     }
 }
 
-/// 받은 RTP 하나(머리를 푼 것) — RTX 면 원래 seq · PT 로 풀어서 준다
 #[derive(Clone, Debug)]
 pub(crate) struct Rtp {
     pub seq: u16,
@@ -127,7 +106,6 @@ pub(crate) struct Rtp {
     pub payload: Bytes,
     pub recovered: bool,
     pub source: Option<Source>,
-    /// 복호한 패킷 원본(녹음 원시 기록을 켰을 때만 — SDK:RULE-PLAT-REC-TAP) · RTX 는 원래 패킷으로 다시 지은 것
     pub raw: Option<Bytes>,
 }
 
@@ -178,14 +156,12 @@ struct Stream {
     missing: BTreeMap<u64, Miss>,
     ring: Vec<u64>,
     asm: Option<Asm>,
-    /// 키프레임 전에는 프레임을 내지 않는다 · `want_key` = 그래서 실제로 버렸다(PLI 를 낼 까닭) — 첫 키프레임을 기다리는 것만으로는 묻지 않는다
     need_key: bool,
     want_key: bool,
     lost: bool,
     pli_at: Option<Instant>,
     key_wait: Option<Instant>,
     layer_gen: u64,
-    /// 앱 키프레임 요청 — 차례가 바뀌면 다음 차례에 PLI 한 번
     key_gen: u64,
     ask_key: bool,
     received: u64,
@@ -234,7 +210,6 @@ impl Stream {
         }
     }
 
-    /// 16비트 seq → 지금 가장 높은 것에 가까운 확장 seq
     fn extend(&self, seq: u16) -> u64 {
         let hi = self.highest;
         let mut c = (hi & !0xffff) | u64::from(seq);
@@ -262,7 +237,6 @@ impl Stream {
         }
     }
 
-    /// RFC 3550 A.8 — 도착 간격 흔들림(그 코덱 시계 단위)
     fn jitter_on(&mut self, r: &Rtp, at: Instant) {
         if self.last_ts == Some(r.ts) {
             return;
@@ -309,9 +283,7 @@ impl Stream {
         }
     }
 
-    /// 순서가 선 것을 내보낸다 — 앞이 비었으면 포기할 때까지 기다린다
     fn release(&mut self, now: Instant, c: &Counters, out: &mut Vec<Out>, record: bool) {
-        // 포기한 번호가 이어지면 빈 번호 사건 하나(SDK:RULE-PLAT-REC-TAP)
         let mut run: Option<(u64, u64)> = None;
         while self.base <= self.highest {
             if let Some(p) = self.buf.remove(&self.base) {
@@ -349,7 +321,6 @@ impl Stream {
         out.push(Out::Gap(Gap { ssrc: self.route.ssrc, from: a as u16, to: b as u16, count: b - a + 1, reason: "nack_exhausted" }));
     }
 
-    /// 조립 — None 은 포기한 틈
     fn feed(&mut self, p: Option<Pkt>, c: &Counters, out: &mut Vec<Out>) {
         let Some(p) = p else {
             if let Some(a) = self.asm.as_mut() {
@@ -432,7 +403,6 @@ impl Stream {
         }));
     }
 
-    /// RR 보고 블록 하나(RFC 3550 §6.4.1)
     fn report(&mut self, now: Instant) -> Option<[u8; 24]> {
         if self.received == 0 {
             return None;
@@ -462,7 +432,6 @@ impl Stream {
     }
 }
 
-/// 줄 하나의 수신 계수
 pub(crate) struct RowStat {
     pub ssrc: u32,
     pub room: String,
@@ -472,13 +441,11 @@ pub(crate) struct RowStat {
     pub jitter_s: f64,
 }
 
-/// 전송 하나의 정리층
 pub(crate) struct Recv {
     me: u32,
     streams: HashMap<u32, Stream>,
     counters: Arc<Counters>,
     rr_at: Option<Instant>,
-    /// 녹음 원시 기록을 켰나 — 켜면 빈 번호 사건을 낸다
     pub(crate) record: bool,
 }
 
@@ -487,7 +454,6 @@ impl Recv {
         Recv { me, streams: HashMap::new(), counters, rr_at: None, record: false }
     }
 
-    /// 받은 패킷 하나 — `route` 는 그 줄 ssrc 의 경로(RTX 면 원래 줄의 것)
     pub(crate) fn on_rtp(&mut self, route: &Route, r: Rtp, now: Instant, wall: SystemTime) -> Vec<Out> {
         let mut out = Vec::new();
         let fresh = self.streams.get(&route.ssrc).is_none_or(|s| s.route.track_id != route.track_id || s.route.codec != route.codec);
@@ -562,14 +528,12 @@ impl Recv {
         out
     }
 
-    /// 받은 SR(RFC 3550 §6.4.1) — 그 줄 ssrc 의 NTP · RTP 짝
     pub(crate) fn on_sr(&mut self, ssrc: u32, ntp: u64, rtp: u32, now: Instant) {
         if let Some(s) = self.streams.get_mut(&ssrc) {
             s.sr = Some(Sr { ntp, rtp, at: now });
         }
     }
 
-    /// 받는 줄마다 수신 계수(운영 로그 `stat` 수신 줄 — W3C `packetsReceived` · `packetsLost` · `jitter`(초)) — 줄 번호 차례
     pub(crate) fn stats(&self) -> Vec<RowStat> {
         let mut v: Vec<RowStat> = self
             .streams
@@ -583,12 +547,10 @@ impl Recv {
         v
     }
 
-    /// 경로표에서 빠진 줄 · 다른 트랙이 실린 줄의 상태를 버린다
     pub(crate) fn retain(&mut self, live: impl Fn(u32, &str) -> bool) {
         self.streams.retain(|k, s| live(*k, &s.route.track_id));
     }
 
-    /// 시각이 지나 할 일 — 포기한 틈 넘기기 · NACK · PLI · RR. 낼 프레임과 보낼 RTCP(평문 · 묶음 하나)를 돌려준다
     pub(crate) fn tick(&mut self, now: Instant) -> (Vec<Out>, Option<Vec<u8>>) {
         let mut out = Vec::new();
         let c = self.counters.clone();
@@ -641,7 +603,6 @@ impl Recv {
         if fb.is_empty() && blocks.is_empty() {
             return (out, None);
         }
-        // 묶음은 RR 로 시작한다(RFC 3550 §6.1) — 보고할 것이 없으면 빈 RR
         let mut pkt = Vec::new();
         let mut chunks = blocks.chunks(31).peekable();
         if chunks.peek().is_none() {
@@ -675,7 +636,6 @@ fn rr(me: u32, blocks: &[[u8; 24]]) -> Vec<u8> {
     b
 }
 
-/// RFC 4585 §6.2.1 일반 NACK — PID + 뒤 16개 비트
 fn nack(me: u32, media: u32, seqs: &[u16]) -> Vec<u8> {
     let mut fci: Vec<(u16, u16)> = Vec::new();
     for &s in seqs {
@@ -694,7 +654,6 @@ fn nack(me: u32, media: u32, seqs: &[u16]) -> Vec<u8> {
     b
 }
 
-/// RFC 4585 §6.3.1 PLI
 fn pli(me: u32, media: u32) -> Vec<u8> {
     let mut b = head(1, 206, 2);
     b.extend_from_slice(&me.to_be_bytes());
@@ -707,7 +666,6 @@ pub(crate) fn pli_why(lost: bool, want_key: bool, late: bool, ask_key: bool) -> 
     [(want_key, gone), (late, "layer"), (ask_key, "app")].iter().filter(|(on, _)| *on).map(|(_, w)| *w).collect::<Vec<_>>().join("+")
 }
 
-/// 받은 RTCP 묶음에서 SR 만 — (ssrc, NTP, RTP)
 pub(crate) fn sender_reports(b: &[u8]) -> Vec<(u32, u64, u32)> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -747,7 +705,6 @@ mod tests {
             .collect()
     }
 
-    /// RTCP 묶음을 (pt, fmt, 본문) 으로
     fn split(b: &[u8]) -> Vec<(u8, u8, Vec<u8>)> {
         let mut v = Vec::new();
         let mut i = 0;
@@ -770,7 +727,6 @@ mod tests {
         let rt = route("video", "VP8", Unit::Frame);
         let t0 = Instant::now();
         let w = SystemTime::now();
-        // 키프레임 두 조각이 뒤집혀 온다 → 둘째가 먼저 와도 첫째가 오면 순서대로 한 프레임
         assert!(frames(&r.on_rtp(&rt, rtp(10, 900, false, &VP8_KEY_A), t0, w)).is_empty());
         let o = r.on_rtp(&rt, rtp(12, 3900, true, &VP8_DELTA), t0, w);
         assert!(frames(&o).is_empty());
@@ -810,12 +766,10 @@ mod tests {
         r.on_rtp(&rt, rtp(103, 9000, true, &VP8_DELTA), t0, w);
         let (_, fb) = r.tick(t0);
         let fb = split(&fb.unwrap());
-        // RR(블록 하나) 다음 NACK 하나 — PID 101 · BLP 비트 0(=102)
         assert_eq!(fb[0].0, 201);
         let n = fb.iter().find(|x| x.0 == 205 && x.1 == 1).unwrap();
         assert_eq!(&n.2[4..8], &1111u32.to_be_bytes());
         assert_eq!(&n.2[8..12], &[0, 101, 0, 1]);
-        // 100ms 안에는 다시 묻지 않는다
         let (_, fb) = r.tick(t0 + Duration::from_millis(50));
         assert!(fb.is_none());
         let mut x = rtp(101, 3000, true, &VP8_DELTA);
@@ -847,7 +801,6 @@ mod tests {
 
     #[test]
     fn record_exit_is_in_order_with_gap_for_given_up_run() {
-        // SDK:RULE-PLAT-REC-TAP — 출구는 차례가 선 뒤 · 포기한 번호가 이어지면 빈 번호 사건 하나
         let c = Arc::new(Counters::default());
         let mut r = Recv::new(9, c.clone());
         r.record = true;
@@ -912,14 +865,12 @@ mod tests {
             plis += fb.iter().filter(|x| x.0 == 206 && x.1 == 1).count();
             t += NACK_INTERVAL;
         }
-        // 열 번 묻고 포기 → 그 뒤 델타는 버리고 PLI 한 번(간격 1s 안에는 다시 안 낸다)
         assert_eq!(nacks, usize::from(NACK_TRIES));
         assert_eq!(c.lost.load(Ordering::Relaxed), 1);
         assert_eq!(c.frames_skipped.load(Ordering::Relaxed), 1);
         assert_eq!(plis, 1);
         let (_, fb) = r.tick(t0 + NACK_INTERVAL * 10 + PLI_INTERVAL);
         assert!(split(&fb.unwrap()).iter().any(|x| x.0 == 206));
-        // 키프레임이 오면 다시 낸다
         let o = r.on_rtp(&rt, rtp(4, 9000, true, &[0x10, 0x00]), t, w);
         assert_eq!(frames(&o), vec![(9000, true, vec![0x00])]);
     }
@@ -1164,7 +1115,6 @@ mod tests {
         let Out::Frame(f) = &o[0] else { panic!() };
         assert!(!f.synced);
         assert_eq!(f.wallclock, got);
-        // NTP 1_700_000_000 + 0.5 초 ↔ RTP 0 → RTP 48000(1초 뒤)는 +1s
         let ntp = ((1_700_000_000 + NTP_UNIX) << 32) | 0x8000_0000;
         r.on_sr(1111, ntp, 0, t0);
         let o = r.on_rtp(&rt, rtp(2, 48_000, false, &[0xf8]), t0, got);
@@ -1192,7 +1142,6 @@ mod tests {
         assert_eq!((rrb.0, rrb.1), (201, 1));
         let b = &rrb.2[4..28];
         assert_eq!(&b[0..4], &1111u32.to_be_bytes());
-        // 4 기대 · 3 받음(복구는 망 손실로 센다) → 1/4 = 64/256 · 누적 1 · 최고 seq 3
         assert_eq!(b[4], 64);
         assert_eq!(&b[5..8], &[0, 0, 1]);
         assert_eq!(&b[8..12], &3u32.to_be_bytes());
@@ -1229,7 +1178,6 @@ mod tests {
 
     #[test]
     fn record_exit_and_gap_cross_seq_wrap() {
-        // 설계 20261109b §10-3 「seq 넘침도 같은 방식」(202611/20261110d T2) — 65534 · (65535 · 0 잃음) · 1 → 출구 차례 65534 · 1 · 빈 번호 사건 하나가 넘침을 가로지른다
         let c = Arc::new(Counters::default());
         let mut r = Recv::new(9, c.clone());
         r.record = true;

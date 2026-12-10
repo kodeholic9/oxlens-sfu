@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-REC-MKV
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:RULE-OPS-REC-MKV · model: claude-opus-5-5
 //! 녹음 유닛의 결과물 파일 — Ogg(발언 음성) · Matroska(영상 발언 · 개인 트랙) · 트랙 덮음 요약 · 회수 · 키프레임을 언제 요청할지.
 //! oxpeer 녹음 파이프라인의 프레임 · 세그먼트 사건을 받는다 — oxpeer 는 파일을 모른다.
 
