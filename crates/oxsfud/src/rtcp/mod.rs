@@ -435,7 +435,7 @@ fn pli_tick(w: &Worker, tr: &Transport, t: &PubTrack, now: u64) {
     let go = pli_decide(&mut p, want, pli_bound(tr, t), now, throttle_ms(t), last_key, margin);
     let fresh_hold = go == PliGo::Hold && held.is_none();
     drop(p);
-    if matches!(go, PliGo::Send | PliGo::Answered) || fresh_hold {
+    if pli_logged(go, fresh_hold) {
         tracing::info!(
             kind = "diag", spec = "SV-IMPL-RTCP-TERMINATE", session = %tr.session, user = %tr.user,
             "in.ssrc" = t.ssrc, "in.rid" = t.rid.map(|r| r.to_string()).unwrap_or_else(|| "-".into()), "in.go" = go.name(), "in.why" = pli_why(want),
@@ -444,11 +444,22 @@ fn pli_tick(w: &Worker, tr: &Transport, t: &PubTrack, now: u64) {
             "pli decided"
         );
     }
+    if go == PliGo::Send {
+        send_rtcp(w, tr, &build_pli(t.ssrc));
+    } else if let Some(d) = pli_drop(go) {
+        crate::ops::drop_count(d);
+    }
+}
+
+pub fn pli_logged(go: PliGo, fresh_hold: bool) -> bool {
+    matches!(go, PliGo::Send | PliGo::Answered) || fresh_hold
+}
+
+pub fn pli_drop(go: PliGo) -> Option<&'static str> {
     match go {
-        PliGo::Send => send_rtcp(w, tr, &build_pli(t.ssrc)),
-        PliGo::Unbound => crate::ops::drop_count("pli_unbound"),
-        PliGo::Throttled => crate::ops::drop_count("pli_throttled"),
-        PliGo::Idle | PliGo::Hold | PliGo::Answered => {}
+        PliGo::Unbound => Some("pli_unbound"),
+        PliGo::Throttled => Some("pli_throttled"),
+        PliGo::Idle | PliGo::Send | PliGo::Hold | PliGo::Answered => None,
     }
 }
 

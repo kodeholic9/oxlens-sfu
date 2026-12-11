@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:RULE-DOC-COND-INDEX-SERVER · 정:IMPL-SUB-SUBSCRIBER-TABLE · 연:RULE-LINK-EGRESS-REWRITE · model: claude-opus-5-5
-//! 1층 제어 층 · 소스 가드 — 하향 RTP 의 헤더 확장은 구독자 쪽 번호로 다시 짓는다: `2pc` 구독 줄은 입장 응답 `server_config.extmap` 의 번호를, `1pc` 구독 줄은 그 사람이 `ROOM_JOIN` 에 실은 번호표의 번호를 든다 · mid 확장 값은 구독 줄의 `mid` · PT 는 구독 줄의 것 · 발행자 패킷의 확장 영역은 옮겨 싣지 않는다(context 202611/20261124b 서버 규칙 갈래).
+//! 1층 제어 층 · 동작 — 하향 RTP 의 헤더 확장은 구독자 쪽 번호로 다시 짓는다: `2pc` 구독 줄은 입장 응답 `server_config.extmap` 의 번호를, `1pc` 구독 줄은 그 사람이 `ROOM_JOIN` 에 실은 번호표의 번호를 든다 · mid 확장 값은 구독 줄의 `mid` · PT 는 구독 줄의 것 · 발행자 패킷의 확장 영역은 옮겨 싣지 않는다(context 202611/20261124b 서버 규칙 갈래).
 
 mod support;
 
@@ -92,11 +92,11 @@ fn downlink_extension_numbers_are_the_subscribers_own() {
         build(&t, &ExtInput { mid: row.mid.as_bytes(), audio_level: None, t_us: 0, twcc_seq: Some(1) }, &mut out);
         assert_eq!(mid_value(&out, t.mid.expect("mid number")), Some(row.mid.as_bytes().to_vec()), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the mid extension carries the subscriber row's mid");
     }
-    let lines = product_lines();
-    let down: Vec<&Src> = lines.iter().filter(|l| l.file == "fwd/mod.rs" && l.func == "send_down").collect();
-    let has = |x: &str| down.iter().any(|l| l.text.contains(x));
-    assert!(has("let table = row.ext.load();") && has("ExtInput { mid: row.mid.as_bytes()"), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress builds the extension from the row's table and the row's mid");
-    assert!(has("core::pt_byte1(pkt.data[1], row.pt.load(Ordering::Relaxed))"), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress PT is the subscriber row's");
-    let copies: Vec<String> = down.iter().filter(|l| l.text.contains("extend_from_slice(&pkt.data")).map(|l| l.text.trim().to_string()).collect();
-    assert_eq!(copies, vec!["out.extend_from_slice(&pkt.data[pkt.hlen..]);".to_string()], "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the publisher's extension area is not carried — only the payload");
+    for row in [&row1, &row2] {
+        let t = **row.ext.load();
+        let (_, out) = egress_of(row);
+        assert_eq!(rtp_ext(&out, t.mid.expect("mid number")), Some(row.mid.as_bytes().to_vec()), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress builds the extension from the row's table and the row's mid");
+        assert_eq!(out[1] & 0x7f, row.pt.load(std::sync::atomic::Ordering::Acquire), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress PT is the subscriber row's");
+        assert_eq!(rtp_body(&out), PUB_PAYLOAD, "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the publisher's extension area is not carried — only the payload");
+    }
 }

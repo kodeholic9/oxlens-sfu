@@ -64,7 +64,7 @@ impl ORr {
         }
         let udelta = seq.wrapping_sub(self.max_seq) as u32;
         if self.probation > 0 {
-            if seq == self.max_seq.wrapping_add(1) {
+            if seq as u32 == self.max_seq as u32 + 1 {
                 self.probation -= 1;
                 self.max_seq = seq;
                 if self.probation == 0 {

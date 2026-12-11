@@ -1,8 +1,11 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:IMPL-SIM-SWITCH · 정:RULE-FWD-MEDIA-WORKERS · 정:IMPL-RTCP-TERMINATE · 정:RULE-SIM-TICK · model: claude-opus-5-5
-//! 1층 쓰는 곳 감사 — 시험 항목서의 판정 조건 가운데 「누가 쓰는가」를 제품 소스로 재는 것(context 202611/20261124b 넷째 갈래). 감사는 `support::product_lines`(파일 · 함수 · 줄)로 부르는 자리를 모아 원천이 정한 쓰는 곳과 맞댄다.
+//! 1층 쓰는 곳 감사 — 시험 항목서의 판정 조건 가운데 「누가 쓰는가」를 제품 소스로 재는 것(context 202611/20261124b 넷째 갈래). 감사는 `support::product_lines`(파일 · 함수 · 줄)로 부르는 자리를 모아 원천이 정한 쓰는 곳과 맞댄다 · 미룬 요청의 답(`answered`)은 동작으로 잰다(판단 · 줄 · 버림 계수를 정하는 순수 함수 — 202612/20261210c U5-24).
 
 mod support;
+
+use oxsfud::r#pub::PliState;
+use oxsfud::rtcp::{PLI_INFRA, PliGo, pli_decide, pli_drop, pli_logged};
 
 use support::*;
 
@@ -43,15 +46,16 @@ fn the_layer_state_is_written_only_on_the_row_worker_paths() {
 
 #[test]
 fn a_withdrawn_infra_request_is_logged_as_answered_and_never_counted_as_a_drop() {
-    let src = product_lines();
-    let tick: Vec<&Src> = src.iter().filter(|l| l.file == "rtcp/mod.rs" && l.func == "pli_tick").collect();
-    assert!(tick.len() > 10, "stand check — the PLI decision step was read ({})", tick.len());
-    let body = tick.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join(" ");
-    assert!(body.contains("matches!(go, PliGo::Send | PliGo::Answered)") && body.contains("\"pli decided\"") && body.contains("\"in.go\" = go.name()"), "S-sym-IMPL-RTCP-TERMINATE-10 a withdrawn request writes the pli decided line with in.go");
-    assert!(src.iter().any(|l| l.file == "rtcp/mod.rs" && l.text.contains("PliGo::Answered => \"answered\"")), "S-sym-IMPL-RTCP-TERMINATE-10 the in.go value of a withdrawn request is answered");
-    let counted: Vec<&str> = tick.iter().filter(|l| l.text.contains("drop_count(")).map(|l| l.text.trim()).collect();
-    assert!(!counted.is_empty() && counted.iter().all(|l| !l.contains("Answered")), "S-sym-IMPL-RTCP-TERMINATE-10 a withdrawn request is not a drop — only unbound and throttled requests count: {counted:?}");
-    assert!(body.contains("PliGo::Idle | PliGo::Hold | PliGo::Answered => {}"), "S-sym-IMPL-RTCP-TERMINATE-10 answered sends nothing and counts nothing");
+    let mut p = PliState { last_ms: 1_000, held_since: None, sent: 1 };
+    assert_eq!(pli_decide(&mut p, PLI_INFRA, true, 1_100, 500, 0, 0), PliGo::Hold, "stand check — an infra request inside the window is held");
+    assert!(pli_logged(PliGo::Hold, true) && !pli_logged(PliGo::Hold, false), "stand check — a fresh hold writes the line once, a held one does not repeat it");
+    let go = pli_decide(&mut p, 0, true, 1_200, 500, 1_150, 0);
+    assert_eq!(go, PliGo::Answered, "S-sym-IMPL-RTCP-TERMINATE-10 a key frame after the hold answers the held request");
+    assert_eq!((p.held_since, p.last_ms, p.sent), (None, 1_000, 1), "S-sym-IMPL-RTCP-TERMINATE-10 the answered request is withdrawn — nothing is sent and the throttle does not move");
+    assert!(pli_logged(go, false) && go.name() == "answered", "S-sym-IMPL-RTCP-TERMINATE-10 a withdrawn request writes the pli decided line with in.go = answered");
+    assert_eq!(pli_drop(go), None, "S-sym-IMPL-RTCP-TERMINATE-10 a withdrawn request is not a drop");
+    assert_eq!((pli_drop(PliGo::Unbound), pli_drop(PliGo::Throttled)), (Some("pli_unbound"), Some("pli_throttled")), "S-sym-IMPL-RTCP-TERMINATE-10 only unbound and throttled requests count as drops");
+    assert!([PliGo::Idle, PliGo::Send, PliGo::Hold].iter().all(|g| pli_drop(*g).is_none()), "S-sym-IMPL-RTCP-TERMINATE-10 sending, holding and idling count nothing");
 }
 
 #[test]

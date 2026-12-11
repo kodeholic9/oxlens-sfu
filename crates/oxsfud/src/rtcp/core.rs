@@ -59,7 +59,7 @@ impl RecvStats {
         }
         let udelta = seq.wrapping_sub(self.max_seq) as u32;
         if self.probation > 0 {
-            if seq == self.max_seq.wrapping_add(1) {
+            if seq as u32 == self.max_seq as u32 + 1 {
                 self.probation -= 1;
                 self.max_seq = seq;
                 if self.probation == 0 {
@@ -158,43 +158,94 @@ pub const SYM_LARGE: u8 = 2;
 #[derive(Debug, Clone, Default)]
 pub struct TwccRecv {
     arrivals: BTreeMap<i64, i64>,
-    last_unwrapped: Option<i64>,
+    begin: Option<i64>,
+    last: Option<i64>,
     window_start: Option<i64>,
     fb_count: u8,
-    newest_us: i64,
 }
 
 pub const KEEP_US: i64 = 500_000;
+pub const MAX_STATUS: i64 = 2001;
+pub const HISTORY: i64 = 1 << 15;
 
 impl TwccRecv {
-    fn unwrap(&mut self, seq: u16) -> i64 {
-        let u = match self.last_unwrapped {
+    fn unwrap(&self, seq: u16) -> i64 {
+        match self.last {
             None => seq as i64,
-            Some(l) => {
-                let d = seq.wrapping_sub(l as u16) as i16 as i64;
-                l + d
-            }
-        };
-        if self.last_unwrapped.map(|l| u > l).unwrap_or(true) {
-            self.last_unwrapped = Some(u);
+            Some(l) => l + seq.wrapping_sub(l as u16) as i16 as i64,
         }
-        u
     }
 
     pub fn record(&mut self, seq: u16, arrival_us: i64) {
         let u = self.unwrap(seq);
-        self.arrivals.entry(u).or_insert(arrival_us);
-        if arrival_us > self.newest_us {
-            self.newest_us = arrival_us;
+        if let (Some(w), Some(l)) = (self.window_start, self.last)
+            && w > l
+            && arrival_us >= KEEP_US
+        {
+            self.cull(u, arrival_us - KEEP_US);
         }
         match self.window_start {
-            Some(w) if u < w => self.window_start = Some(u),
-            None => self.window_start = Some(u),
-            _ => {}
+            Some(w) if u >= w => {}
+            _ => self.window_start = Some(u),
         }
-        let horizon = self.newest_us - KEEP_US;
-        let ws = self.window_start.unwrap_or(i64::MIN);
-        self.arrivals.retain(|k, t| *t >= horizon || *k >= ws);
+        if !self.arrivals.contains_key(&u) {
+            self.add(u, arrival_us);
+        }
+        if let (Some(w), Some(b)) = (self.window_start, self.begin)
+            && w < b
+        {
+            self.window_start = Some(b);
+        }
+    }
+
+    fn cull(&mut self, u: i64, limit: i64) {
+        let (Some(b), Some(l)) = (self.begin, self.last) else { return };
+        let to = u.min(l + 1);
+        if b >= to {
+            return;
+        }
+        let mut nb = to;
+        while let Some((&k, &t)) = self.arrivals.first_key_value() {
+            if k >= to {
+                break;
+            }
+            if t >= limit {
+                nb = k;
+                break;
+            }
+            self.arrivals.pop_first();
+        }
+        self.begin = Some(nb);
+    }
+
+    fn add(&mut self, u: i64, arrival_us: i64) {
+        match (self.begin, self.last) {
+            (Some(b), Some(l)) => {
+                if u < b {
+                    if l + 1 - u > HISTORY {
+                        return;
+                    }
+                    self.begin = Some(u);
+                } else if u > l {
+                    if u >= l + HISTORY {
+                        self.arrivals.clear();
+                        self.begin = Some(u);
+                    } else if b < u + 1 - HISTORY {
+                        let nb = u + 1 - HISTORY;
+                        while self.arrivals.first_key_value().is_some_and(|(&k, _)| k < nb) {
+                            self.arrivals.pop_first();
+                        }
+                        self.begin = Some(nb);
+                    }
+                    self.last = Some(u);
+                }
+            }
+            _ => {
+                self.begin = Some(u);
+                self.last = Some(u);
+            }
+        }
+        self.arrivals.insert(u, arrival_us);
     }
 
     pub fn pending(&self) -> bool {
@@ -207,31 +258,24 @@ impl TwccRecv {
         let (&first_seq, &first_t) = self.arrivals.range(w..).next()?;
         let reference_time = first_t.div_euclid(64_000);
         let mut last = reference_time * 64_000;
-        let base = w;
+        let base = w.max(first_seq - (MAX_STATUS - 1));
         let mut symbols = Vec::new();
         let mut deltas = Vec::new();
-        let mut end = base - 1;
-        let max_seq = self.arrivals.keys().next_back().copied().unwrap_or(first_seq);
-        let mut s = base;
-        while s <= max_seq && symbols.len() < 0xffff {
-            match self.arrivals.get(&s) {
-                None => symbols.push(SYM_NONE),
-                Some(&t) => {
-                    let d = (t - last + 125).div_euclid(250);
-                    if !(-32768..=32767).contains(&d) {
-                        break;
-                    }
-                    symbols.push(if (0..=255).contains(&d) { SYM_SMALL } else { SYM_LARGE });
-                    deltas.push(d as i32);
-                    last += d * 250;
-                }
+        let mut next = base;
+        for (&s, &t) in self.arrivals.range(base..) {
+            if s - base + 1 > MAX_STATUS {
+                break;
             }
-            end = s;
-            s += 1;
-        }
-        while symbols.last() == Some(&SYM_NONE) {
-            symbols.pop();
-            end -= 1;
+            let d = t - last;
+            let q = if d >= 0 { (d + 125) / 250 } else { -((-d + 125) / 250) };
+            if !(-32768..=32767).contains(&q) {
+                break;
+            }
+            symbols.resize((s - base) as usize, SYM_NONE);
+            symbols.push(if (0..=255).contains(&q) { SYM_SMALL } else { SYM_LARGE });
+            deltas.push(q as i32);
+            last += q * 250;
+            next = s + 1;
         }
         if symbols.is_empty() {
             return None;
@@ -245,7 +289,7 @@ impl TwccRecv {
             deltas_250us: deltas,
         };
         self.fb_count = self.fb_count.wrapping_add(1);
-        self.window_start = Some(end + 1);
+        self.window_start = Some(next);
         Some(fb)
     }
 }
@@ -263,6 +307,26 @@ mod tests {
         let f = t.build().unwrap();
         assert_eq!((f.base_seq, f.status_count, f.reference_time), (10, 3, 15));
         assert_eq!(f.deltas_250us, vec![160, 80, 80]);
+    }
+
+    #[test]
+    fn twcc_history_holds_at_most_two_to_the_fifteen_and_culls_only_when_a_new_window_opens() {
+        let mut t = TwccRecv::default();
+        for i in 0..40_000u32 {
+            t.record(i as u16, 1_024_000 + i as i64);
+        }
+        assert_eq!(t.arrivals.len(), 1 << 15);
+        assert_eq!(t.begin, Some(40_000 - (1 << 15)));
+        let f = t.build().unwrap();
+        assert_eq!((f.base_seq, f.status_count), ((40_000 - (1 << 15)) as u16, 2001));
+        let mut u = TwccRecv::default();
+        u.record(1, 1_000_000);
+        u.record(2, 1_000_000);
+        u.record(3, 3_000_000);
+        assert_eq!(u.arrivals.len(), 3);
+        while u.build().is_some() {}
+        u.record(4, 3_000_001);
+        assert_eq!(u.arrivals.keys().copied().collect::<Vec<_>>(), vec![3, 4]);
     }
 
     #[test]

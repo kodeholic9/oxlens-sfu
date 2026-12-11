@@ -357,3 +357,67 @@ pub fn product_lines() -> Vec<Src> {
 pub fn at(l: &Src) -> String {
     format!("{}:{} ({})", l.file, l.line, l.func)
 }
+
+pub const PUB_TWCC: u16 = 0xabcd;
+pub const PUB_PAYLOAD: &[u8] = b"publisher-payload";
+
+pub fn publisher_rtp() -> oxsfud::fwd::Pkt {
+    let mut d = vec![0x90, 96, 0x00, 0x01, 0, 0, 0, 10, 0x11, 0x22, 0x33, 0x44, 0xbe, 0xde, 0x00, 0x02, 0x51, (PUB_TWCC >> 8) as u8, PUB_TWCC as u8, 0x10, b'9', 0, 0, 0];
+    let hlen = d.len();
+    d.extend_from_slice(PUB_PAYLOAD);
+    oxsfud::fwd::Pkt {
+        data: bytes::Bytes::from(d),
+        hlen,
+        seq: 1,
+        ts: 10,
+        marker: false,
+        audio_level: None,
+        src_key: 1,
+        covers: 0,
+        at_us: 0,
+        keyframe: false,
+        transit: false,
+        track: None,
+        ep: 0,
+        pic: None,
+        tl: None,
+    }
+}
+
+pub fn egress_of(row: &DownRow) -> (u16, Vec<u8>) {
+    let mapped = oxsfud::fwd::core::Mapped { seq: 500, ts: 9_000, switched: false, pid: None, tl0: None };
+    oxsfud::fwd::egress_rtp(row, &publisher_rtp(), &mapped, 0)
+}
+
+pub fn rtp_ext(out: &[u8], id: u8) -> Option<Vec<u8>> {
+    if out.len() < 16 || out[0] & 0x10 == 0 {
+        return None;
+    }
+    let at = 12 + 4 * (out[0] & 0x0f) as usize;
+    if out.get(at..at + 2) != Some(&[0xbe, 0xde][..]) {
+        return None;
+    }
+    let words = u16::from_be_bytes([out[at + 2], out[at + 3]]) as usize;
+    let (mut i, end) = (at + 4, at + 4 + words * 4);
+    while i < end && i < out.len() {
+        let b = out[i];
+        if b == 0 {
+            i += 1;
+            continue;
+        }
+        let (eid, len) = (b >> 4, (b & 0x0f) as usize + 1);
+        if eid == id {
+            return out.get(i + 1..i + 1 + len).map(|x| x.to_vec());
+        }
+        i += 1 + len;
+    }
+    None
+}
+
+pub fn rtp_body(out: &[u8]) -> &[u8] {
+    let mut at = 12 + 4 * (out[0] & 0x0f) as usize;
+    if out[0] & 0x10 != 0 {
+        at += 4 + 4 * u16::from_be_bytes([out[at + 2], out[at + 3]]) as usize;
+    }
+    &out[at..]
+}

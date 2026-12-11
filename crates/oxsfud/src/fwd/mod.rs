@@ -728,6 +728,34 @@ pub fn deliver(w: &Worker, row: &DownRow, rev: u64, pkt: &Pkt) {
     send_down(w, row, pkt);
 }
 
+pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64) -> (u16, Vec<u8>) {
+    let conn = &row.conn;
+    let twcc = conn.twcc_seq.fetch_add(1, Ordering::AcqRel);
+    let table = row.ext.load();
+    let mut out = Vec::with_capacity(pkt.data.len() + 32);
+    let b0 = pkt.data[0] & 0x20;
+    let csrc = if conn.source_tag { pkt.track.as_ref().map(|t| t.stream.csrc) } else { None };
+    out.push(0x80 | b0 | u8::from(csrc.is_some()));
+    out.push(core::pt_byte1(pkt.data[1], row.pt.load(Ordering::Relaxed)));
+    out.extend_from_slice(&mapped.seq.to_be_bytes());
+    out.extend_from_slice(&mapped.ts.to_be_bytes());
+    out.extend_from_slice(&row.ssrc.to_be_bytes());
+    if let Some(c) = csrc {
+        out.extend_from_slice(&c.to_be_bytes());
+    }
+    let inp = ExtInput { mid: row.mid.as_bytes(), audio_level: pkt.audio_level, t_us, twcc_seq: Some(twcc) };
+    let n = crate::sub::ext::build(&table, &inp, &mut out);
+    if n > 0 {
+        out[0] |= 0x10;
+    }
+    let body = out.len();
+    out.extend_from_slice(&pkt.data[pkt.hlen..]);
+    if let Some(d) = &pkt.pic {
+        core::vp8_write(&mut out[body..], d, mapped.pid, mapped.tl0);
+    }
+    (twcc, out)
+}
+
 pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     let Some(m) = media() else { return };
     let conn = &row.conn;
@@ -781,29 +809,7 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     {
         row.src_track.store(Some(t.clone()));
     }
-    let twcc = conn.twcc_seq.fetch_add(1, Ordering::AcqRel);
-    let table = row.ext.load();
-    let mut out = Vec::with_capacity(pkt.data.len() + 32);
-    let b0 = pkt.data[0] & 0x20;
-    let csrc = if conn.source_tag { pkt.track.as_ref().map(|t| t.stream.csrc) } else { None };
-    out.push(0x80 | b0 | u8::from(csrc.is_some()));
-    out.push(core::pt_byte1(pkt.data[1], row.pt.load(Ordering::Relaxed)));
-    out.extend_from_slice(&mapped.seq.to_be_bytes());
-    out.extend_from_slice(&mapped.ts.to_be_bytes());
-    out.extend_from_slice(&row.ssrc.to_be_bytes());
-    if let Some(c) = csrc {
-        out.extend_from_slice(&c.to_be_bytes());
-    }
-    let inp = ExtInput { mid: row.mid.as_bytes(), audio_level: pkt.audio_level, t_us: mono_us(), twcc_seq: Some(twcc) };
-    let n = crate::sub::ext::build(&table, &inp, &mut out);
-    if n > 0 {
-        out[0] |= 0x10;
-    }
-    let body = out.len();
-    out.extend_from_slice(&pkt.data[pkt.hlen..]);
-    if let Some(d) = &pkt.pic {
-        core::vp8_write(&mut out[body..], d, mapped.pid, mapped.tl0);
-    }
+    let (twcc, out) = egress_rtp(row, pkt, &mapped, mono_us());
     if pkt.keyframe
         && let Ok(mut l) = row.nack.lock()
     {

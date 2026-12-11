@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use oxsfud::flr::bind::{Effect, Slot};
 use oxsfud::fwd::core::{Rewriter, covers, pt_byte1, serial_after, vp8_pic, vp8_write};
 use oxsfud::rtcp::core::{RecvStats, SYM_LARGE, SYM_NONE, SYM_SMALL, TwccRecv};
+use oxsfud::rtcp::{Sr, build_sr};
 use oxsfud::sim::core::{Trendline, Usage};
 use oxsfud::sub::ext::{ExtInput, ExtTable, build};
 use serde_json::Value;
@@ -121,10 +122,14 @@ fn fwd_rewrite_vectors() {
     for s in cases(&v, "sr") {
         let mut rw = Rewriter::new(90000);
         rw.ts_off = s["ts_off"].as_u64().unwrap_or(0) as u32;
-        let got = rw.translate_sr_ts(s["in"]["rtp_ts"].as_u64().unwrap_or(0) as u32);
-        assert_eq!(got as u64, s["out"]["rtp_ts"].as_u64().unwrap_or(0), "S-sym-IMPL-RTCP-TERMINATE-1 — SR ts 번역");
-        assert_eq!(s["out"]["ntp"], s["in"]["ntp"], "S-sym-IMPL-RTCP-TERMINATE-1 — NTP 원본");
-        assert_eq!(s["out"]["ssrc"], s["downlink_ssrc"], "S-sym-IMPL-RTCP-TERMINATE-1 — 다운링크 SSRC");
+        let sr = Sr { ntp: s["in"]["ntp"].as_u64().unwrap_or(0), rtp: s["in"]["rtp_ts"].as_u64().unwrap_or(0) as u32, at_us: 0 };
+        let got = rw.translate_sr_ts(sr.rtp);
+        let pk = build_sr(s["downlink_ssrc"].as_u64().unwrap_or(0) as u32, &sr, got, 7, 700);
+        assert_eq!((pk.len(), pk[1]), (28, 200), "stand check — one SR without report blocks");
+        let word = |i: usize| u32::from_be_bytes([pk[i], pk[i + 1], pk[i + 2], pk[i + 3]]) as u64;
+        assert_eq!(word(16), s["out"]["rtp_ts"].as_u64().unwrap_or(0), "S-sym-IMPL-RTCP-TERMINATE-1 — SR ts 번역");
+        assert_eq!(word(8) << 32 | word(12), s["out"]["ntp"].as_u64().unwrap_or(0), "S-sym-IMPL-RTCP-TERMINATE-1 — NTP 원본");
+        assert_eq!(word(4), s["out"]["ssrc"].as_u64().unwrap_or(0), "S-sym-IMPL-RTCP-TERMINATE-1 — 다운링크 SSRC");
     }
     for e in cases(&v, "ext") {
         let t = &e["table"];
@@ -178,6 +183,10 @@ fn rtcp_vectors() {
         let mut t = TwccRecv::default();
         for e in c["events"].as_array().unwrap_or(&vec![]) {
             if let Some(b) = e.get("build") {
+                if b.is_null() {
+                    assert!(t.build().is_none(), "S-sym-RULE-CONC-SANS-IO-1 — TWCC 피드백이 없어야 한다 {name}");
+                    continue;
+                }
                 let f = t.build().unwrap_or_else(|| panic!("S-sym-RULE-CONC-SANS-IO-1 — TWCC 피드백 없음 {name}"));
                 let sym: String = f
                     .symbols
@@ -525,6 +534,9 @@ fn rtcp_pli_decide_vectors() {
     assert_eq!(ENGINE_FLOOR_MS, k["engineFloorMs"].as_u64().unwrap_or(0), "정:IMPL-RTCP-TERMINATE 엔진 바닥 — 원천 FWD.model.EngineFloorMs");
     let cs = cases(&v, "pli_decide");
     assert_eq!(common::policy::Policy::default().media.pli_reopen_margin_ms as u64, k["marginMs"].as_u64().unwrap_or(0), "PL-KEY-MEDIA-PLI-REOPEN-MARGIN-MS 원천 FWD.model.ReopenMarginMs = 정책 기본");
+    let media = common::policy::Policy::default().media;
+    assert_eq!(media.pli_throttle_high_ms as u64, k["highMs"].as_u64().unwrap_or(0), "PL-KEY-MEDIA-PLI-THROTTLE-HIGH-MS 원천 FWD.model.ThrottleHighMs = 정책 기본");
+    assert_eq!(media.pli_throttle_low_ms as u64, k["lowMs"].as_u64().unwrap_or(0), "PL-KEY-MEDIA-PLI-THROTTLE-LOW-MS 원천 FWD.model.ThrottleLowMs = 정책 기본");
     assert!(cs.len() >= 14, "S-sym-IMPL-RTCP-TERMINATE-11 PLI 판단 판 수");
     for c in cs {
         let name = c["name"].as_str().unwrap_or("");
