@@ -50,7 +50,7 @@ async fn a_logger_that_cannot_bind_backs_off_and_blocks_past_the_intensity() {
         Err("log socket /dev/null/x.sock: Not a directory".into())
     });
     assert!(!first, "stand check — the first bind failed");
-    assert_eq!(settle(&s, UnitState::Blocked).await, UnitState::Blocked, "S-sym-RULE-OPS-LOGGER-4 · S-sym-RULE-OPS-LOGGER-3 정:RULE-OPS-LOGGER 증상 — EADDRINUSE 등으로 Down 을 돌다 Blocked 에 이른다(영구 Down 이 아니다)");
+    assert_eq!(settle(&s, UnitState::Blocked).await, UnitState::Blocked, "S-sym-RULE-OPS-LOGGER-4 정:RULE-OPS-LOGGER 증상 — EADDRINUSE 등으로 Down 을 돌다 Blocked 에 이른다(영구 Down 이 아니다)");
     assert_eq!(tries.load(Ordering::SeqCst), 2, "정:RULE-OPS-SUPERVISOR — 창 안 시도가 상한(2)을 넘는 셋째 시도는 하지 않고 Blocked");
     let u = s.unit("log").expect("log");
     assert_eq!(u.rec.lock().map(|r| r.restarts).unwrap_or(0), 2, "실패마다 Down 으로 세어 backoff");
