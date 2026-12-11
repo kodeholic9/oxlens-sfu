@@ -141,14 +141,14 @@ async fn the_bus_unit_stop_and_kill_end_the_node_only_with_the_hub_id_and_answer
     let app = oxhubd::ops::http::router(h.clone());
     for which in ["stop", "kill"] {
         let (st, body) = call(&app, Method::POST, &format!("/admin/supervisor/{which}/bus"), None).await;
-        assert_eq!((st, body["code"].clone()), (400, json!(1003)), "S-sym-RULE-OPS-SUPERVISOR-7 운영:RULE-RISK-CONFIRM — 버스 유닛 {which} 는 node 종료(되돌릴 수 없음)라 확인값 confirm 없이는 MISSING_FIELD: {body}");
+        assert_eq!((st, body["code"].clone()), (400, json!(1003)), "S-sym-RULE-OPS-SUPERVISOR-7① 운영:RULE-RISK-CONFIRM — 버스 유닛 {which} 는 node 종료(되돌릴 수 없음)라 확인값 confirm 없이는 MISSING_FIELD: {body}");
         let (st, body) = call(&app, Method::POST, &format!("/admin/supervisor/{which}/bus?confirm=n2"), None).await;
-        assert_eq!((st, body["code"].clone(), body["details"].clone()), (409, json!(3009), json!({ "expected": "n2", "actual": "n1" })), "다른 hub id 는 PRECONDITION_FAILED: {body}");
-        assert!(fatal.try_recv().is_err(), "확인값이 없거나 틀리면 node 를 내리지 않는다");
+        assert_eq!((st, body["code"].clone(), body["details"].clone()), (409, json!(3009), json!({ "expected": "n2", "actual": "n1" })), "S-sym-RULE-OPS-SUPERVISOR-7① 다른 hub id 는 PRECONDITION_FAILED: {body}");
+        assert!(fatal.try_recv().is_err(), "S-sym-RULE-OPS-SUPERVISOR-7① 확인값이 없거나 틀리면 node 를 내리지 않는다");
     }
     let (st, body) = call(&app, Method::POST, "/admin/supervisor/kill/bus?confirm=n1", None).await;
-    assert_eq!((st, body), (200, json!({ "id": "bus", "from": "Running", "to": "Stopping" })), "운영:CTL.http.SUP_KILL — 맞는 hub id 면 받고 `to` 는 이룰 상태(그 node 종료가 시작된다 · `Down` 이 아니다)");
-    assert_eq!(fatal.try_recv().ok().as_deref(), Some("bus unit kill"), "정:RULE-OPS-SUPERVISOR 버스 유닛 kill — 그 node 전체 종료");
+    assert_eq!((st, body), (200, json!({ "id": "bus", "from": "Running", "to": "Stopping" })), "S-sym-RULE-OPS-SUPERVISOR-7② 운영:CTL.http.SUP_KILL — 맞는 hub id 면 받고 `to` 는 이룰 상태(그 node 종료가 시작된다 · `Down` 이 아니다)");
+    assert_eq!(fatal.try_recv().ok().as_deref(), Some("bus unit kill"), "S-sym-RULE-OPS-SUPERVISOR-7② 정:RULE-OPS-SUPERVISOR 버스 유닛 kill — 그 node 전체 종료");
     h.bus.close().await;
 }
 
