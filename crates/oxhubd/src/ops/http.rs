@@ -219,7 +219,7 @@ async fn room(
         Err(f) => fail(f),
         Ok(w) => {
             let (Who::Session(user) | Who::Bearer(user)) = w;
-            match crate::room::get(&hub.bus, &room, &user, tracks).await {
+            match crate::room::get(&hub.bus, &room, Some(&user), true, tracks).await {
                 Ok(v) => ok(v),
                 Err(f) => fail(f),
             }

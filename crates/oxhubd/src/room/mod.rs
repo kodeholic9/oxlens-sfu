@@ -201,11 +201,11 @@ pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: 
     Ok(out)
 }
 
-pub async fn get(bus: &Bus, room: &str, user: &str, tracks: bool) -> Result<serde_json::Value, Failure> {
+pub async fn get(bus: &Bus, room: &str, user: Option<&str>, me_allowed: bool, tracks: bool) -> Result<serde_json::Value, Failure> {
     let loc = locate(bus, room)?;
     let mut env = Envelope::new(CallKind::GetRoom);
-    env.body = serde_json::json!({ "room_id": room, "tracks": tracks, "me": true });
-    env.user_id = Some(user.to_string());
+    env.body = serde_json::json!({ "room_id": room, "tracks": tracks, "me": me_allowed });
+    env.user_id = user.map(|u| u.to_string());
     unwrap(bus.call(&loc.node, &env).await)
 }
 

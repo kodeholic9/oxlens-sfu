@@ -155,35 +155,31 @@ fn stall(win: &mut HashMap<usize, (u64, u64)>) {
                 }
                 let key = Arc::as_ptr(&row) as usize;
                 seen.insert(key);
-                let Some((start, ep)) = eligible_from(&room, &tid, &row, ready) else {
+                let Some((start, ep)) = eligible_from(&room, &tid, &row, &u, ready) else {
                     win.remove(&key);
                     continue;
                 };
-                let rtp = ep.as_ref().map(|ep| match ep.last_rtp_us.load(Ordering::Acquire) / 1000 {
-                    0 => 0,
-                    lr => mono_to_wall(lr),
-                });
-                let prev = win.get(&key).copied();
-                let (fire, next) = stall_tick(prev, row.sent.load(Ordering::Relaxed), now, start, rtp);
-                win.insert(key, next);
-                if fire {
-                    sync_required(&room, &u, now, &tid, start, prev.map(|w| w.1).unwrap_or(now));
+                let sent = row.sent.load(Ordering::Relaxed);
+                let (s0, ws) = *win.entry(key).or_insert((sent, now));
+                if ws < start {
+                    win.insert(key, (sent, now));
+                    continue;
                 }
+                if now.saturating_sub(ws) < STALL_MS / 2 {
+                    continue;
+                }
+                let speaker_spoke = ep.as_ref().is_none_or(|ep| {
+                    let lr = ep.last_rtp_us.load(Ordering::Acquire) / 1000;
+                    lr > 0 && mono_to_wall(lr) > ws
+                });
+                if sent == s0 && speaker_spoke {
+                    sync_required(&room, &u, now, &tid, start, ws);
+                }
+                win.insert(key, (sent, now));
             }
         }
     }
     win.retain(|k, _| seen.contains(k));
-}
-
-pub fn stall_tick(win: Option<(u64, u64)>, sent: u64, now: u64, start: u64, speaker_rtp: Option<u64>) -> (bool, (u64, u64)) {
-    let Some((s0, ws)) = win else { return (false, (sent, now)) };
-    if ws < start {
-        return (false, (sent, now));
-    }
-    if now.saturating_sub(ws) < STALL_MS / 2 {
-        return (false, (s0, ws));
-    }
-    (sent == s0 && speaker_rtp.is_none_or(|at| at > ws), (sent, now))
 }
 
 pub fn slot_start(ep_grant: Option<u64>, clock: Option<(Option<u64>, u64)>, ready: u64) -> Option<u64> {
@@ -191,7 +187,7 @@ pub fn slot_start(ep_grant: Option<u64>, clock: Option<(Option<u64>, u64)>, read
     (ep_grant.is_some() && grant_no == ep_grant).then(|| ready.max(granted_wall))
 }
 
-pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, ready: u64) -> Option<(u64, Option<Arc<Episode>>)> {
+pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, _user: &str, ready: u64) -> Option<(u64, Option<Arc<Episode>>)> {
     let s = super::sfu()?;
     if row.paused.load(Ordering::Acquire) {
         return None;

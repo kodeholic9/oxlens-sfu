@@ -51,7 +51,7 @@ pub fn answer(r: Reply) -> Result<BotCommandRes, Failure> {
 
 pub async fn command(bus: &Bus, sup: &Supervisor, room: &str, caller: &str, req: BotCommandReq) -> Result<BotCommandRes, Failure> {
     let node = super::locate(bus, room)?.node;
-    let detail: GetRoomRes = serde_json::from_value(super::get(bus, room, caller, false).await?).map_err(|_| Code::SfuError.failure())?;
+    let detail: GetRoomRes = serde_json::from_value(super::get(bus, room, Some(caller), true, false).await?).map_err(|_| Code::SfuError.failure())?;
     if let Err(c) = judge(&detail) {
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-COMMAND", room = %room, user = %caller, code = c.num(), "bot command refused");
         return Err(c.failure());
@@ -152,7 +152,7 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
         return Err(plain(Code::InvalidPayload.failure().with_message("user_id")));
     };
     let params = params.map_err(plain)?;
-    let got = super::get(&hub.bus, room, caller, false).await.map_err(plain)?;
+    let got = super::get(&hub.bus, room, Some(caller), true, false).await.map_err(plain)?;
     let detail: GetRoomRes = serde_json::from_value(got).map_err(|_| plain(Code::SfuError.failure()))?;
     if let Err(r) = probe_judge(&detail, bot_signed, target) {
         let f = r.failure();
