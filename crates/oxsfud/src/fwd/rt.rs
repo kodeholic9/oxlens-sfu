@@ -354,6 +354,7 @@ struct TcpIn {
     id: u64,
     opened: Instant,
     tr: Option<Arc<Transport>>,
+    peer: SocketAddr,
 }
 
 struct RecvState {
@@ -389,13 +390,13 @@ fn recv_loop(m: Arc<Media>, mut poll: Poll, recv: Arc<UdpSocket>, listener: Opti
                 UDP => {
                     while let Ok((n, from)) = msock.recv_from(&mut buf) {
                         let at = mono_us();
-                        datagram(&m, &mut st, &buf[..n], PathKey::Udp(from), at, None);
+                        datagram(&m, &mut st, &buf[..n], PathKey::Udp(from), from, at, None);
                     }
                 }
                 WAKE => {}
                 LISTEN => {
                     if let Some(l) = listener.as_ref() {
-                        while let Ok((s, _)) = l.accept() {
+                        while let Ok((s, peer)) = l.accept() {
                             let tok = Token(next_tok);
                             next_tok += 1;
                             let id = tok.0 as u64;
@@ -410,7 +411,7 @@ fn recv_loop(m: Arc<Media>, mut poll: Poll, recv: Arc<UdpSocket>, listener: Opti
                             if let Ok(mut g) = m.tcp.lock() {
                                 g.insert(id, Arc::new(TcpOut { stream: Mutex::new(ws), pending: Mutex::new(Vec::new()), open: AtomicBool::new(true) }));
                             }
-                            conns.insert(tok, TcpIn { stream: rs, de: tcp::Deframer::default(), id, opened: Instant::now(), tr: None });
+                            conns.insert(tok, TcpIn { stream: rs, de: tcp::Deframer::default(), id, opened: Instant::now(), tr: None, peer });
                         }
                     }
                 }
@@ -438,7 +439,7 @@ fn recv_loop(m: Arc<Media>, mut poll: Poll, recv: Arc<UdpSocket>, listener: Opti
                                 crate::ops::drop_count("oversize");
                                 continue;
                             }
-                            if let Some(tr) = datagram(&m, &mut st, &f, PathKey::Tcp(id), at, c.tr.as_ref()) {
+                            if let Some(tr) = datagram(&m, &mut st, &f, PathKey::Tcp(id), c.peer, at, c.tr.as_ref()) {
                                 c.tr = Some(tr);
                             }
                         }
@@ -503,7 +504,7 @@ fn reply(m: &Media, key: PathKey, data: &[u8]) {
     }
 }
 
-fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, at_us: u64, known: Option<&Arc<Transport>>) -> Option<Arc<Transport>> {
+fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, from: SocketAddr, at_us: u64, known: Option<&Arc<Transport>>) -> Option<Arc<Transport>> {
     let &b0 = data.first()?;
     match b0 {
         0..=3 => {
@@ -535,8 +536,7 @@ fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, at_us: u64
                 crate::ops::ufrag_promoted(&tr, &parsed.local_ufrag);
             }
             if parsed.use_candidate {
-                let changed = tr.path.load_full().map(|p| *p != key).unwrap_or(true);
-                tr.path.store(Some(Arc::new(key)));
+                let changed = tr.set_path(key);
                 let dwell = now.saturating_sub(tr.state_since.load(Ordering::Acquire));
                 let was = tr.set_state(PeerState::Alive, now);
                 if fresh || changed || was.is_some() {
@@ -553,10 +553,6 @@ fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, at_us: u64
                     crate::ops::media::ready_owed(&tr);
                 }
             }
-            let from = match key {
-                PathKey::Udp(a) => a,
-                PathKey::Tcp(_) => m.local,
-            };
             reply(m, key, &stun::success(&parsed.txid, from, &pwd));
             Some(tr)
         }

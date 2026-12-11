@@ -76,7 +76,15 @@ fn fill(d: &[u8], buf: &mut [u8]) -> webrtc_util::Result<usize> {
 }
 
 pub fn certificate() -> Result<(dtls::crypto::Certificate, String), String> {
-    let c = dtls::crypto::Certificate::generate_self_signed(vec!["oxsfud".to_string()]).map_err(|e| e.to_string())?;
+    let mut params = rcgen::CertificateParams::new(vec![super::stun::SOFTWARE.to_string()]).map_err(|e| e.to_string())?;
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(rcgen::DnType::CommonName, super::stun::SOFTWARE);
+    let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+    let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
+    let c = dtls::crypto::Certificate {
+        certificate: vec![cert.der().to_owned()],
+        private_key: dtls::crypto::CryptoPrivateKey::try_from(&key).map_err(|e| e.to_string())?,
+    };
     let der = c.certificate.first().map(|d| d.as_ref().to_vec()).unwrap_or_default();
     Ok((c, super::fingerprint_hex(&der)))
 }
@@ -97,6 +105,12 @@ pub async fn run(tr: Arc<Transport>, cert: dtls::crypto::Certificate, local: Soc
     let Some(rx) = tr.dtls_rx.lock().ok().and_then(|mut g| g.take()) else { return };
     let io = Arc::new(Io { tr: tr.clone(), rx: AMutex::new(rx), local });
     let mut stop = tr.stop.subscribe();
+    if tr.path.load().is_none() {
+        tokio::select! {
+            _ = tr.path_set.notified() => {}
+            _ = stop.changed() => return,
+        }
+    }
     let hs = tokio::time::timeout(Duration::from_secs(super::DTLS_HANDSHAKE_SECS), dtls::conn::DTLSConn::new(io, config(cert), false, None));
     let conn = tokio::select! {
         r = hs => match r {

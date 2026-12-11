@@ -114,7 +114,11 @@ fn gates() {
     let now = common::now_ms();
     let tables: Vec<Arc<crate::sub::Table>> = s.tables.map.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
     for t in tables {
-        for (room, held) in t.gate_timeouts(now) {
+        let crate::sub::GateRelease { released, became } = t.gate_timeouts(now);
+        for (tid, _) in became {
+            super::transition("SUB", &tid, "SV-STATE-SUBSCRIBE-STATE", "Created", "Active", "t_gate", &[("user", &t.conn.user)]);
+        }
+        for (room, held) in released {
             tracing::warn!(
                 kind = "diag",
                 spec = "CP-TIMER-T-GATE",

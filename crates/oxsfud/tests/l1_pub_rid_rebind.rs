@@ -88,3 +88,28 @@ fn a_reused_simulcast_sender_binds_without_rid_to_the_new_publish_on_the_same_mi
     assert!(Arc::ptr_eq(&rx, &nh) && nh.is_rtx(h_rtx), "C-sym-RULE-PUB-RID-TO-SPATIAL-1③ the repair SSRC is the new h's RTX");
     assert_eq!(second.physical().len(), 2, "S-sym-IMPL-PUB-ADD-2 the rebind makes one physical per layer — no orphan, no duplicate");
 }
+
+#[test]
+fn a_new_ssrc_on_a_learned_layer_rebinds_that_layer() {
+    let _g = serial();
+    let r = room(&tag("prn"));
+    let u = subscriber(&tag("prn-u"));
+    enter(&u.p, &r);
+    oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
+    let tr = u.p.publish.clone();
+    tr.ext_ids.store(Arc::new(ExtIds { mid: MID, rid: RID, repair_rid: RRID, ..ExtIds::default() }));
+    let (old, new, low) = (0x7a7a_0001u32, 0x7a7a_0002u32, 0x7a7a_0005u32);
+    let st = publish_sim(&u, &r.id);
+    let t1 = rtp(&tr, old, &[(MID, "1"), (RID, "h")]).expect("stand check — the first ssrc learns layer h");
+    let tl = rtp(&tr, low, &[(MID, "1"), (RID, "l")]).expect("stand check — layer l");
+    let t2 = rtp(&tr, new, &[(MID, "1"), (RID, "h")]).expect("정:IMPL-PUB-ACCEPT a new ssrc on layer h is accepted");
+    assert!(!Arc::ptr_eq(&t1, &t2) && t2.ssrc == new && t2.rid == t1.rid && Arc::ptr_eq(&t2.stream, &st), "정:IMPL-PUB-ACCEPT 「새 SSRC 가 같은 칸을 배우면 바꾼다」 — layer h is rebound to the new ssrc");
+    assert!(!t2.is_rtx(new), "정:IMPL-PUB-ACCEPT the new ssrc is the layer's original — not read as RTX (its first two payload bytes would be stripped)");
+    let ing = tr.ingress.load();
+    assert!(ing.get(&new).is_some_and(|t| Arc::ptr_eq(t, &t2)) && !ing.contains_key(&old), "정:IMPL-PUB-ACCEPT the ingress index moves to the new ssrc");
+    let layers: Vec<(u32, Option<u8>)> = st.physical().iter().map(|t| (t.ssrc, t.rid)).collect();
+    assert!(layers.len() == 2 && layers.contains(&(new, t1.rid)) && layers.contains(&(low, tl.rid)), "정:IMPL-PUB-ACCEPT one physical per layer — the other layer is untouched: {layers:x?}");
+    let bound: Vec<u32> = tr.bound.lock().expect("bound").iter().filter(|b| b.mid == "1" && !b.repair).map(|b| b.ssrc).collect();
+    assert!(bound.contains(&new) && !bound.contains(&old), "연:RULE-PUB-RID-TO-SPATIAL the binding (mid · layer · original) holds one ssrc: {bound:x?}");
+    assert!(rtp(&tr, new, &[]).is_some_and(|t| Arc::ptr_eq(&t, &t2)), "stand check — later packets of the new ssrc land on the rebound layer");
+}

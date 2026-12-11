@@ -136,3 +136,22 @@ fn a_pt_mismatch_is_surfaced_once_per_track_and_not_healed() {
     let fine = mismatch_lines(|| feed(&wt, w.pt, 10));
     assert!(fine.is_empty(), "S-sym-IMPL-PUB-ACCEPT-1 a track that sends its declared PT leaves no line (control): {fine:?}");
 }
+
+#[test]
+fn the_pt_latch_is_per_track_not_per_layer() {
+    let _g = serial();
+    let r = create(&tag("ptl"));
+    let a = subscriber(&tag("ptl-a"));
+    enter(&a.p, &r);
+    let (v, vt) = published(&a.p, &r.id, Kind::Video, Duplex::Full);
+    let other_layer = PubTrack::new(v.clone(), v.ssrc + 100, None, Some(2), &a.p.publish);
+    v.tracks.lock().expect("tracks").push(other_layer.clone());
+    let wrong = if v.pt == 120 { 121 } else { 120 };
+    let first = mismatch_lines(|| feed(&vt, wrong, 3));
+    let second = mismatch_lines(|| feed(&other_layer, wrong, 3));
+    assert_eq!(
+        (first.len(), second.len()),
+        (1, 0),
+        "정:IMPL-PUB-ACCEPT [PT:MISMATCH] 트랙당 1회 latch — another uplink stream (layer) of the same track leaves no second line: {first:?} {second:?}"
+    );
+}

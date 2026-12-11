@@ -2,7 +2,7 @@
 // spec: v1.6 · 정:IMPL-TRK-FROM-PUB · 정:IMPL-TRK-CODEC-REGISTRY · 연:RULE-TRK-PUB-TO-TRACK · 연:RULE-TRK-SLOT-LIFE · 연:RULE-ROOM-MEDIA-CODECS · 연:TRK.type.TrackEntry · 정:CAND-PUB-H264-PROFILE · 정:CAND-PUB-CODEC-REGISTRY-PLACE · 연:RULE-TRK-FIELDS-BY-TYPE · 연:RULE-TRK-FOUR-PATHS · 연:PUB.op.PUBLISH_TRACKS · model: claude-opus-5-5
 //! 트랙 — 코덱 등록부(VP8 · H264 · 키프레임 판정기가 있는 것만) · 슬롯 트랙 둘(방과 수명) · 발행에서 파생하는 개인 트랙 목록(`muted` 포함).
 
-use oxsig::msg::{Kind, MediaCodecs, PublishTrack, TrackEntry, TrackEntryType};
+use oxsig::msg::{Duplex, Kind, MediaCodecs, PublishTrack, TrackEntry, TrackEntryType};
 
 use crate::r#pub::PubStream;
 
@@ -21,6 +21,17 @@ pub fn item_misfit(t: &PublishTrack) -> Option<&'static str> {
         (Kind::Audio, _, Some(true)) => Some("simulcast"),
         _ => None,
     }
+}
+
+pub fn item_shape(t: &PublishTrack) -> Option<&'static str> {
+    let simulcast = t.simulcast.unwrap_or(false);
+    if simulcast && t.duplex == Some(Duplex::Half) {
+        return Some("simulcast");
+    }
+    if simulcast != (t.ssrc == 0) {
+        return Some("ssrc");
+    }
+    None
 }
 
 pub fn ssrc_collision(tracks: &[PublishTrack], down: &std::collections::BTreeSet<u32>) -> Option<u32> {

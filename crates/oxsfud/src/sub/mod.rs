@@ -21,6 +21,7 @@ pub const SUB_2PC: usize = 128;
 pub const FULL_AUDIO: usize = 25;
 pub const FULL_VIDEO: usize = 25;
 pub const T_GATE_MS: u64 = 5_000;
+pub const PRIORITY_DEFAULT: u8 = 128;
 pub const VOICE_DELAY_MS: u64 = 200;
 pub const VOICE_GAP_MS: u64 = 100;
 pub const VOICE_HOLD_MS: u64 = 1_000;
@@ -142,6 +143,35 @@ impl Row {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pref {
+    pub priority: u8,
+    pub paused: bool,
+    pub spatial: u8,
+    pub temporal: u8,
+}
+
+impl Default for Pref {
+    fn default() -> Pref {
+        Pref { priority: PRIORITY_DEFAULT, paused: false, spatial: crate::fwd::LAYER_TOP, temporal: crate::sim::temporal::TL_NONE }
+    }
+}
+
+impl Pref {
+    pub fn put(&self, row: &DownRow) {
+        row.priority.store(self.priority, Ordering::Release);
+        row.paused.store(self.paused, Ordering::Release);
+        row.cap.store(self.spatial, Ordering::Release);
+        row.t_cap.store(self.temporal, Ordering::Release);
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct GateRelease {
+    pub released: Vec<(String, u64)>,
+    pub became: Vec<(String, String)>,
+}
+
 #[derive(Clone)]
 pub struct Change {
     pub down: Arc<DownRow>,
@@ -174,7 +204,7 @@ pub struct State {
     pub gates: HashMap<String, (Arc<AtomicBool>, u64, bool)>,
     pub ready_at: HashMap<String, u64>,
     pub seeded: bool,
-    pub prefs: HashMap<String, (u8, bool)>,
+    pub prefs: HashMap<String, Pref>,
     pub unplaced: BTreeSet<String>,
 }
 
@@ -433,7 +463,9 @@ impl Table {
 
     fn load(s: &mut State, i: usize, c: &Cand, rev: u64, now: u64, out: &mut Vec<Change>) {
         let gate = if c.class == Class::Full && c.kind == Kind::Video { Some(Self::gate(s, &c.room, now)) } else { None };
+        let pref = s.prefs.get(&c.track_id).copied().unwrap_or_default();
         let r = &mut s.rows[i];
+        pref.put(&r.down);
         let old = r.track.replace((c.track_id.clone(), c.room.clone()));
         let was = r.state;
         r.since = rev;
@@ -690,8 +722,25 @@ impl Table {
             s.arev = rev;
             out.changed = true;
         }
-        out.changes = ch;
+        out.changes = one_per_row(ch);
         out
+    }
+
+    fn ack_to(s: &mut State, acked: &AtomicU64, to: u64) -> Vec<(String, String)> {
+        if to > acked.load(Ordering::Acquire) {
+            acked.store(to, Ordering::Release);
+        }
+        let acked = acked.load(Ordering::Acquire);
+        let mut became = Vec::new();
+        for r in s.rows.iter_mut() {
+            if r.state == SubState::Created && r.since <= acked
+                && let Some(t) = &r.track
+            {
+                r.state = SubState::Active;
+                became.push(t.clone());
+            }
+        }
+        became
     }
 
     pub fn ready(&self, room: &str, arev: u64, now: u64) -> (bool, Vec<(String, String)>) {
@@ -700,23 +749,11 @@ impl Table {
         if first {
             s.ready_at.insert(room.to_string(), now);
         }
-        if let Some(g) = s.gates.get(room) {
+        for g in s.gates.values() {
             g.0.store(true, Ordering::Release);
         }
-        let ack = s.arev.min(arev);
-        if ack > self.acked.load(Ordering::Acquire) {
-            self.acked.store(ack, Ordering::Release);
-        }
-        let mut became = Vec::new();
-        let acked = self.acked.load(Ordering::Acquire);
-        for r in s.rows.iter_mut() {
-            if r.state == SubState::Created && r.track.is_some() && r.since <= acked {
-                r.state = SubState::Active;
-                if let Some(t) = &r.track {
-                    became.push(t.clone());
-                }
-            }
-        }
+        let to = s.arev.min(arev);
+        let became = Self::ack_to(&mut s, &self.acked, to);
         (first, became)
     }
 
@@ -724,36 +761,60 @@ impl Table {
         self.st.lock().ok().and_then(|s| s.ready_at.get(room).copied())
     }
 
-    pub fn gate_timeouts(&self, now: u64) -> Vec<(String, u64)> {
-        let Ok(mut s) = self.st.lock() else { return Vec::new() };
+    pub fn gate_timeouts(&self, now: u64) -> GateRelease {
+        let Ok(mut s) = self.st.lock() else { return GateRelease::default() };
         let mut out = Vec::new();
+        let mut released = false;
         for (room, (g, since, latched)) in s.gates.iter_mut() {
             if !g.load(Ordering::Acquire) && now.saturating_sub(*since) >= T_GATE_MS {
                 g.store(true, Ordering::Release);
+                released = true;
                 if !*latched {
                     let _ = std::mem::replace(latched, true);
                     out.push((room.clone(), now.saturating_sub(*since)));
                 }
             }
         }
-        out
+        let became = if released {
+            let to = s.arev;
+            Self::ack_to(&mut s, &self.acked, to)
+        } else {
+            Vec::new()
+        };
+        GateRelease { released: out, became }
     }
 
     pub fn pref(&self, track: &str) -> (u8, bool) {
-        self.st.lock().ok().and_then(|s| s.prefs.get(track).copied()).unwrap_or((0, false))
+        let p = self.st.lock().ok().and_then(|s| s.prefs.get(track).copied()).unwrap_or_default();
+        (p.priority, p.paused)
+    }
+
+    pub fn layer_pref(&self, track: &str) -> Pref {
+        self.st.lock().ok().and_then(|s| s.prefs.get(track).copied()).unwrap_or_default()
     }
 
     pub fn set_pref(&self, track: &str, priority: Option<u8>, paused: Option<bool>) -> bool {
         let Ok(mut s) = self.st.lock() else { return false };
-        let e = s.prefs.entry(track.to_string()).or_insert((0, false));
+        let e = s.prefs.entry(track.to_string()).or_default();
         let before = *e;
         if let Some(p) = priority {
-            e.0 = p;
+            e.priority = p;
         }
         if let Some(p) = paused {
-            e.1 = p;
+            e.paused = p;
         }
-        before != *e
+        (before.priority, before.paused) != (e.priority, e.paused)
+    }
+
+    pub fn set_caps(&self, track: &str, spatial: Option<u8>, temporal: Option<u8>) {
+        let Ok(mut s) = self.st.lock() else { return };
+        let e = s.prefs.entry(track.to_string()).or_default();
+        if let Some(sp) = spatial {
+            e.spatial = sp.min(crate::fwd::LAYER_TOP);
+        }
+        if let Some(t) = temporal {
+            e.temporal = t.min(crate::sim::temporal::TL_TOP);
+        }
     }
 
     pub fn row_of_track(&self, track: &str) -> Option<Arc<DownRow>> {
@@ -766,6 +827,20 @@ impl Table {
             s.ready_at.remove(room);
         }
     }
+}
+
+pub fn one_per_row(ch: Vec<Change>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::with_capacity(ch.len());
+    for c in ch {
+        match out.iter_mut().find(|x| Arc::ptr_eq(&x.down, &c.down)) {
+            Some(x) => {
+                x.new = c.new;
+                x.rev = c.rev;
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn ext_table(m: &[ExtMap]) -> ExtTable {
@@ -963,10 +1038,15 @@ mod tests {
         t.sync(&[vid("v", "H264", 0)], 1_000);
         let g = t.rows()[0].gate.load_full().expect("video row has a gate");
         assert!(!g.load(Ordering::Acquire));
-        assert!(t.gate_timeouts(1_000 + T_GATE_MS - 1).is_empty(), "정:IMPL-SUB-READY-GATE not before T-gate");
-        assert_eq!(t.gate_timeouts(1_000 + T_GATE_MS), vec![("r".to_string(), T_GATE_MS)], "정:IMPL-SUB-READY-GATE released at T-gate");
+        let row = t.rows()[0].clone();
+        assert!(t.gate_timeouts(1_000 + T_GATE_MS - 1).released.is_empty(), "정:IMPL-SUB-READY-GATE not before T-gate");
+        assert!(!row.open(), "연:RULE-SUB-EGRESS-ACKED the row stays shut before T-gate");
+        let GateRelease { released, became } = t.gate_timeouts(1_000 + T_GATE_MS);
+        assert_eq!(released, vec![("r".to_string(), T_GATE_MS)], "정:IMPL-SUB-READY-GATE released at T-gate");
         assert!(g.load(Ordering::Acquire), "정:IMPL-SUB-READY-GATE gate open without READY");
-        assert!(t.gate_timeouts(1_000 + 2 * T_GATE_MS).is_empty(), "정:IMPL-SUB-READY-GATE observed once");
+        assert!(row.open(), "연:RULE-SUB-TGATE the safety net also confirms the turn — the row flows after T-gate");
+        assert_eq!(became, vec![("v".to_string(), "r".to_string())], "정:RULE-SUB-STATE the row confirmed by T-gate becomes Active");
+        assert!(t.gate_timeouts(1_000 + 2 * T_GATE_MS).released.is_empty(), "정:IMPL-SUB-READY-GATE observed once");
     }
 
     #[test]
@@ -1080,7 +1160,9 @@ mod tests {
         t.sync(&c, 1);
         c.push(cand("hot", "r", Kind::Video, Class::Full, 5));
         let o = t.sync(&c, 2);
-        assert_eq!(o.changes.len(), 2);
+        assert_eq!(o.changes.len(), 1, "정:IMPL-SUB-TABLE one row command per row per turn — the emptied row reloaded in the same turn is one change");
+        let ch = &o.changes[0];
+        assert!(ch.old.is_some() && ch.new.as_ref().map(|n| n.0.as_str()) == Some("hot"), "정:IMPL-SUB-TABLE the one change carries the evicted track out and the new track in");
         let snap = t.snapshot("e");
         assert_eq!(snap.mlines.len(), FULL_VIDEO);
         assert!(snap.mlines.iter().any(|m| m.track_id.as_deref() == Some("hot")));

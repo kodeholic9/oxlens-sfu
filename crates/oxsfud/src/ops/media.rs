@@ -325,6 +325,9 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                 if let Some(field) = crate::trk::item_misfit(&t) {
                     return Err(Code::InvalidPayload.failure().with_message(field));
                 }
+                if let Some(field) = crate::trk::item_shape(&t) {
+                    return Err(Code::MissingField.failure().with_message(field));
+                }
                 if t.simulcast.unwrap_or(false) && rid_extmap_id.is_none() {
                     return Err(Code::MissingField.failure().with_message("rid_extmap_id"));
                 }
@@ -337,14 +340,16 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                 return Err(Code::SsrcCollision.failure().with_details(json!({ "ssrc": ssrc })));
             }
             for t in &tracks {
-                if t.kind != Kind::Video {
-                    continue;
-                }
-                let Some(name) = t.codec.as_deref().and_then(crate::trk::canonical_video) else {
+                if t.kind == Kind::Video && t.codec.as_deref().and_then(crate::trk::canonical_video).is_none() {
                     return Err(crate::trk::codec_required(Kind::Video));
-                };
-                if !crate::trk::matches_room(Kind::Video, Some(name), t.fmtp.as_deref(), &room.media_codecs) {
-                    return Err(crate::trk::mismatch(Kind::Video, &room.media_codecs));
+                }
+                if !crate::trk::matches_room(t.kind, t.codec.as_deref(), t.fmtp.as_deref(), &room.media_codecs) {
+                    return Err(crate::trk::mismatch(t.kind, &room.media_codecs));
+                }
+            }
+            for (t, prev) in tracks.iter().zip(&again) {
+                if let Some(st) = prev {
+                    duplex_refusal(&peer, &room.id, st, t.duplex.unwrap_or(Duplex::Full))?;
                 }
             }
             let tr = peer.publish.clone();
@@ -367,7 +372,9 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
             for (t, prev) in tracks.iter().zip(&again) {
                 let duplex = t.duplex.unwrap_or(Duplex::Full);
                 if let Some(st) = prev {
-                    set_duplex_of(c, &peer, &room, st, duplex)?;
+                    if st.duplex() != duplex {
+                        apply_duplex(c, &room, st, duplex);
+                    }
                     added.push(AddedTrack { mid: st.mid.clone(), track_id: st.track_id.clone() });
                     continue;
                 }
@@ -493,6 +500,9 @@ fn unpublish(c: &Ctx, room_id: &str, join_id: &str, ids: &[String]) -> Result<Va
     for id in ids {
         list.push(ctx.find(id).ok_or_else(|| Code::TrackNotFound.failure().with_details(json!({ "track_id": id })))?);
     }
+    for st in &list {
+        named_track_room(&peer, st, room_id)?;
+    }
     remove_streams(&peer, &list);
     ok(&PublishTracksRes::Remove {})
 }
@@ -592,7 +602,11 @@ pub fn subscribe_layer(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     let Some(t) = s.table(&peer) else { return ok(&Empty {}) };
     let mut resync = false;
     for x in &req.targets {
-        if s.stream(&x.track_id).is_some() && t.set_pref(&x.track_id, x.priority, x.paused) {
+        if s.stream(&x.track_id).is_none() {
+            continue;
+        }
+        t.set_caps(&x.track_id, x.spatial, x.temporal);
+        if t.set_pref(&x.track_id, x.priority, x.paused) {
             resync = true;
         }
     }
@@ -601,9 +615,6 @@ pub fn subscribe_layer(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     }
     for x in &req.targets {
         let Some(st) = s.stream(&x.track_id) else { continue };
-        if !st.simulcast {
-            continue;
-        }
         let (Some(row), Some(any)) = (t.row_of_track(&x.track_id), st.physical().into_iter().next()) else { continue };
         crate::sim::subscribe_layer(&row, &any, x.spatial, x.temporal, x.paused, x.priority);
     }
@@ -624,6 +635,7 @@ pub fn track_set(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         _ => return Err(Code::MissingField.failure().with_message("track_id/ssrc")),
     }
     .ok_or_else(|| Code::TrackNotFound.failure())?;
+    named_track_room(&peer, &st, &req.room_id)?;
     if let Some(m) = req.muted {
         if st.is_half() {
             return Err(Code::TrackOpUnsupported.failure().with_message("muted on half"));
@@ -651,20 +663,33 @@ pub fn track_set(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         return ok(&TrackSetRes { ssrc: st.ssrc, muted: Some(m), duplex: None, noop: None });
     }
     let d = req.duplex.unwrap_or(Duplex::Full);
-    let noop = set_duplex_of(c, &peer, &room, &st, d)?;
+    let noop = duplex_refusal(&peer, &room.id, &st, d)?;
+    if !noop {
+        apply_duplex(c, &room, &st, d);
+    }
     ok(&TrackSetRes { ssrc: st.ssrc, muted: None, duplex: Some(d), noop: noop.then_some(true) })
 }
 
-fn set_duplex_of(c: &Ctx, peer: &Peer, room: &Arc<Room>, st: &Arc<PubStream>, d: Duplex) -> Result<bool, Failure> {
+pub fn named_track_room(peer: &Peer, st: &PubStream, room_id: &str) -> Result<(), Failure> {
+    let at = st.room.load();
+    let flows = st.is_half() && crate::aff::pub_room(peer).as_deref() == Some(room_id);
+    if at.is_empty() || at.as_str() == room_id || flows { Ok(()) } else { Err(Code::NotInRoom.failure()) }
+}
+
+pub fn duplex_refusal(peer: &Peer, room_id: &str, st: &PubStream, d: Duplex) -> Result<bool, Failure> {
+    if d == Duplex::Full && crate::aff::pub_room(peer).as_deref() != Some(room_id) {
+        return Err(Code::NotPubRoom.failure());
+    }
     if st.duplex() == d {
         return Ok(true);
     }
     if st.simulcast {
         return Err(Code::TrackOpUnsupported.failure().with_message("simulcast duplex"));
     }
-    if d == Duplex::Full && crate::aff::pub_room(peer).as_deref() != Some(room.id.as_str()) {
-        return Err(Code::NotPubRoom.failure());
-    }
+    Ok(false)
+}
+
+fn apply_duplex(c: &Ctx, room: &Arc<Room>, st: &Arc<PubStream>, d: Duplex) {
     if d == Duplex::Full {
         half_away_floor(&c.user, &room.id);
         st.room.store(Arc::new(room.id.clone()));
@@ -679,7 +704,6 @@ fn set_duplex_of(c: &Ctx, peer: &Peer, room: &Arc<Room>, st: &Arc<PubStream>, d:
             crate::rtcp::pli_burst(&t);
         }
     }
-    Ok(false)
 }
 
 pub fn ice_restart(c: &Ctx, body: &Value) -> Result<Value, Failure> {

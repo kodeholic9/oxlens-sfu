@@ -99,7 +99,7 @@ impl DownRow {
             auto_cap: AtomicU8::new(LAYER_TOP),
             pending_pli_at: AtomicU64::new(0),
             paused: AtomicBool::new(false),
-            priority: AtomicU8::new(0),
+            priority: AtomicU8::new(crate::sub::PRIORITY_DEFAULT),
             last_ep: AtomicU64::new(0),
             applied: AtomicU64::new(0),
             src_track: ArcSwapOption::empty(),

@@ -87,6 +87,7 @@ pub struct Transport {
     pub source_tag: bool,
     pub creds: Mutex<Creds>,
     pub path: ArcSwapOption<PathKey>,
+    pub path_set: tokio::sync::Notify,
     pub pairs: Mutex<Vec<Pair>>,
     state: AtomicU8,
     pub suspect_since: AtomicU64,
@@ -140,6 +141,7 @@ impl Transport {
             source_tag,
             creds: Mutex::new(Creds::new()),
             path: ArcSwapOption::empty(),
+            path_set: tokio::sync::Notify::new(),
             pairs: Mutex::new(Vec::new()),
             state: AtomicU8::new(0),
             suspect_since: AtomicU64::new(0),
@@ -192,6 +194,13 @@ impl Transport {
 
     pub fn cred(&self) -> Cred {
         self.creds.lock().map(|c| c.active.clone()).unwrap_or_else(|_| Cred::fresh())
+    }
+
+    pub fn set_path(&self, key: PathKey) -> bool {
+        let changed = self.path.load_full().map(|p| *p != key).unwrap_or(true);
+        self.path.store(Some(Arc::new(key)));
+        self.path_set.notify_one();
+        changed
     }
 
     pub fn touch_pair(&self, key: PathKey, now: u64) {

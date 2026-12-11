@@ -42,6 +42,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 oxmesh = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

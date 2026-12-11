@@ -214,6 +214,11 @@ pub fn request(row: &DownRow, any: &PubTrack) {
 }
 
 pub fn reset(row: &DownRow, now: u64) {
+    row.auto_cap.store(LAYER_TOP, Ordering::Release);
+    if let Ok(mut s) = row.conn.rtc.sim.lock() {
+        s.allocated.remove(&(row as *const DownRow as usize));
+        s.priced.clear();
+    }
     put(row, LayerState { layer: LAYER_PAUSE, target: want(row), since: now });
     row.t_auto.store(temporal::TL_TOP, Ordering::Release);
     row.tsel.store(temporal::TemporalSel::default().pack(), Ordering::Release);
@@ -455,6 +460,10 @@ fn shape(cands: &[Candidate]) -> Vec<u64> {
     cands.iter().flat_map(|c| c.points.iter().map(|p| c.id.wrapping_mul(16).wrapping_add((p.layer + 1) as u64))).collect()
 }
 
+pub fn weight(row: &DownRow) -> u8 {
+    row.priority.load(Ordering::Acquire)
+}
+
 fn candidates(s: &ConnSim, sim: &Rows, fixed: &Rows, now_ms: u64) -> Vec<Candidate> {
     let mut out = Vec::with_capacity(sim.len() + fixed.len());
     for (r, t) in sim {
@@ -473,11 +482,11 @@ fn candidates(s: &ConnSim, sim: &Rows, fixed: &Rows, now_ms: u64) -> Vec<Candida
         } else {
             current_point(&points, now_s, r.t_auto.load(Ordering::Acquire))
         };
-        out.push(Candidate { id: key as u64, weight: 1, points, current });
+        out.push(Candidate { id: key as u64, weight: weight(r), points, current });
     }
     for (r, t) in fixed {
         let b = price(t, now_ms);
-        out.push(Candidate { id: Arc::as_ptr(r) as usize as u64, weight: 1, points: vec![Point { bitrate: b, layer: 0 }], current: None });
+        out.push(Candidate { id: Arc::as_ptr(r) as usize as u64, weight: weight(r), points: vec![Point { bitrate: b, layer: 0 }], current: None });
     }
     out
 }

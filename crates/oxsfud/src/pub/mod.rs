@@ -79,6 +79,7 @@ pub struct PubStream {
     pub tracks: Mutex<Vec<Arc<PubTrack>>>,
     pub layer_at: [AtomicU64; crate::fwd::LAYER_TOP as usize + 1],
     pub first_rtp_ms: AtomicU64,
+    pub pt_checked: AtomicBool,
     pub listed: AtomicBool,
     pub state: Mutex<PublishState>,
     pub unplaced: AtomicBool,
@@ -120,6 +121,7 @@ impl PubStream {
             tracks: Mutex::new(Vec::new()),
             layer_at: std::array::from_fn(|_| AtomicU64::new(0)),
             first_rtp_ms: AtomicU64::new(0),
+            pt_checked: AtomicBool::new(false),
             listed: AtomicBool::new(false),
             state: Mutex::new(PublishState::Created),
             unplaced: AtomicBool::new(false),
@@ -320,7 +322,6 @@ pub struct PubTrack {
     pub voice_event_ms: AtomicU64,
     pub last_keyframe_ms: AtomicU64,
     pub blocked_last_us: AtomicU64,
-    pub pt_checked: AtomicBool,
     pub transport: std::sync::Weak<Transport>,
     pub rate: Mutex<crate::sim::LayerRate>,
     pub rate_tl: Mutex<[crate::sim::LayerRate; crate::sim::strategy::TL_SLOTS]>,
@@ -349,7 +350,6 @@ impl PubTrack {
             voice_event_ms: AtomicU64::new(0),
             last_keyframe_ms: AtomicU64::new(0),
             blocked_last_us: AtomicU64::new(0),
-            pt_checked: AtomicBool::new(false),
             transport: Arc::downgrade(tr),
             rate: Mutex::new(crate::sim::LayerRate::default()),
             rate_tl: Mutex::new(Default::default()),
@@ -394,7 +394,7 @@ impl PubTrack {
         if self.stream.first_rtp_ms.compare_exchange(0, now_ms, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             crate::ops::first_rtp(&self.stream);
         }
-        if !self.pt_checked.swap(true, Ordering::AcqRel) && rtp.pt != self.stream.pt {
+        if !self.stream.pt_checked.swap(true, Ordering::AcqRel) && rtp.pt != self.stream.pt {
             tracing::warn!(
                 kind = "diag",
                 spec = "SV-IMPL-PUB-ACCEPT",
@@ -507,6 +507,14 @@ pub fn index_add(tr: &Arc<Transport>, t: &Arc<PubTrack>) {
     });
 }
 
+pub fn index_drop_track(tr: &Arc<Transport>, t: &Arc<PubTrack>) {
+    tr.ingress.rcu(|m| {
+        let mut n = (**m).clone();
+        n.retain(|_, x| !Arc::ptr_eq(x, t));
+        n
+    });
+}
+
 pub fn index_remove(tr: &Arc<Transport>, stream: &Arc<PubStream>) {
     tr.ingress.rcu(|m| {
         let mut n = (**m).clone();
@@ -573,12 +581,21 @@ pub fn learn(tr: &Arc<Transport>, rtp: &Rtp<'_>) -> Option<Arc<PubTrack>> {
         remember(tr, bound);
         return Some(base);
     }
-    if let Some(t) = stream.physical().into_iter().find(|t| t.rid == Some(sp)) {
-        return Some(t);
+    let held = stream.physical().into_iter().find(|t| t.rid == Some(sp));
+    if let Some(t) = &held
+        && t.ssrc == rtp.ssrc
+    {
+        return Some(t.clone());
     }
     let t = PubTrack::new(stream.clone(), rtp.ssrc, None, Some(sp), tr);
     if let Ok(mut g) = stream.tracks.lock() {
+        if let Some(old) = &held {
+            g.retain(|x| !Arc::ptr_eq(x, old));
+        }
         g.push(t.clone());
+    }
+    if let Some(old) = &held {
+        index_drop_track(tr, old);
     }
     index_add(tr, &t);
     remember(tr, bound);
