@@ -215,21 +215,25 @@ fn pli_for_half_duplex_video_is_sent_only_while_bound() {
 #[test]
 fn rtp_observation_is_recorded_only_under_the_grant_that_admitted_it() {
     use oxsfud::ops::floor::obs_recorded;
-    assert!(obs_recorded(2, 2), "정:IMPL-FLR-RTP-OBSERVE packet admitted under the current grant feeds its clock");
-    assert!(!obs_recorded(1, 2), "정:IMPL-FLR-RTP-OBSERVE S-sym-IMPL-FLR-RTP-OBSERVE-4 the previous speaker's packet between the judgment and its execution does not feed the new grant's clock");
-    assert!(!obs_recorded(0, 0), "정:IMPL-FLR-RTP-OBSERVE a release episode carries no grant");
+    assert!(obs_recorded(Some(2), Some(2)), "정:IMPL-FLR-RTP-OBSERVE packet admitted under the current grant feeds its clock");
+    assert!(obs_recorded(Some(0), Some(0)), "정:IMPL-FLR-RTP-OBSERVE the first grant is number 0 — its packets feed its clock");
+    assert!(!obs_recorded(Some(1), Some(2)), "정:IMPL-FLR-RTP-OBSERVE S-sym-IMPL-FLR-RTP-OBSERVE-4 the previous speaker's packet between the judgment and its execution does not feed the new grant's clock");
+    assert!(!obs_recorded(None, None), "정:IMPL-FLR-RTP-OBSERVE a release episode carries no grant");
     let fan = SlotFan::new(true);
-    fan.bind(who("a"), 7);
+    assert_eq!(fan.ep.load().grant, None, "정:IMPL-FLR-RTP-OBSERVE the slot before any grant carries no grant");
+    fan.bind(who("a"), 0);
     let ep = fan.admit("a").expect("a passes");
-    assert_eq!(ep.grant, 7, "정:IMPL-FLR-RTP-OBSERVE the episode carries the grant number of its bind");
+    assert_eq!(ep.grant, Some(0), "정:IMPL-FLR-RTP-OBSERVE the episode carries the grant number of its bind — 0 is a grant");
+    fan.bind(who("a"), 7);
+    assert_eq!(fan.admit("a").expect("a passes").grant, Some(7), "정:IMPL-FLR-RTP-OBSERVE the episode carries the grant number of its bind");
     fan.release();
-    assert_eq!(fan.ep.load().grant, 0, "정:IMPL-FLR-RTP-OBSERVE release episode has no grant");
+    assert_eq!(fan.ep.load().grant, None, "정:IMPL-FLR-RTP-OBSERVE release episode has no grant");
 }
 
 #[test]
 fn gate_dropped_rtp_never_feeds_the_talk_clock() {
     use oxsfud::ops::floor::obs_recorded;
-    for clock in [1u64, 7, u64::MAX] {
-        assert!(!obs_recorded(0, clock), "S-sym-IMPL-FLR-RTP-OBSERVE-2 RTP dropped at the prefan gate is reported without a grant and records no first_rtp_at · last_rtp_at · clock grant {clock}");
+    for clock in [None, Some(0u64), Some(7), Some(u64::MAX)] {
+        assert!(!obs_recorded(None, clock), "S-sym-IMPL-FLR-RTP-OBSERVE-2 RTP dropped at the prefan gate is reported without a grant and records no first_rtp_at · last_rtp_at · clock grant {clock:?}");
     }
 }

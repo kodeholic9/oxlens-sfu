@@ -50,7 +50,7 @@ pub fn end_state(e: &End) -> (TalkState, Option<u8>) {
     }
     if e.labels.contains(&AWAY) {
         let returned = match e.entry {
-            "ws_pub_away" => true,
+            "ws_pub_away" | "ws_half_away" => true,
             "ws_leave" => e.why == Some("leave"),
             _ => false,
         };
@@ -101,6 +101,7 @@ mod tests {
         assert_eq!(st(&["FLR.S.G.TAKEN.rel_speaker"], "server_rx", None, true, 499), (TalkState::Short, None));
         assert_eq!(st(&["FLR.S.G.TAKEN.rel_speaker"], "server_rx", None, false, 0), (TalkState::Short, None));
         assert_eq!(st(&["FLR.S.ws.pub_away", "FLR.S.G.TAKEN.client_release"], "ws_pub_away", None, true, 900), (TalkState::Ok, None));
+        assert_eq!(st(&["FLR.S.ws.half_away", "FLR.S.G.TAKEN.client_release"], "ws_half_away", None, true, 900), (TalkState::Ok, None));
         assert_eq!(st(&["FLR.S.ws.leave", "FLR.S.G.TAKEN.client_release"], "ws_leave", Some("leave"), true, 900), (TalkState::Ok, None));
         for why in ["kick", "destroy", "evict", "session_gone", "home_lost"] {
             assert_eq!(st(&["FLR.S.ws.leave", "FLR.S.G.TAKEN.client_release"], "ws_leave", Some(why), true, 900), (TalkState::Lost, None), "{why}");

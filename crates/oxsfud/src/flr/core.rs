@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.8 · 연:FLR.S.G · 연:FLR.S.P · 연:FLR.S.gate · 연:FLR.S.perm · 연:FLR.S.ws · 연:RULE-FLR-TIMERS · 정:IMPL-FLR-LOCK · 정:RULE-CONC-SIX · 정:CAND-FLR-MEMBER-JOIN-INIT · 연:RULE-FLR-SEQ · 연:RULE-FLR-SERVER-STATE-SEPARATE · 연:RULE-FLR-MSG-IDLE · 연:RULE-FLR-MSG-REVOKE · 연:RULE-FLR-MSG-RELEASE · 연:RULE-FLR-SERVER-POLICY · 연:DEV-FLR-PUBROOM · 연:DEV-FLR-QUEUE-MAX · 연:DEV-FLR-NO-MCPRIO · 연:DEV-FLR-PREEMPT-RELATIVE · 연:DEV-FLR-PUB-AWAY · 연:DEV-FLR-RECVONLY-TRIGGER · 연:DEV-FLR-DENY-2-6 · 연:DEV-FLR-REGRANT-FWD · 연:DEV-FLR-TAKEN-ACK · 연:DEV-FLR-ACK-DROP · 연:DEV-FLR-ROOM-GONE · 연:DEV-FLR-RELEASE-ACK · model: claude-opus-5-5
+// spec: v1.8 · 연:FLR.S.G · 연:FLR.S.P · 연:FLR.S.gate · 연:FLR.S.perm · 연:FLR.S.ws · 연:RULE-FLR-TIMERS · 정:IMPL-FLR-LOCK · 정:RULE-CONC-SIX · 정:CAND-FLR-MEMBER-JOIN-INIT · 연:RULE-FLR-SEQ · 연:RULE-FLR-SERVER-STATE-SEPARATE · 연:RULE-FLR-MSG-IDLE · 연:RULE-FLR-MSG-REVOKE · 연:RULE-FLR-MSG-RELEASE · 연:RULE-FLR-SERVER-POLICY · 연:DEV-FLR-PUBROOM · 연:DEV-FLR-QUEUE-MAX · 연:DEV-FLR-NO-MCPRIO · 연:DEV-FLR-PREEMPT-RELATIVE · 연:DEV-FLR-PUB-AWAY · 연:DEV-FLR-RECVONLY-TRIGGER · 연:DEV-FLR-DENY-2-6 · 연:DEV-FLR-REGRANT-FWD · 연:DEV-FLR-TAKEN-ACK · 연:DEV-FLR-ACK-DROP · 연:DEV-FLR-ROOM-GONE · 연:DEV-FLR-RELEASE-ACK · 연:FLR.S.ws.half_away · model: claude-opus-5-5
 //! 발언권 판정 로직 — 생성 서버 상태기(`protocol/out/floor/server/floor_server.ts`)의 이식 · 걸음마다 보낼 것 · 지난 경우 라벨 · 효과를 돌려준다(판정은 락 안 · 집행은 락 밖).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oxsig::floor::{deny, qpos, revoke, timers};
 
 pub const SEQ_WRAP: u32 = 65_536;
+pub const NO_SEQ: u32 = SEQ_WRAP;
 const RELEASE_TYPE: u32 = oxsig::floor::RELEASE as u32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,7 @@ pub struct Step {
     pub out: Vec<Out>,
     pub labels: Vec<&'static str>,
     pub fx: Vec<Fx>,
+    pub start: Vec<(&'static str, Option<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +226,7 @@ impl Floor {
 
     fn send(&mut self, r: &mut Step, u: &str, t: Mt, a: Option<String>, n: u32, d: u32) {
         let seqd = matches!(t, Mt::Taken | Mt::Idle);
-        let bump = seqd && d == 0;
+        let bump = seqd && d == NO_SEQ;
         if bump {
             self.seq = (self.seq + 1) % SEQ_WRAP;
         }
@@ -263,6 +265,7 @@ impl Floor {
     fn idle_enter(&mut self, r: &mut Step) {
         if self.queue.is_empty() {
             r.labels.push("FLR.S.G.IDLE.enter_empty");
+            r.start.push(("T7", None));
             self.g = G::Idle;
             self.speaker = None;
             self.revoking = None;
@@ -275,6 +278,7 @@ impl Floor {
             return;
         }
         r.labels.push("FLR.S.G.IDLE.enter_succession");
+        r.start.push(("T20", None));
         let w = self.queue.remove(0);
         self.g = G::Taken;
         self.speaker = Some(w.u);
@@ -418,11 +422,11 @@ impl Floor {
             r.labels.push("FLR.S.P.join.self");
         } else if h.is_some() {
             r.labels.push("FLR.S.P.join.taken");
-            self.send(&mut r, u, Mt::Taken, h, 0, 0);
+            self.send(&mut r, u, Mt::Taken, h, 0, NO_SEQ);
         } else {
             r.labels.push("FLR.S.P.join.idle");
             let prev = self.prev.clone();
-            self.send(&mut r, u, Mt::Idle, prev, 0, 0);
+            self.send(&mut r, u, Mt::Idle, prev, 0, NO_SEQ);
         }
         r
     }
@@ -480,6 +484,13 @@ impl Floor {
         r
     }
 
+    pub fn ws_half_away(&mut self, u: &str) -> Step {
+        let mut r = Step::default();
+        r.labels.push("FLR.S.ws.half_away");
+        self.away(&mut r, u);
+        r
+    }
+
     pub fn ws_leave(&mut self, u: &str) -> Step {
         let mut r = Step::default();
         r.labels.push("FLR.S.ws.leave");
@@ -511,6 +522,8 @@ impl Floor {
         p.retry = false;
         p.released = false;
         p.rcause = 0;
+        p.c8 = 0;
+        p.c21 = 0;
         r
     }
 
@@ -526,6 +539,7 @@ impl Floor {
                 r.labels.push("FLR.S.P.NP_TAKEN.enter");
                 p.g_taken = true;
                 p.c21 = 1;
+                r.start.push(("T21", Some(u.to_string())));
             }
             P::Permitted => {
                 r.labels.push("FLR.S.P.PERMITTED.enter");
@@ -536,11 +550,13 @@ impl Floor {
                 r.labels.push("FLR.S.P.PREVOKE.enter");
                 p.c8 = 1;
                 p.c21 = 0;
+                r.start.push(("T8", Some(u.to_string())));
             }
             _ => {
                 r.labels.push("FLR.S.P.NPSENDS.enter");
                 p.c8 = 1;
                 p.c21 = 0;
+                r.start.push(("T8", Some(u.to_string())));
             }
         }
         p.part = Some(to);
@@ -582,6 +598,7 @@ impl Floor {
             (Mt::Taken, Some(P::NpTaken)) => {
                 r.labels.push("FLR.S.P.NP_TAKEN.a_TAKEN");
                 self.p(u).c21 = 1;
+                r.start.push(("T21", Some(u.to_string())));
                 self.send(r, u, Mt::Taken, ev.a.clone(), 0, ev.q);
             }
             (Mt::Idle, Some(P::NpTaken)) => {
@@ -671,7 +688,7 @@ impl Floor {
                 self.send(r, u, Mt::Ack, None, RELEASE_TYPE, 0);
                 self.dequeue(u);
                 let prev = self.prev.clone();
-                self.send(r, u, Mt::Idle, prev, 0, 0);
+                self.send(r, u, Mt::Idle, prev, 0, NO_SEQ);
             }
             (Some(P::NpIdle), Mt::Rtp) if pp.released => {
                 r.labels.push("FLR.S.P.NP_IDLE.rx_RTP_after_release");
@@ -687,9 +704,10 @@ impl Floor {
                 r.labels.push("FLR.S.P.NP_TAKEN.rx_RELEASE");
                 self.send(r, u, Mt::Ack, None, RELEASE_TYPE, 0);
                 self.p(u).c21 = 1;
+                r.start.push(("T21", Some(u.to_string())));
                 self.dequeue(u);
                 let h = self.holder();
-                self.send(r, u, Mt::Taken, h, 0, 0);
+                self.send(r, u, Mt::Taken, h, 0, NO_SEQ);
             }
             (Some(P::NpTaken), Mt::Ack) if ev.n == 2 => {
                 r.labels.push("FLR.S.P.NP_TAKEN.rx_ACK_taken");
@@ -735,13 +753,13 @@ impl Floor {
                 r.labels.push("FLR.S.P.NPSENDS.rx_RELEASE_taken");
                 self.send(r, u, Mt::Ack, None, RELEASE_TYPE, 0);
                 let h = self.holder();
-                self.send_e(r, u, P::NpTaken, Msg::new(Mt::Taken, h, 0, 0));
+                self.send_e(r, u, P::NpTaken, Msg::new(Mt::Taken, h, 0, NO_SEQ));
             }
             (_, Mt::Release) => {
                 r.labels.push("FLR.S.P.NPSENDS.rx_RELEASE_idle");
                 self.send(r, u, Mt::Ack, None, RELEASE_TYPE, 0);
                 let prev = self.prev.clone();
-                self.send_e(r, u, P::NpIdle, Msg::new(Mt::Idle, prev, 0, 0));
+                self.send_e(r, u, P::NpIdle, Msg::new(Mt::Idle, prev, 0, NO_SEQ));
             }
             (_, Mt::Rtp) => r.labels.push("FLR.S.P.NPSENDS.rx_RTP"),
             _ => r.labels.push("FLR.S.P.NPSENDS.rx_other"),
@@ -830,11 +848,11 @@ impl Floor {
         } else if g_taken {
             r.labels.push("FLR.S.P.NPSENDS.T8_giveup_taken");
             let h = self.holder();
-            self.send_e(&mut r, u, P::NpTaken, Msg::new(Mt::Taken, h, 0, 0));
+            self.send_e(&mut r, u, P::NpTaken, Msg::new(Mt::Taken, h, 0, NO_SEQ));
         } else {
             r.labels.push("FLR.S.P.NPSENDS.T8_giveup_idle");
             let prev = self.prev.clone();
-            self.send_e(&mut r, u, P::NpIdle, Msg::new(Mt::Idle, prev, 0, 0));
+            self.send_e(&mut r, u, P::NpIdle, Msg::new(Mt::Idle, prev, 0, NO_SEQ));
         }
         r
     }
@@ -847,7 +865,7 @@ impl Floor {
         if c < timers::C21 as u32 {
             r.labels.push("FLR.S.P.NP_TAKEN.T21");
             let h = self.holder();
-            self.send(&mut r, u, Mt::Taken, h, 0, 0);
+            self.send(&mut r, u, Mt::Taken, h, 0, NO_SEQ);
         } else {
             r.labels.push("FLR.S.P.NP_TAKEN.T21_exhaust");
         }

@@ -200,14 +200,14 @@ pub fn post_row(row: Arc<DownRow>, rev: u64, reset: bool) {
 pub struct Episode {
     pub id: u64,
     pub speaker: Option<Arc<String>>,
-    pub grant: u64,
+    pub grant: Option<u64>,
     pub first_rtp_us: AtomicU64,
     pub last_rtp_us: AtomicU64,
     pub last_notify_us: AtomicU64,
 }
 
 impl Episode {
-    fn new(id: u64, speaker: Option<Arc<String>>, grant: u64) -> Episode {
+    fn new(id: u64, speaker: Option<Arc<String>>, grant: Option<u64>) -> Episode {
         Episode { id, speaker, grant, first_rtp_us: AtomicU64::new(0), last_rtp_us: AtomicU64::new(0), last_notify_us: AtomicU64::new(0) }
     }
 
@@ -232,7 +232,7 @@ impl SlotFan {
         SlotFan {
             audio,
             rows: ArcSwap::from_pointee(Vec::new()),
-            ep: ArcSwap::from_pointee(Episode::new(1 << 40, None, 0)),
+            ep: ArcSwap::from_pointee(Episode::new(1 << 40, None, None)),
             bind: Mutex::new(crate::flr::bind::Slot::default()),
         }
     }
@@ -249,17 +249,17 @@ impl SlotFan {
         self.ep.load().id
     }
 
-    fn swap(&self, speaker: Option<Arc<String>>, grant: u64) -> u64 {
+    fn swap(&self, speaker: Option<Arc<String>>, grant: Option<u64>) -> u64 {
         let prev = self.ep.rcu(|cur| Episode::new(cur.id + 1, speaker.clone(), grant));
         prev.id + 1
     }
 
     pub fn bind(&self, speaker: Option<Arc<String>>, grant: u64) -> u64 {
-        self.swap(speaker, grant)
+        self.swap(speaker, Some(grant))
     }
 
     pub fn release(&self) -> u64 {
-        self.swap(None, 0)
+        self.swap(None, None)
     }
 
     pub fn admit(&self, user: &str) -> Option<Arc<Episode>> {

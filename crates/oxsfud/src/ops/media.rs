@@ -444,14 +444,12 @@ pub fn half_in(room_id: &str, user: &str) -> Vec<Arc<PubStream>> {
     s.pubs.get(user).map(|c| c.streams()).unwrap_or_default().into_iter().filter(|st| st.is_half()).collect()
 }
 
-fn release_floor_if_speaker(user: &str, room_id: &str) {
+fn half_away_floor(user: &str, room_id: &str) {
     let Some(s) = super::sfu() else { return };
     let Some(room) = s.rooms.get(room_id) else { return };
     let holder = room.floor.lock().ok().and_then(|f| f.holder());
     if holder.as_deref() == Some(user) {
-        let m = crate::flr::core::Msg::new(crate::flr::core::Mt::Release, None, 0, 0);
-        let half = has_half(user);
-        super::floor::run(&room, super::floor::Entry::of("server_rx", user), |f, t2| Some(f.server_rx(user, &m, half, t2)));
+        super::floor::run(&room, super::floor::Entry::of("ws_half_away", user), |f, _| Some(f.ws_half_away(user)));
     }
 }
 
@@ -506,7 +504,7 @@ pub fn remove_streams(peer: &Peer, list: &[Arc<PubStream>]) {
         if st.is_half()
             && let Some(pr) = crate::aff::pub_room(peer)
         {
-            release_floor_if_speaker(&peer.user, &pr);
+            half_away_floor(&peer.user, &pr);
         }
         let listed = st.listed.swap(false, Ordering::AcqRel);
         drop_stream(peer, st);
@@ -668,7 +666,7 @@ fn set_duplex_of(c: &Ctx, peer: &Peer, room: &Arc<Room>, st: &Arc<PubStream>, d:
         return Err(Code::NotPubRoom.failure());
     }
     if d == Duplex::Full {
-        release_floor_if_speaker(&c.user, &room.id);
+        half_away_floor(&c.user, &room.id);
         st.room.store(Arc::new(room.id.clone()));
     }
     st.set_duplex(d);
@@ -796,7 +794,6 @@ pub fn affiliation(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     } else if let Some(de) = req.pub_deselect.as_deref()
         && old.as_deref() == Some(de)
     {
-        release_floor_if_speaker(&c.user, de);
         move_pub(&peer, None, token)?;
         aff_line(&c.user, "AFF.S.away", old.as_deref(), None, "AFFILIATION");
     }

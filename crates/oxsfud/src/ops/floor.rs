@@ -34,7 +34,7 @@ type Key = (&'static str, Option<String>);
 pub struct Clock {
     pub timers: BTreeMap<Key, u64>,
     pub events: u64,
-    pub grant_no: u64,
+    pub grant_no: Option<u64>,
     pub granted_at: u64,
     pub first_rtp_at: Option<u64>,
     pub last_rtp_at: Option<u64>,
@@ -279,9 +279,22 @@ fn trace(room: &str, e: &Entry, from: G, to: G, step: &Step, n: u64) {
     common::log::emit(l);
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct At {
+    pub t2_left: u32,
+    pub grant: Option<u64>,
+}
+
 pub fn run<F>(room: &Arc<Room>, e: Entry, f: F) -> Step
 where
     F: FnOnce(&mut Floor, u32) -> Option<Step>,
+{
+    run_at(room, e, |fl, at| f(fl, at.t2_left))
+}
+
+fn run_at<F>(room: &Arc<Room>, e: Entry, f: F) -> Step
+where
+    F: FnOnce(&mut Floor, At) -> Option<Step>,
 {
     let rf = &room.exec;
     if !rf.running() {
@@ -294,7 +307,7 @@ where
         let t2_left = ck.timers.get(&("T2", None)).map(|at| (at.saturating_sub(now) / 1000) as u32).unwrap_or((t2_ms() / 1000) as u32);
         let from = fl.g;
         let held = fl.holder();
-        let Some(step) = f(&mut fl, t2_left) else { return Step::default() };
+        let Some(step) = f(&mut fl, At { t2_left, grant: ck.grant_no }) else { return Step::default() };
         ck.events += 1;
         trace(&room.id, &e, from, fl.g, &step, ck.events);
         talk_steps(room, &e, &fl, &mut ck, &step, now);
@@ -303,19 +316,22 @@ where
             match fx {
                 crate::flr::core::Fx::Bind(u) => {
                     talk_start(room, &mut ck, u);
-                    ck.grant_no += 1;
+                    let g = next_grant(ck.grant_no);
+                    ck.grant_no = Some(g);
                     ck.granted_at = now;
                     ck.first_rtp_at = None;
                     ck.last_rtp_at = None;
                     let (videos, video_ok) = slot_video(room, u);
-                    effects.push(Exec::Bind { effect: Effect::Bind { user: u.clone(), g: ck.grant_no }, user: u.clone(), g: ck.grant_no, videos, video_ok });
+                    effects.push(Exec::Bind { effect: Effect::Bind { user: u.clone(), g }, user: u.clone(), g, videos, video_ok });
                 }
                 crate::flr::core::Fx::Release(_) => {
-                    effects.push(Exec::Release { effect: Effect::Release { g: ck.grant_no } });
+                    if let Some(g) = ck.grant_no {
+                        effects.push(Exec::Release { effect: Effect::Release { g } });
+                    }
                 }
             }
         }
-        rearm(&fl, &mut ck, now);
+        rearm(&fl, &mut ck, now, &step.start);
         let sources: Vec<Vec<u32>> = step.out.iter().map(|o| if o.m.t == Mt::Taken { o.m.a.as_deref().map(|u| slot_sources(room, u)).unwrap_or_default() } else { Vec::new() }).collect();
         let ret = step.clone();
         let talk = ck.talk.as_ref().map(|t| t.id.clone());
@@ -380,7 +396,11 @@ fn floor_material(fa: &FactAt, room: &str, step: &Step, sources: &[Vec<u32>], ta
     }
 }
 
-fn rearm(fl: &Floor, ck: &mut Clock, now: u64) {
+pub fn next_grant(cur: Option<u64>) -> u64 {
+    cur.map_or(0, |g| g + 1)
+}
+
+fn rearm(fl: &Floor, ck: &mut Clock, now: u64, started: &[(&'static str, Option<String>)]) {
     let mut want: BTreeSet<Key> = fl.armed_server().into_iter().map(|n| (n, None)).collect();
     for u in fl.parts.keys() {
         for n in fl.armed_participant(u) {
@@ -394,8 +414,12 @@ fn rearm(fl: &Floor, ck: &mut Clock, now: u64) {
             "T2" => ck.first_rtp_at.unwrap_or(now),
             _ => now,
         };
-        let d = duration(k.0);
-        ck.timers.entry(k).or_insert(base + d);
+        let at = base + duration(k.0);
+        if started.iter().any(|(n, u)| *n == k.0 && *u == k.1) {
+            ck.timers.insert(k, at);
+        } else {
+            ck.timers.entry(k).or_insert(at);
+        }
     }
 }
 
@@ -514,8 +538,16 @@ pub fn dc_in(tr: &Arc<Transport>, buf: &[u8]) {
         return;
     };
     let Some(s) = super::sfu() else { return };
-    let Some(room) = m.room().and_then(|r| s.rooms.get(&r)) else {
+    let Some(rid) = m.room() else {
         super::drop_count("dc_no_room");
+        return;
+    };
+    let Some(room) = s.rooms.get(&rid) else {
+        if m.msg_type == mbcp::REQUEST {
+            send(&tr.user, &mbcp::deny_msg(mbcp::deny::OTHER_REASON, &rid, Some("not_in_room")));
+        } else {
+            super::drop_count("dc_no_room");
+        }
         return;
     };
     let joined = s.peer(&tr.user).map(|p| p.in_room(&room.id)).unwrap_or(false);
@@ -532,16 +564,47 @@ pub fn dc_in(tr: &Arc<Transport>, buf: &[u8]) {
     run(&room, Entry::of("server_rx", &user), |f, t2| Some(f.server_rx(&user, &cm, half, t2)));
 }
 
-pub fn obs_recorded(pkt_grant: u64, clock_grant: u64) -> bool {
-    pkt_grant != 0 && pkt_grant == clock_grant
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtpSeen {
+    Passed(u64),
+    Blocked,
 }
 
-pub fn on_rtp(room_id: &str, user: &str, first: bool, grant: u64) {
+impl RtpSeen {
+    pub fn grant(self) -> Option<u64> {
+        match self {
+            RtpSeen::Passed(g) => Some(g),
+            RtpSeen::Blocked => None,
+        }
+    }
+}
+
+pub fn obs_recorded(pkt_grant: Option<u64>, clock_grant: Option<u64>) -> bool {
+    pkt_grant.is_some() && pkt_grant == clock_grant
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtpFeed {
+    Feed,
+    EndedGrant,
+    HolderBlocked,
+}
+
+pub fn rtp_feed(seen: RtpSeen, clock_grant: Option<u64>, holds: bool) -> RtpFeed {
+    match seen {
+        RtpSeen::Passed(g) if holds && clock_grant == Some(g) => RtpFeed::Feed,
+        RtpSeen::Passed(_) => RtpFeed::EndedGrant,
+        RtpSeen::Blocked if holds => RtpFeed::HolderBlocked,
+        RtpSeen::Blocked => RtpFeed::Feed,
+    }
+}
+
+pub fn on_rtp(room_id: &str, user: &str, first: bool, seen: RtpSeen) {
     let Some(s) = super::sfu() else { return };
     let Some(room) = s.rooms.get(room_id) else { return };
     if room.exec.running()
         && let Ok(mut ck) = room.exec.clock.lock()
-        && obs_recorded(grant, ck.grant_no)
+        && obs_recorded(seen.grant(), ck.grant_no)
     {
         let now = now_ms();
         if first || ck.first_rtp_at.is_none() {
@@ -549,10 +612,19 @@ pub fn on_rtp(room_id: &str, user: &str, first: bool, grant: u64) {
         }
         ck.last_rtp_at = Some(now);
     }
-    run(&room, Entry::of("rtp", user), |f, _| Some(f.rtp(user)));
+    run_at(&room, Entry::of("rtp", user), |f, at| {
+        let holds = f.holder().as_deref() == Some(user);
+        match rtp_feed(seen, at.grant, holds) {
+            RtpFeed::Feed => Some(f.rtp(user)),
+            why => {
+                tracing::debug!(kind = "diag", spec = "SV-IMPL-FLR-RTP-OBSERVE", room = %room_id, user = %user, "rtp event not fed to floor ({why:?})");
+                None
+            }
+        }
+    });
 }
 
-fn last_rtp_ms(room: &Room, grant: u64) -> Option<u64> {
+fn last_rtp_ms(room: &Room, grant: Option<u64>) -> Option<u64> {
     let at = |k: Kind| {
         let ep = room.slot(k).ep.load();
         if obs_recorded(ep.grant, grant) { ep.last_rtp_us.load(Ordering::Acquire) } else { 0 }
@@ -676,7 +748,7 @@ pub fn detail(room: &Room) -> FloorView {
         Ok(f) => (f.holder(), f.queue.iter().map(|w| w.u.clone()).collect()),
         Err(_) => (None, Vec::new()),
     };
-    let start = speaker.as_ref().and_then(|_| room.exec.clock.lock().ok().map(|c| wall(c.granted_at)));
+    let start = speaker.as_ref().and_then(|_| room.exec.clock.lock().ok().and_then(|c| c.talk.as_ref().map(|t| t.start)));
     FloorView { speaker, queue, start }
 }
 
@@ -696,7 +768,7 @@ pub fn snapshot(room: &Room) -> serde_json::Value {
     let rf = &room.exec;
     let (first, last, mut timers, granted, grant_no) = match rf.running().then(|| rf.clock.lock().ok().map(|c| (c.first_rtp_at, c.last_rtp_at, c.timers.clone(), c.granted_at, c.grant_no))).flatten() {
         Some((a, b, t, g, n)) => (a, b, t, g, n),
-        None => (None, None, BTreeMap::new(), 0, 0),
+        None => (None, None, BTreeMap::new(), 0, None),
     };
     let last = last_rtp_ms(room, grant_no).filter(|t| *t >= granted).max(last);
     if let (Some(at), Some(lr)) = (timers.get_mut(&("T1", None)), last) {

@@ -178,9 +178,9 @@ fn stall(win: &mut HashMap<usize, (u64, u64)>) {
     win.retain(|k, _| seen.contains(k));
 }
 
-pub fn slot_start(ep_grant: u64, clock: Option<(u64, u64)>, ready: u64) -> Option<u64> {
+pub fn slot_start(ep_grant: Option<u64>, clock: Option<(Option<u64>, u64)>, ready: u64) -> Option<u64> {
     let (grant_no, granted_wall) = clock?;
-    (grant_no == ep_grant).then(|| ready.max(granted_wall))
+    (ep_grant.is_some() && grant_no == ep_grant).then(|| ready.max(granted_wall))
 }
 
 pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, user: &str, ready: u64) -> Option<(u64, Option<Arc<Episode>>)> {

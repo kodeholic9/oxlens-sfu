@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::envelope::CallKind;
 use oxsfud::flr::core::{Msg, Mt};
 use oxsfud::ops;
-use oxsfud::ops::floor::{self, Entry};
+use oxsfud::ops::floor::{self, Entry, RtpSeen};
 use oxsfud::room::Room;
 use oxsig::floor::timers;
 use serde_json::json;
@@ -30,7 +30,7 @@ fn rx(r: &Arc<Room>, u: &str, t: Mt) {
     floor::run(r, Entry::of("server_rx", u), |f, t2| Some(f.server_rx(u, &m, true, t2)));
 }
 
-fn clock(r: &Room) -> (u64, u64, Option<u64>, Option<u64>) {
+fn clock(r: &Room) -> (Option<u64>, u64, Option<u64>, Option<u64>) {
     let c = r.exec.clock.lock().expect("clock");
     (c.grant_no, c.granted_at, c.first_rtp_at, c.timers.get(&("T2", None)).copied())
 }
@@ -46,19 +46,19 @@ fn a_succession_speaker_counts_t2_from_their_own_first_rtp() {
     }
     rx(&r, &a, Mt::Request);
     let (g1, _, _, _) = clock(&r);
-    assert!(g1 >= 1, "stand check — the first speaker is granted (grant {g1})");
-    floor::on_rtp(&r.id, &a, true, g1);
+    let g1 = g1.expect("stand check — the first speaker is granted");
+    floor::on_rtp(&r.id, &a, true, RtpSeen::Passed(g1));
     let (_, _, a_first, a_t2) = clock(&r);
     assert!(a_first.is_some() && a_t2 == a_first.map(|f| f + timers::T2_MS), "stand check — the first speaker's T2 runs from their first RTP ({a_first:?} · {a_t2:?})");
     rx(&r, &b, Mt::Request);
     std::thread::sleep(Duration::from_millis(20));
     rx(&r, &a, Mt::Release);
     let (g2, granted, first, t2) = clock(&r);
-    assert!(g2 == g1 + 1 && holder_is(&r, &b), "stand check — the queue hands the floor to the waiter (grant {g1} → {g2})");
+    assert!(g2 == Some(g1 + 1) && holder_is(&r, &b), "stand check — the queue hands the floor to the waiter (grant {g1} → {g2:?})");
     assert_eq!(first, None, "S-sym-IMPL-FLR-RTP-OBSERVE-1 the succession grant forgets the previous speaker's first RTP");
     assert_eq!(t2, None, "S-sym-IMPL-FLR-RTP-OBSERVE-1 T2 is not armed at the succession grant (grant time counts for nothing)");
     std::thread::sleep(Duration::from_millis(40));
-    floor::on_rtp(&r.id, &b, true, g2);
+    floor::on_rtp(&r.id, &b, true, RtpSeen::Passed(g1 + 1));
     let (_, _, first, t2) = clock(&r);
     let first = first.expect("S-sym-IMPL-FLR-RTP-OBSERVE-1 the late microphone's first RTP is recorded");
     assert!(first >= granted + 40, "S-sym-IMPL-FLR-RTP-OBSERVE-1 the recorded first RTP is the late one, not the grant ({granted} → {first})");

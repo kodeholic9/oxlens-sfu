@@ -248,12 +248,13 @@ pub fn peer_state_changed(tr: &Arc<Transport>, from: PeerState, to: PeerState, c
 
 pub fn floor_blocked_rtp(room: &Arc<String>, tr: &Arc<Transport>) {
     let (room, tr) = (room.clone(), tr.clone());
-    spawn(async move { floor::on_rtp(&room, &tr.user, false, 0) });
+    spawn(async move { floor::on_rtp(&room, &tr.user, false, floor::RtpSeen::Blocked) });
 }
 
-pub fn floor_rtp(room: &Arc<String>, tr: &Arc<Transport>, first: bool, grant: u64) {
+pub fn floor_rtp(room: &Arc<String>, tr: &Arc<Transport>, first: bool, grant: Option<u64>) {
     let (room, tr) = (room.clone(), tr.clone());
-    spawn(async move { floor::on_rtp(&room, &tr.user, first, grant) });
+    let seen = grant.map_or(floor::RtpSeen::Blocked, floor::RtpSeen::Passed);
+    spawn(async move { floor::on_rtp(&room, &tr.user, first, seen) });
 }
 
 pub fn first_rtp(stream: &Arc<PubStream>) {
