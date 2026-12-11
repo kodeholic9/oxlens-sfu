@@ -73,9 +73,8 @@ fn same_permission_twice_is_a_no_op() {
     let again = r.set_permission("a", DOWN);
     let s2 = r.version().seq;
     assert_eq!(s2, s1, "S-sym-IMPL-ROOM-PERMISSION-2 re-applying the same bits does not bump seq ({s0} → {s1} → {s2})");
-    if let Some((old, new, _)) = again {
-        assert_eq!(old, new, "S-sym-IMPL-ROOM-PERMISSION-2 re-applying the same bits reports no change");
-    }
+    let (old, new, _) = again.expect("S-sym-IMPL-ROOM-PERMISSION-2 re-applying the same bits is accepted for a member");
+    assert_eq!(old, new, "S-sym-IMPL-ROOM-PERMISSION-2 re-applying the same bits reports no change");
     assert_eq!(r.member("a").map(|m| m.permission), Some(DOWN), "S-sym-IMPL-ROOM-PERMISSION-2 bits stay applied");
 }
 

@@ -153,6 +153,7 @@ pub struct RoomState {
     pub members: BTreeMap<String, Member>,
     pub seq: u64,
     pub overrides: HashMap<String, Permission>,
+    pub tokens: HashMap<String, Permission>,
     pub empty_since: u64,
     pub empty_ticks: u64,
     pub ever_joined: bool,
@@ -242,6 +243,7 @@ impl Room {
         let Ok(mut s) = self.st.lock() else { return None };
         let was = rec_of(&s);
         let m = s.members.remove(user);
+        s.tokens.remove(user);
         self.rec_changed(&s, was);
         m
     }
@@ -383,6 +385,7 @@ impl Room {
             return Err(Refusal::Full { capacity, why });
         }
         m.permission = s.overrides.get(&m.user).copied().or(token_perm).unwrap_or_default();
+        s.tokens.insert(m.user.clone(), token_perm.unwrap_or_default());
         if self.purpose.keeps_alive(m.participant_type) {
             if !s.ever_joined {
                 self.touch(common::now_ms());
@@ -392,8 +395,8 @@ impl Room {
             s.empty_ticks = 0;
             s.empty_seen = false;
         }
-        let notify = fresh && !m.hidden;
         let info = m.info();
+        let notify = !m.hidden && s.members.get(&m.user).is_none_or(|old| !old.hidden && old.info() != info);
         let user = m.user.clone();
         let was = rec_of(&s);
         s.members.insert(user.clone(), m);
@@ -439,7 +442,7 @@ impl Room {
         if let Some(m) = s.members.get_mut(user) {
             m.permission = p;
         }
-        if p.is_default() {
+        if p == s.tokens.get(user).copied().unwrap_or_default() {
             s.overrides.remove(user);
         } else {
             s.overrides.insert(user.to_string(), p);

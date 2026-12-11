@@ -44,14 +44,14 @@ pub fn leave(peer: &Arc<Peer>, room_id: &str, why: Why, keep_roster: bool) -> bo
         crate::aff::set_pub_room(peer, None);
         crate::ops::media::aff_line(&user, "AFF.S.left", Some(room_id), None, why.as_str());
     }
-    let hidden = if keep_roster {
-        room.member(&user).map(|m| m.hidden).unwrap_or(false)
+    let (hidden, listed) = if keep_roster {
+        (room.member(&user).map(|m| m.hidden).unwrap_or(false), true)
     } else {
         match room.remove(&user) {
-            Some(m) => m.hidden,
+            Some(m) => (m.hidden, true),
             None => {
-                tracing::warn!(kind = "diag", spec = "SV-RULE-GC-EDGES", session = %peer.session, room = %room_id, user = %user, "gc: not in roster ({})", why.as_str());
-                return false;
+                tracing::warn!(kind = "diag", spec = "SV-RULE-GC-EDGES", session = %peer.session, room = %room_id, user = %user, "gc: not in roster ({}) — the peer's share is still reaped", why.as_str());
+                (false, false)
             }
         }
     };
@@ -84,11 +84,11 @@ pub fn leave(peer: &Arc<Peer>, room_id: &str, why: Why, keep_roster: bool) -> bo
         crate::ops::media::track_event(&room, TrackAction::Remove, removed);
         crate::ops::media::resync_room(room_id);
     }
-    if !keep_roster && !hidden && why != Why::Destroy {
+    if listed && !keep_roster && !hidden && why != Why::Destroy {
         room.announce_left(&user);
     }
     tracing::info!(kind = "diag", spec = "SV-RULE-GC-EDGES", session = %peer.session, room = %room_id, user = %user, "gc: left via {} (state {})", why.as_str(), peer.publish.peer_state().as_str());
-    true
+    listed
 }
 
 pub fn reap(peer: &Arc<Peer>, why: Why) {

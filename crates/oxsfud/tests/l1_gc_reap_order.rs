@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:RULE-GC-LEAVE-SEVEN · 정:IMPL-GC-PEER-REAP · model: claude-opus-5-5
-//! 1층 소스 가드 · 제어 층 — Peer 를 거둘 때 참조부터 끊고 본체를 내린다(Peer 집합에서 빼기 → 발행 스트림 → 배정표 → 전송 등록 해제) · Peer · 배정표를 집합에 넣는 곳은 입장의 `new_peer` 하나라 패킷 길이 거두는 중인 Peer 를 되살릴 길이 없다 · 거둔 뒤 Peer · 표 · 전송이 남지 않는다(context 202611/20261124b 서버 규칙 갈래).
+//! 1층 제어 층 · 소스 가드 — Peer 를 거둘 때 참조부터 끊고 본체를 내린다(발행 스트림에서 멈춘 회수가 이미 Peer 집합에서 뺐고 전송 · 배정표는 아직 산다 · 풀면 전송까지 닫힌다 — 동작으로 잰다 · context 202612/20261210c 수리 M4 U2-19) · Peer · 배정표를 집합에 넣는 곳은 입장의 `new_peer` 하나라 패킷 길이 거두는 중인 Peer 를 되살릴 길이 없다 · 거둔 뒤 Peer · 표 · 전송이 남지 않는다(context 202611/20261124b 서버 규칙 갈래).
 
 mod support;
 
@@ -12,13 +12,32 @@ use oxsig::msg::{Duplex, Kind};
 use support::*;
 
 #[test]
-fn a_reap_cuts_the_references_before_the_body_and_nothing_else_puts_a_peer_back() {
+fn a_reap_cuts_the_peer_reference_before_the_body_goes_down() {
+    let _g = serial();
+    let r = room(&tag("rp0"));
+    let u = subscriber(&tag("rp0-u"));
+    enter(&u.p, &r);
+    let (st, _) = published(&u.p, &r.id, Kind::Audio, Duplex::Full);
+    list(&st, true);
+    let ctx = sfu().pubs.get(&u.p.user).expect("stand check — the publish context is registered");
+    let held = ctx.streams.lock().expect("streams");
+    let p = u.p.clone();
+    let reaping = std::thread::spawn(move || oxsfud::gc::reap(&p, Why::SessionGone));
+    let cut = wait_until(|| sfu().peer(&u.p.user).is_none());
+    let body_up = u.p.transports().iter().all(|t| !t.closed.load(Ordering::Acquire)) && sfu().table(&u.p).is_some();
+    drop(held);
+    reaping.join().expect("reap");
+    assert!(
+        cut && body_up,
+        "S-sym-RULE-GC-LEAVE-SEVEN-1 a reap held before its streams go down has already cut the Peer reference while transports and table are still up — the reference goes first (cut {cut} · body up {body_up})"
+    );
+    assert!(u.p.transports().iter().all(|t| t.closed.load(Ordering::Acquire)), "S-sym-RULE-GC-LEAVE-SEVEN-1 released, the reap takes the body down to the transports");
+}
+
+#[test]
+fn nothing_but_the_join_puts_a_peer_or_a_table() {
     let lines = product_lines();
     assert!(lines.len() > 1_000, "stand check — the product sources were read ({})", lines.len());
-    let reap: Vec<&Src> = lines.iter().filter(|l| l.file == "gc/mod.rs" && l.func == "reap").collect();
-    let at = |needle: &str| reap.iter().position(|l| l.text.contains(needle)).unwrap_or_else(|| panic!("stand check — reap has {needle}"));
-    let order = [at("g.remove(&peer.user)"), at("drop_stream(peer, &st)"), at("retire_table(peer"), at("m.unregister(&tr)")];
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "S-sym-RULE-GC-LEAVE-SEVEN-1 reap cuts the Peer reference first, then streams · table · transport registration: {order:?}");
     let puts: Vec<String> = lines
         .iter()
         .enumerate()

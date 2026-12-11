@@ -7,7 +7,7 @@ mod support;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use common::envelope::{CallKind, Notice};
+use common::envelope::{CallKind, Claims, Notice};
 use common::keyspace::Keys;
 use oxmesh::{Mesh, Subscriber};
 use oxsfud::flr::core::{G, Msg, Mt};
@@ -380,6 +380,87 @@ fn lowering_bits_takes_back_what_is_up_now_and_refuses_the_next_publish() {
         "S-rule-RULE-HOOK-PERMISSION-7① — ctl 로 비트를 내린 뒤의 발행은 2006 · details.denied = 막힌 비트 이름 배열 {next:?}"
     );
     r.remove(&u);
+    r.remove(&b);
+    drive(ops::rooms::destroy_room(&r, "SV-IMPL-ROOM-LIFE", "l1"));
+}
+
+#[test]
+fn raising_over_a_narrowed_token_is_what_enforcement_reads_and_outlives_membership() {
+    let _g = serial();
+    router();
+    let id = tag("perm-raise");
+    let r = create(&id);
+    let sub = subscriber(&tag("pr-u"));
+    let u = sub.p.user.clone();
+    let tok = without(|p| p.publish_audio = false);
+    sub.p.rooms.lock().expect("rooms").insert(id.clone(), format!("j-{id}"));
+    ops::media::resync_peer(&sub.p, false);
+    r.join(member(&u), Some(tok)).expect("registered with the token bits");
+    oxsfud::aff::set_pub_room(&sub.p, Some(&id));
+    assert_eq!(r.member(&u).map(|m| m.permission), Some(tok), "stand check — the token narrowed publish_audio");
+    assert_eq!(call(&id, &u, Permission::ALL).ok(), Some(json!(Permission::ALL)), "stand check — the decider raised every bit");
+    assert_eq!(
+        r.permission_for(&u, Some(tok)),
+        r.member(&u).map(|m| m.permission).expect("member"),
+        "정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-BITS-OUTLIVE the decider's all-true over a narrowed token stays in the override table — enforcement reads what the roster shows"
+    );
+    let mut c = ctx_of(&sub.p);
+    c.claims = Some(Claims { participant_type: 0, hidden: false, metadata: None, permission: Some(tok) });
+    let body = json!({ "room_id": id, "join_id": format!("j-{id}"), "tracks": [{ "kind": "audio", "ssrc": 0x5b5b_0201u32, "mid": "7", "pt": 111, "duplex": "full" }] });
+    let up = ops::media::publish(&c, &body);
+    assert!(up.is_ok(), "정:IMPL-ROOM-PERMISSION the publish the decider allowed passes — not NOT_AUTHORIZED on the token value: {up:?}");
+    r.remove(&u);
+    r.join(member(&u), Some(tok)).expect("registered again");
+    assert_eq!(r.member(&u).map(|m| m.permission), Some(Permission::ALL), "연:RULE-ROOM-BITS-OUTLIVE · 정:RULE-HOOK-PERMISSION the decider's value comes before the token value on rejoin");
+    assert_eq!(call(&id, &u, tok).ok(), Some(json!(tok)), "stand check — the decider set the token value back");
+    assert!(
+        !r.st.lock().map(|s| s.overrides.contains_key(&u)).unwrap_or(true),
+        "정:IMPL-ROOM-PERMISSION a value equal to that person's token value is not kept — dropping it returns to the same bits"
+    );
+    r.remove(&u);
+    r.join(member(&u), Some(tok)).expect("registered once more");
+    assert_eq!(r.member(&u).map(|m| m.permission), Some(tok), "정:IMPL-ROOM-PERMISSION with no override a rejoin takes the token value — the same bits the decider set");
+    r.remove(&u);
+    drive(ops::rooms::destroy_room(&r, "SV-IMPL-ROOM-LIFE", "l1"));
+}
+
+#[test]
+fn a_rejoin_that_changes_the_roster_entry_raises_seq_and_tells_joined() {
+    let _g = serial();
+    router();
+    let id = tag("rejoin-entry");
+    let r = create(&id);
+    let (a, b) = (tag("re-a"), tag("re-b"));
+    r.join(member(&a), None).expect("a registered");
+    r.join(member(&b), None).expect("b registered");
+    let mut sub = listen_room(&id);
+    let s0 = r.version().seq;
+    assert_eq!(r.join(member(&a), None).expect("a again — the same entry"), s0, "정:IMPL-ROOM-JOIN ⑥ a rejoin with the same entry does not raise seq");
+    assert!(ops_of(&notices_within(&mut sub, Duration::from_millis(300))).is_empty(), "정:IMPL-ROOM-JOIN ⑥ a rejoin with the same entry sends no notice");
+    let mut again = member(&a);
+    again.role = Some(7);
+    again.metadata = Some(json!({ "name": "changed" }));
+    let s1 = r.join(again, Some(without(|p| p.publish_screen = false))).expect("a again — a new entry");
+    assert_eq!(s1, s0 + 1, "연:RULE-ROOM-SEQ-CONTENT · 정:IMPL-ROOM-JOIN ⑥ a rejoin that changes the participants[] entry raises seq once");
+    let got = notices(&mut sub);
+    let ev: Vec<&Notice> = got.iter().filter(|n| n.op == Op::ParticipantEvent.as_u16()).collect();
+    assert_eq!(ev.len(), 1, "정:IMPL-ROOM-JOIN ⑥ one PARTICIPANT_EVENT for the changed entry: {got:?}");
+    let body = &ev[0].body;
+    assert_eq!(
+        (body["type"].as_str(), body["user_id"].as_str(), body["role"].as_u64(), body["metadata"].clone(), body["permission"]["publish_screen"].as_bool(), body["version"]["seq"].as_u64()),
+        (Some("joined"), Some(a.as_str()), Some(7), json!({ "name": "changed" }), Some(false), Some(s1)),
+        "연:RULE-ROOM-NOTIFY-VERSION-FOUR PARTICIPANT_EVENT{{joined}} carries the new entry with the raised version: {body}"
+    );
+    assert_eq!(ev[0].exclude, vec![a.clone()], "정:IMPL-ROOM-EMIT the one who rejoined reads the entry from its own answer");
+    let mut hidden = member(&b);
+    hidden.hidden = true;
+    hidden.role = Some(9);
+    r.remove(&b);
+    r.join(hidden.clone(), None).expect("b hidden");
+    let s2 = r.version().seq;
+    hidden.role = Some(3);
+    assert_eq!(r.join(hidden, None).expect("b hidden again — a new entry"), s2, "연:RULE-ROOM-HIDDEN-NO-SEQ a hidden person's rejoin raises no seq whatever changed");
+    r.remove(&a);
     r.remove(&b);
     drive(ops::rooms::destroy_room(&r, "SV-IMPL-ROOM-LIFE", "l1"));
 }

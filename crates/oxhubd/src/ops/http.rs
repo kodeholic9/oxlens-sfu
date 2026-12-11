@@ -152,7 +152,7 @@ fn cors(hub: &Hub, headers: &HeaderMap, mut r: Response) -> Response {
 }
 
 enum Who {
-    Bearer,
+    Bearer(String),
     Session(String),
 }
 
@@ -172,7 +172,7 @@ async fn who(hub: &Hub, headers: &HeaderMap) -> Result<Who, Failure> {
         }
     }
     let tok = bearer.ok_or_else(|| Code::TokenInvalid.failure())?;
-    hub.ses.accounts.verify_user(tok).map(|_| Who::Bearer).map_err(|c| c.failure())
+    hub.ses.accounts.verify_user(tok).map(|id| Who::Bearer(id.user_id)).map_err(|c| c.failure())
 }
 
 async fn rooms(State(hub): St, method: Method, headers: HeaderMap, body: Bytes) -> Response {
@@ -218,11 +218,8 @@ async fn room(
     let r = match who(&hub, &headers).await {
         Err(f) => fail(f),
         Ok(w) => {
-            let (user, me) = match w {
-                Who::Session(u) => (Some(u), true),
-                Who::Bearer => (None, false),
-            };
-            match crate::room::get(&hub.bus, &room, user.as_deref(), me, tracks).await {
+            let (Who::Session(user) | Who::Bearer(user)) = w;
+            match crate::room::get(&hub.bus, &room, &user, tracks).await {
                 Ok(v) => ok(v),
                 Err(f) => fail(f),
             }
@@ -232,14 +229,8 @@ async fn room(
 }
 
 async fn caller(hub: &Hub, headers: &HeaderMap) -> Result<String, Failure> {
-    let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    match who(hub, headers).await? {
-        Who::Session(u) => Ok(u),
-        Who::Bearer => {
-            let tok = bearer.ok_or_else(|| Code::TokenInvalid.failure())?;
-            hub.ses.accounts.verify_user(tok).map(|id| id.user_id).map_err(|c| c.failure())
-        }
-    }
+    let (Who::Session(u) | Who::Bearer(u)) = who(hub, headers).await?;
+    Ok(u)
 }
 
 pub fn bot_status(f: &Failure) -> u16 {

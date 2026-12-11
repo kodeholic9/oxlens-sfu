@@ -264,10 +264,9 @@ fn r9_reap_with_rooms_left_takes_every_row_out_of_the_lists() {
     list(&a, true);
     ops::media::resync_peer(&sub.p, true);
     assert!(breaks(&sub).is_empty(), "setup: {:?}", breaks(&sub));
-    assert!(x.remove(&sub.p.user).is_some(), "the roster drops the peer first");
-    oxsfud::gc::evict(&sub.p, None, Why::Evict);
-    assert!(sfu().table(&sub.p).is_none(), "정:IMPL-GC-PEER-REAP evict reaps the table");
-    assert!(sub.p.in_room(&x.id), "setup: leave returned early so the peer still names room X");
+    oxsfud::gc::reap(&sub.p, Why::Evict);
+    assert!(sfu().table(&sub.p).is_none(), "정:IMPL-GC-PEER-REAP the reap takes the table");
+    assert!(sub.p.in_room(&x.id), "setup: the peer was reaped while it still names room X");
     let b = breaks(&sub);
     assert!(
         b.is_empty(),

@@ -87,12 +87,12 @@ pub fn h264_profile(fmtp: Option<&str>) -> Option<String> {
 }
 
 pub fn resolve_room_codecs(req: Option<&MediaCodecs>) -> Result<MediaCodecs, Kind> {
-    let audio = match req.and_then(|m| m.audio.as_deref()) {
+    let audio = match req.and_then(|m| m.audio.as_deref()).filter(|a| !a.is_empty()) {
         None => DEFAULT_AUDIO.to_string(),
         Some(a) if a.eq_ignore_ascii_case("opus") => DEFAULT_AUDIO.to_string(),
         Some(_) => return Err(Kind::Audio),
     };
-    let video = match req.and_then(|m| m.video.as_deref()) {
+    let video = match req.and_then(|m| m.video.as_deref()).filter(|v| !v.is_empty()) {
         None => DEFAULT_VIDEO.to_string(),
         Some(v) => canonical_video(v).ok_or(Kind::Video)?.to_string(),
     };
@@ -222,7 +222,7 @@ pub fn entry(s: &PubStream) -> TrackEntry {
         source: s.source,
         active: Some(!s.is_half()),
         muted: Some(s.muted.load(std::sync::atomic::Ordering::Acquire)),
-        simulcast: Some(s.simulcast),
+        simulcast: if s.kind == Kind::Video { Some(s.simulcast) } else { None },
         scalability: if s.simulcast { Some(SCALABILITY.to_string()) } else { None },
     }
 }

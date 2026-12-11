@@ -29,10 +29,10 @@ fn a_muted_full_video_row_is_not_judged_for_stall() {
     sv.first_rtp_ms.store(common::now_ms(), Ordering::Release);
     let row = row_of(&v.t, Kind::Video, &sv.track_id);
     let now = common::now_ms();
-    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, &v.p.user, now).is_some(), "S-sym-IMPL-ROOM-STALL-5 positive control — the unmuted full video row is judged for stall");
+    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, now).is_some(), "S-sym-IMPL-ROOM-STALL-5 positive control — the unmuted full video row is judged for stall");
     let set = |m: bool| oxsfud::ops::media::track_set(&ctx_of(&p.p), &json!({ "room_id": r.id, "join_id": format!("j-{}", r.id), "track_id": sv.track_id, "muted": m }));
     assert!(set(true).is_ok(), "stand check — TRACK_SET muted true is accepted");
-    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, &v.p.user, now).is_none(), "S-sym-IMPL-ROOM-STALL-5 a row of a track its publisher announced muted is out of the stall judgement — no sync_required while the camera is stopped");
+    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, now).is_none(), "S-sym-IMPL-ROOM-STALL-5 a row of a track its publisher announced muted is out of the stall judgement — no sync_required while the camera is stopped");
     assert!(set(false).is_ok(), "stand check — TRACK_SET muted false is accepted");
-    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, &v.p.user, now).is_some(), "S-sym-IMPL-ROOM-STALL-5 unmuting brings the row back into the stall judgement");
+    assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, now).is_some(), "S-sym-IMPL-ROOM-STALL-5 unmuting brings the row back into the stall judgement");
 }

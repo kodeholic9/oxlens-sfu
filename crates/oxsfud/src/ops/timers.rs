@@ -10,7 +10,7 @@ use std::time::Duration;
 use oxsig::Op;
 use oxsig::msg::*;
 
-use crate::fwd::{Episode, LAYER_PAUSE};
+use crate::fwd::Episode;
 use crate::gc::Why;
 use crate::link::PeerState;
 use crate::room::Room;
@@ -155,31 +155,35 @@ fn stall(win: &mut HashMap<usize, (u64, u64)>) {
                 }
                 let key = Arc::as_ptr(&row) as usize;
                 seen.insert(key);
-                let Some((start, ep)) = eligible_from(&room, &tid, &row, &u, ready) else {
+                let Some((start, ep)) = eligible_from(&room, &tid, &row, ready) else {
                     win.remove(&key);
                     continue;
                 };
-                let sent = row.sent.load(Ordering::Relaxed);
-                let (s0, ws) = *win.entry(key).or_insert((sent, now));
-                if ws < start {
-                    win.insert(key, (sent, now));
-                    continue;
-                }
-                if now.saturating_sub(ws) < STALL_MS / 2 {
-                    continue;
-                }
-                let speaker_spoke = ep.as_ref().is_none_or(|ep| {
-                    let lr = ep.last_rtp_us.load(Ordering::Acquire) / 1000;
-                    lr > 0 && mono_to_wall(lr) > ws
+                let rtp = ep.as_ref().map(|ep| match ep.last_rtp_us.load(Ordering::Acquire) / 1000 {
+                    0 => 0,
+                    lr => mono_to_wall(lr),
                 });
-                if sent == s0 && speaker_spoke {
-                    sync_required(&room, &u, now, &tid, start, ws);
+                let prev = win.get(&key).copied();
+                let (fire, next) = stall_tick(prev, row.sent.load(Ordering::Relaxed), now, start, rtp);
+                win.insert(key, next);
+                if fire {
+                    sync_required(&room, &u, now, &tid, start, prev.map(|w| w.1).unwrap_or(now));
                 }
-                win.insert(key, (sent, now));
             }
         }
     }
     win.retain(|k, _| seen.contains(k));
+}
+
+pub fn stall_tick(win: Option<(u64, u64)>, sent: u64, now: u64, start: u64, speaker_rtp: Option<u64>) -> (bool, (u64, u64)) {
+    let Some((s0, ws)) = win else { return (false, (sent, now)) };
+    if ws < start {
+        return (false, (sent, now));
+    }
+    if now.saturating_sub(ws) < STALL_MS / 2 {
+        return (false, (s0, ws));
+    }
+    (sent == s0 && speaker_rtp.is_none_or(|at| at > ws), (sent, now))
 }
 
 pub fn slot_start(ep_grant: Option<u64>, clock: Option<(Option<u64>, u64)>, ready: u64) -> Option<u64> {
@@ -187,26 +191,19 @@ pub fn slot_start(ep_grant: Option<u64>, clock: Option<(Option<u64>, u64)>, read
     (ep_grant.is_some() && grant_no == ep_grant).then(|| ready.max(granted_wall))
 }
 
-pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, user: &str, ready: u64) -> Option<(u64, Option<Arc<Episode>>)> {
+pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, ready: u64) -> Option<(u64, Option<Arc<Episode>>)> {
     let s = super::sfu()?;
-    if !row.open() || row.paused.load(Ordering::Acquire) {
+    if row.paused.load(Ordering::Acquire) {
         return None;
     }
     if row.slot {
-        let ep = room.slot(row.kind).ep.load_full();
-        let sp = ep.speaker.clone()?;
-        if sp.as_str() == user {
-            return None;
-        }
-        let ctx = s.pubs.get(&sp)?;
-        if !ctx.streams().iter().any(|st| st.kind == row.kind && st.is_half()) {
-            return None;
-        }
+        let sp = room.slot(row.kind).speaker()?;
         let p = s.peer(sp.as_str())?;
         let (_, fan) = crate::fwd::half_slot(&p.publish, row.kind).ok()?;
-        if !Arc::ptr_eq(&fan, room.slot(row.kind)) {
+        if !Arc::ptr_eq(&fan, room.slot(row.kind)) || crate::fwd::slot_row_gate(row, sp.as_str()).is_some() {
             return None;
         }
+        let ep = fan.admit(sp.as_str())?;
         let rf = &room.exec;
         let clock = rf.running().then(|| rf.clock.lock().ok().map(|c| (c.grant_no, mono_to_wall(c.granted_at)))).flatten();
         return slot_start(ep.grant, clock, ready).map(|start| (start, Some(ep)));
@@ -215,15 +212,14 @@ pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, user: &s
     if st.is_half() || st.muted.load(Ordering::Acquire) {
         return None;
     }
-    let pub_room = s.peer(&st.user).and_then(|p| crate::aff::pub_room(&p))?;
-    if !crate::fwd::on_pub_room(&st, &pub_room) || crate::fwd::row_gate(&st, row).is_some() {
+    let pub_room = s.peer(&st.user).and_then(|p| crate::aff::pub_room(&p));
+    if crate::fwd::pub_gate(&st, pub_room.as_deref()).or_else(|| crate::fwd::row_gate(&st, row)).is_some() {
+        return None;
+    }
+    if crate::fwd::layered(row, &st) && crate::sim::held(row) {
         return None;
     }
     if row.kind == Kind::Video {
-        let ls = crate::sim::layer_state(row);
-        if st.simulcast && ls.layer == LAYER_PAUSE && ls.target == LAYER_PAUSE {
-            return None;
-        }
         let first = st.first_rtp_ms.load(Ordering::Acquire);
         if first == 0 {
             return None;

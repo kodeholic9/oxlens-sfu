@@ -578,6 +578,29 @@ pub fn on_pub_room(stream: &crate::r#pub::PubStream, pub_room: &str) -> bool {
     stream.room.load().as_str() == pub_room
 }
 
+pub fn pub_gate(stream: &crate::r#pub::PubStream, pub_room: Option<&str>) -> Option<&'static str> {
+    match pub_room {
+        Some(r) if on_pub_room(stream, r) => None,
+        _ => Some("no_pub_room"),
+    }
+}
+
+pub const OWN_SLOT: &str = "own_slot";
+
+pub fn slot_row_gate(r: &DownRow, speaker: &str) -> Option<&'static str> {
+    if r.user == speaker {
+        return Some(OWN_SLOT);
+    }
+    if !r.open() {
+        return Some("row_gate");
+    }
+    None
+}
+
+pub fn layered(row: &DownRow, stream: &crate::r#pub::PubStream) -> bool {
+    !row.slot && stream.simulcast && stream.kind == Kind::Video
+}
+
 pub fn half_slot(tr: &Transport, kind: Kind) -> Result<(Arc<String>, Arc<SlotFan>), &'static str> {
     let room = tr.pub_room.load_full().ok_or("no_pub_room")?;
     let fan = crate::ops::slot_of(&room, kind).ok_or("prefan_gate")?;
@@ -665,24 +688,18 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         pkt.ep = ep.id;
         pkt.src_key = core::episode_src(track.src_key, ep.id);
         for r in fan.rows.load().iter() {
-            if r.user == tr.user {
-                continue;
-            }
             let rev = r.rev();
-            if !r.open() {
-                crate::ops::drop_count("row_gate");
-                continue;
+            match slot_row_gate(r, &tr.user) {
+                None => targets.push((r.clone(), rev)),
+                Some(OWN_SLOT) => {}
+                Some(why) => crate::ops::drop_count(why),
             }
-            targets.push((r.clone(), rev));
         }
         slot = Some((fan.clone(), ep.id));
     } else {
-        let Some(room) = tr.pub_room.load_full() else {
-            crate::ops::drop_count("no_pub_room");
-            return;
-        };
-        if !on_pub_room(stream, room.as_str()) {
-            crate::ops::drop_count("no_pub_room");
+        let room = tr.pub_room.load_full();
+        if let Some(why) = pub_gate(stream, room.as_deref().map(|r| r.as_str())) {
+            crate::ops::drop_count(why);
             return;
         }
         for r in stream.rows.load().iter() {
@@ -768,10 +785,8 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     }
     let now_ms = common::now_ms();
     let Some(path) = conn.send_ok(now_ms, |id| m.tcp_open(id)) else { return };
-    if !row.slot
-        && let Some(t) = &pkt.track
-        && t.stream.simulcast
-        && t.stream.kind == Kind::Video
+    if let Some(t) = &pkt.track
+        && layered(row, &t.stream)
         && !crate::sim::admit(row, t, pkt.keyframe, now_ms)
     {
         return;

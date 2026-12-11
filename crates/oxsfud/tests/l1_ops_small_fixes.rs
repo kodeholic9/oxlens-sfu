@@ -295,7 +295,7 @@ fn t7_9_stall_detection_sees_the_speaker_slot_in_pub_room() {
     let tid = slot_track_id(&h.r1.id, Kind::Audio);
     let row = row_of(&h.l.t, Kind::Audio, &tid);
     assert!(row.open(), "stand check — L's R1 audio slot row is open");
-    let got = oxsfud::ops::timers::eligible_from(&h.r1, &tid, &row, &h.l.p.user, common::now_ms());
+    let got = oxsfud::ops::timers::eligible_from(&h.r1, &tid, &row, common::now_ms());
     assert!(
         got.is_some(),
         "정:IMPL-ROOM-STALL 정:IMPL-FWD-ROOM S-sym-IMPL-FWD-ROOM-2 the stall detector judges the slot row of a speaker whose half tracks were published under another room name — the room is the speaker's pub_room, the same value the forwarding path reads"

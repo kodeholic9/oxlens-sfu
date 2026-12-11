@@ -116,3 +116,23 @@ fn t610_4_redeclare_declares_every_room_in_the_room_set() {
     let gone = drive(async { seen(&mut sub, &km, false).await && seen(&mut sub, &kh, false).await });
     assert!(gone, "stand check — removing both rooms withdraws both tokens");
 }
+
+#[test]
+fn a_create_whose_room_token_is_not_declared_is_refused_and_leaves_no_room() {
+    let _g = serial();
+    router();
+    let id = format!("{}*", tag("undeclared"));
+    let mut e = envelope(CallKind::CreateRoom, None, None);
+    e.body = json!({ "room_id": id, "name": id });
+    let res = drive(ops::rooms::create(&e));
+    assert_eq!(
+        res.as_ref().err().map(|f| f.code),
+        Some(oxsig::Code::InternalError.num()),
+        "정:IMPL-ROOM-LIFE 「생성 완료」 a room whose room token the bus refused is not answered as created — no gateway could find it: {res:?}"
+    );
+    assert!(sfu().rooms.get(&id).is_none(), "정:IMPL-ROOM-LIFE 「생성 완료」 the refused room is withdrawn from the room set — a create of the same id is a fresh room that declares again");
+    let ok = format!("{}-ok", tag("undeclared"));
+    let a = create(&ok);
+    assert!(holds_token(&a), "positive control — a room id the bus takes is declared and held");
+    destroy(&a);
+}

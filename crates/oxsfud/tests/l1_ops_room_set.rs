@@ -474,8 +474,8 @@ fn t_src_room_things_have_one_owner() {
         if t.contains("slots.store(") && !(l.file == "room/mod.rs" && matches!(l.func.as_str(), "insert" | "remove")) {
             bad.push(format!("{} writes the slot index outside Rooms::insert / remove", at(l)));
         }
-        if t.contains("rooms.remove(") && !(l.file == "ops/rooms.rs" && l.func == "destroy_room") {
-            bad.push(format!("{} removes a room outside destroy_room", at(l)));
+        if t.contains("rooms.remove(") && !(l.file == "ops/rooms.rs" && l.func == "take_down") {
+            bad.push(format!("{} removes a room outside take_down (destroy_room · the withdrawal of an undeclared room)", at(l)));
         }
         if t.contains("floor::start(") && !(l.file == "ops/rooms.rs" && l.func == "create") {
             bad.push(format!("{} starts an executor outside create", at(l)));

@@ -135,6 +135,7 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         return Err(Code::Overloaded.failure().with_details(serde_json::json!({ "retry_after_ms": ms })));
     }
     let mut rejoin = false;
+    let mut other = None;
     if let Some(old) = s.peer(&c.user) {
         if old.in_room(&req.room_id) && old.sid == c.sid && req.join_id != old.join_id(&req.room_id) {
             return join_same(s, &old, &room);
@@ -143,7 +144,7 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
             crate::gc::evict(&old, Some(&req.room_id), Why::Evict);
             rejoin = room.has(&c.user);
         } else if old.sid != c.sid {
-            crate::gc::evict(&old, None, Why::Evict);
+            other = Some(old);
         }
     }
     let hidden = c.hidden();
@@ -151,6 +152,9 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     if !rejoin && let Seat::Full { capacity, why } = room.seat_for(hidden, participant_type) {
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-JOIN", room = %room.id, user = %c.user, "in.why" = why, capacity, "join refused — room full");
         return Err(Code::RoomFull.failure().with_details(serde_json::json!({ "capacity": capacity })));
+    }
+    if let Some(old) = other {
+        crate::gc::evict(&old, None, Why::Evict);
     }
     let existing = s.peer(&c.user);
     if let Some(p) = &existing
@@ -366,10 +370,14 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
     let (room, fresh) = s.rooms.insert(room);
     if fresh {
         super::floor::start(&room);
-        if let Some(b) = crate::bus::get()
-            && let Some(t) = b.declare_room(&room.id).await
-        {
-            room.hold_token(t);
+        if let Some(b) = crate::bus::get() {
+            match b.declare_room(&room.id).await {
+                Some(t) => room.hold_token(t),
+                None => {
+                    withdraw(&room).await;
+                    return Err(Code::InternalError.failure());
+                }
+            }
         }
         crate::bus::room_material(&room.id, &Material::RoomCreated(room.summary()));
         match room.purpose.bot() {
@@ -378,6 +386,13 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
         }
     }
     ok(&created(&room))
+}
+
+async fn withdraw(room: &Arc<Room>) {
+    room.close();
+    if take_down(room).await {
+        tracing::warn!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, "in.why" = "token", "room withdrawn — room token not declared");
+    }
 }
 
 fn created(r: &Room) -> CreateRoomRes {
@@ -444,13 +459,21 @@ pub async fn expire_room(room: &Arc<Room>, why: Expiry) {
     destroy_room(room, "SV-IMPL-ROOM-LIFE", why.why()).await;
 }
 
-pub async fn destroy_room(room: &Arc<Room>, spec: &str, why: &str) {
-    let Some(s) = super::sfu() else { return };
+async fn take_down(room: &Arc<Room>) -> bool {
+    let Some(s) = super::sfu() else { return false };
     if !s.rooms.remove(room) {
-        return;
+        return false;
     }
     if super::floor::stop(room) {
         super::floor::drained(room).await;
+    }
+    true
+}
+
+pub async fn destroy_room(room: &Arc<Room>, spec: &str, why: &str) {
+    let Some(s) = super::sfu() else { return };
+    if !take_down(room).await {
+        return;
     }
     for t in s.tables.map.lock().map(|g| g.values().cloned().collect::<Vec<_>>()).unwrap_or_default() {
         t.forget_room(&room.id);

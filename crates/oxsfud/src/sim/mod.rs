@@ -243,6 +243,11 @@ pub fn judge(row: &DownRow, l: u8, keyframe: bool, now: u64, retry_due: bool, li
     (st, adopted)
 }
 
+pub fn held(row: &DownRow) -> bool {
+    let s = layer_state(row);
+    row.paused.load(Ordering::Acquire) || want(row) == LAYER_PAUSE || (s.layer == LAYER_PAUSE && s.target == LAYER_PAUSE)
+}
+
 pub fn admit(row: &DownRow, t: &Arc<PubTrack>, keyframe: bool, now: u64) -> bool {
     if row.paused.load(Ordering::Acquire) {
         return false;
