@@ -189,7 +189,7 @@ pub struct TalkFiles {
     reports: mpsc::UnboundedSender<Report>,
     ogg: OggSink,
     mkv: MkvSink,
-    slot: HashMap<u64, String>,
+    slot: HashMap<u64, Option<String>>,
     open: HashMap<String, u32>,
     video_talks: HashSet<String>,
     video_kept: HashSet<String>,
@@ -237,11 +237,17 @@ impl TalkFiles {
         let mkv: Vec<MkvFile> = self.mkv.files()[self.mkv_seen..].to_vec();
         self.mkv_seen += mkv.len();
         for f in mkv {
+            let video = f.owner.is_none() && f.tracks.iter().any(|x| x.kind == "video");
             let Some(t) = f.talk.clone() else {
-                drop_file(&f.path, "slot file without a talk id");
+                if video {
+                    let reason = reason_of(f.reason.as_deref());
+                    self.close(&f.path, None, MKV_MIME, f.duration_ms, &reason);
+                } else {
+                    drop_file(&f.path, "audio-only matroska of a slot without a talk id — its ogg holds the audio");
+                }
                 continue;
             };
-            if f.owner.is_none() && f.tracks.iter().any(|x| x.kind == "video") {
+            if video {
                 self.video_kept.insert(t.clone());
                 let reason = reason_of(f.reason.as_deref());
                 self.close(&f.path, Some(t), MKV_MIME, f.duration_ms, &reason);
@@ -258,7 +264,8 @@ impl TalkFiles {
         let pending = std::mem::take(&mut self.pending);
         for f in pending {
             let Some(t) = f.talk.clone() else {
-                drop_file(&f.path, "slot file without a talk id");
+                let reason = reason_of(f.reason.as_deref());
+                self.close(&f.path, None, OGG_MIME, f.samples / 48, &reason);
                 continue;
             };
             if self.open.get(&t).copied().unwrap_or(0) > 0 {
@@ -290,21 +297,27 @@ impl RecConsumer for TalkFiles {
             if s.owner.is_some() {
                 return Ok(());
             }
-            let Some(t) = s.talk.clone() else {
-                tracing::warn!(kind = "diag", spec = SPEC, room = %self.room, track_id = %s.track_id, "rec slot segment without a talk id — not recorded");
-                return Ok(());
-            };
-            if s.kind == "video" {
-                self.video_talks.insert(t.clone());
+            match s.talk.clone() {
+                Some(t) => {
+                    if s.kind == "video" {
+                        self.video_talks.insert(t.clone());
+                    }
+                    self.opened(&t, 1);
+                    self.slot.insert(s.id, Some(t));
+                }
+                None => {
+                    tracing::warn!(kind = "diag", spec = SPEC, room = %self.room, track_id = %s.track_id, "rec slot segment without a talk id — recorded, kept on disk only");
+                    self.slot.insert(s.id, None);
+                }
             }
-            self.opened(&t, 1);
-            self.slot.insert(s.id, t);
         }
         let Some(t) = self.slot.get(&s.id).cloned() else { return Ok(()) };
         let r = self.write(&Output::Segment(s.clone()));
         if s.event == SegmentKind::Closed {
             self.slot.remove(&s.id);
-            self.opened(&t, -1);
+            if let Some(t) = &t {
+                self.opened(t, -1);
+            }
             self.settle();
         }
         r

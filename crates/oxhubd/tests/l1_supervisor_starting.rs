@@ -1,45 +1,67 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · model: claude-opus-5-5
-//! 1층 감독자 — 유닛은 `Starting` 을 거쳐서만 `Running` 이 된다: `Running` 을 적는 자리마다 같은 흐름에서 `Starting` 이 먼저다(감독 고리 · 프로세스 안 유닛 · 게이트웨이 기동) · 준비 신호는 게이트웨이가 띄운 유닛에 hello 로 묻는 것뿐이라 밖에서 넣는 길이 없다 · `Running` 이 되기 전 창(`Inactive` · `Starting`)에는 준비 판정이 거짓이다(`/healthz/ready` 503)(context 202611/20261124b 서버 규칙 갈래).
+//! 1층 감독자 — 동작으로 잰다: 유닛은 `Starting` 을 거쳐서만 `Running` 이 된다(붙는 동안 `Starting` · hello 가 답한 뒤에만 `Running` 과 그 기동 신원) · `Running` 이 되기 전 창(`Inactive` · `Starting`)에는 준비 판정이 거짓이다(`/healthz/ready` 503)(context 202611/20261124b 서버 규칙 갈래).
 
 use std::time::Duration;
 
 use common::system::{Unit, UnitKind};
 use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState};
 
-fn src(rel: &str) -> Vec<String> {
-    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).expect("source").lines().map(|l| l.trim().to_string()).collect()
-}
+#[derive(Clone)]
+struct Hello;
 
-fn body<'a>(lines: &'a [String], head: &str) -> &'a [String] {
-    let s = lines.iter().position(|l| l.contains(head)).unwrap_or_else(|| panic!("stand check — {head}"));
-    let e = lines[s + 1..].iter().position(|l| l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("async fn ") || l.starts_with("pub async fn ")).map(|i| s + 1 + i).unwrap_or(lines.len());
-    &lines[s..e]
-}
-
-fn first(lines: &[String], needle: &str) -> Option<usize> {
-    lines.iter().position(|l| l.contains(needle))
-}
-
-#[test]
-fn running_is_only_written_after_starting() {
-    let sup = src("src/ops/supervisor.rs");
-    let mr = body(&sup, "pub fn mark_running(");
-    assert!(first(mr, "set(UnitState::Starting").zip(first(mr, "set(UnitState::Running")).is_some_and(|(a, b)| a < b), "S-sym-RULE-OPS-SUPERVISOR-2① in-process units go Starting then Running");
-    let ru = body(&sup, "async fn run_unit(");
-    let starting = first(ru, "u.set(UnitState::Starting, \"start\")").expect("stand check — run_unit starts its loop with Starting");
-    let running: Vec<usize> = ru.iter().enumerate().filter(|(_, l)| l.contains("set(UnitState::Running") || l.contains("became_running(")).map(|(i, _)| i).collect();
-    assert!(!running.is_empty() && running.iter().all(|&i| i > starting), "S-sym-RULE-OPS-SUPERVISOR-2① the supervised loop writes Running (or calls became_running) only after Starting: {running:?} vs {starting}");
-    let callers: Vec<&String> = sup.iter().filter(|l| l.contains("became_running(") && !l.contains("fn became_running")).collect();
-    assert_eq!(callers.len(), 1, "S-sym-RULE-OPS-SUPERVISOR-2① became_running is reached only from the supervised loop: {callers:?}");
-    let hub = src("src/main.rs");
-    for role in ["Role::Bus", "Role::Log"] {
-        let s = first(&hub, &format!("mark_state({role}, UnitState::Starting"));
-        let r = first(&hub, &format!("mark_state({role}, UnitState::Running"));
-        assert!(s.zip(r).is_some_and(|(s, r)| s < r), "S-sym-RULE-OPS-SUPERVISOR-2① {role} is marked Starting before Running at boot ({s:?} · {r:?})");
+#[tonic::async_trait]
+impl common::envelope::handle::handle_server::Handle for Hello {
+    async fn hello(&self, _: tonic::Request<common::envelope::handle::HelloReq>) -> Result<tonic::Response<common::envelope::handle::HelloRes>, tonic::Status> {
+        Ok(tonic::Response::new(common::envelope::handle::HelloRes { epoch: "e-remote".into(), build: "b".into() }))
     }
-    let pushes: Vec<&String> = sup.iter().chain(hub.iter()).filter(|l| l.contains("UnitState::Running") && l.contains("route(")).collect();
-    assert!(pushes.is_empty(), "S-sym-RULE-OPS-SUPERVISOR-2① no route pushes a unit to Running from outside: {pushes:?}");
+
+    async fn call(&self, _: tonic::Request<common::envelope::handle::CallReq>) -> Result<tonic::Response<common::envelope::handle::CallRes>, tonic::Status> {
+        Err(tonic::Status::unimplemented("l1"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_unit_is_starting_until_its_hello_answers_and_only_then_running() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+    let addr = format!("127.0.0.1:{port}");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let cfg = SupCfg {
+        node: "n1".into(),
+        hub_inst: "i1".into(),
+        build_label: None,
+        backoff_ms: vec![100],
+        intensity_max: 5,
+        intensity_window: Duration::from_secs(60),
+        hello_timeout: Duration::from_secs(5),
+        extra_args: Vec::new(),
+        sfu_args: Vec::new(),
+        launch: Vec::new(),
+    };
+    let unit = Unit { id: "n1".into(), kind: UnitKind::Remote, order: 1, role: "sfu".into(), addr: Some(addr.clone()), cmd: Vec::new(), enabled: true, api_key: None };
+    let s = Supervisor::new(&[unit], cfg, tx);
+    let (bus, _brx) = oxhubd::bus::Bus::open("n1", "i1", 1_000, oxhubd::bus::BusCfg { listen: vec!["127.0.0.1:0".into()], advertise: vec![], connect: vec![], namespace: "st".into() }).await.expect("bus");
+    s.mark_state(Role::Bus, UnitState::Running, "l1");
+    let u = s.unit("n1").expect("unit");
+    assert_eq!(u.state(), UnitState::Inactive, "stand check — held, not started");
+    s.start_sfu(bus.clone());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(u.state(), UnitState::Starting, "S-sym-RULE-OPS-SUPERVISOR-2① 띄운(붙는) 뒤 준비 신호 전에는 Starting — Inactive 에서 Running 으로 직행하지 않는다");
+    assert_eq!(u.epoch(), None, "Running 전에는 기동 신원(epoch)을 내지 않는다");
+    assert_eq!(s.down_units(), vec!["n1".to_string()], "S-sym-RULE-OPS-SUPERVISOR-2② Starting 창은 준비가 아니다(503)");
+    let at: std::net::SocketAddr = addr.parse().expect("addr");
+    tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder().add_service(common::envelope::handle::handle_server::HandleServer::new(Hello)).serve(at).await;
+    });
+    for _ in 0..300 {
+        if u.state() == UnitState::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((u.state(), u.epoch().as_deref()), (UnitState::Running, Some("e-remote")), "S-sym-RULE-OPS-SUPERVISOR-2① Running 은 hello 가 답한 뒤 — 그 답의 기동 신원과 함께");
+    assert!(s.down_units().is_empty(), "준비 = Running");
+    bus.close().await;
 }
 
 #[test]

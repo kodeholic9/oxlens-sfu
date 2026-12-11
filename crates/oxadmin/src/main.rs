@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
-//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`).
+//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다.
 
 mod http;
 
@@ -11,32 +11,36 @@ use serde_json::{Value, json};
 
 use http::Hub;
 
-const USAGE: &str = "oxadmin [--hub <host:port|url>] [--json] [--api-key K --api-secret S] <명령>
-  sfus | sfu <id> | rooms | room <id> | users | user <id> [--interval-ms <ms>] | snapshot | drops
-  bus [--all] | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
+const USAGE: &str = "oxadmin [--hub <host:port|url>] [--hub-ca <hub 인증서 PEM>] [--json] [--api-key K --api-secret S] <명령>
+  sfus | sfu <id> | rooms | room <id> | users | user <id> [--interval-ms <ms>] | snapshot | drops | transit
+  bus [--all] [--user <id>] | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
   probe <user> | user-cut <user> | reap <room> <user> | destroy <room> | log-level <level> [--ttl <secs>]
   history <user> [--session <지문>] [--room <R>] [--since <ms>] [--until <ms>] [--diag] [--stat] | history --room <R> …
   bot-diag <room> [--since <ms>] [--until <ms>]";
 
 struct Opts {
     hub: Option<String>,
+    hub_ca: Option<String>,
     json: bool,
     api_key: Option<String>,
     api_secret: Option<String>,
     interval_ms: u64,
     all: bool,
+    user: Option<String>,
     ttl: Option<u64>,
     pick: Vec<(&'static str, String)>,
     rest: Vec<String>,
 }
 
 fn opts(argv: Vec<String>) -> Result<Opts, String> {
-    let mut o = Opts { hub: None, json: false, api_key: None, api_secret: None, interval_ms: 1_000, all: false, ttl: None, pick: Vec::new(), rest: Vec::new() };
+    let mut o = Opts { hub: None, hub_ca: None, json: false, api_key: None, api_secret: None, interval_ms: 1_000, all: false, user: None, ttl: None, pick: Vec::new(), rest: Vec::new() };
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
         let mut val = |n: &str| it.next().ok_or_else(|| format!("{n} 에 값이 없다"));
         match a.as_str() {
             "--hub" => o.hub = Some(val("--hub")?),
+            "--hub-ca" => o.hub_ca = Some(val("--hub-ca")?),
+            "--user" => o.user = Some(val("--user")?),
             "--json" => o.json = true,
             "--api-key" => o.api_key = Some(val("--api-key")?),
             "--api-secret" => o.api_secret = Some(val("--api-secret")?),
@@ -209,23 +213,16 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
         "drops" => {
             let v = c.get("/admin/drops")?;
             if !c.raw(&v) {
-                let mut rows = Vec::new();
-                for u in arr(&v, "units") {
-                    if let Some(o) = u.as_object() {
-                        for (k, x) in o {
-                            if matches!(k.as_str(), "unit" | "sfu_id") {
-                                continue;
-                            }
-                            if k == "error" || x.as_u64().map(|n| n > 0).unwrap_or(true) {
-                                rows.push(json!({ "unit": u["unit"], "sfu_id": u["sfu_id"], "name": k, "count": x }));
-                            }
-                        }
-                    }
-                }
-                table(&rows, &["unit", "sfu_id", "name", "count"]);
+                table(&per_unit_rows(&v), &["unit", "sfu_id", "name", "count"]);
             }
         }
-        "bus" => bus(c, o.all)?,
+        "transit" => {
+            let v = c.get("/admin/transit")?;
+            if !c.raw(&v) {
+                table(&per_unit_rows(&v), &["unit", "sfu_id", "name", "count"]);
+            }
+        }
+        "bus" => bus(c, o.all, o.user.as_deref())?,
         "unit" => match r.get(1).map(|s| s.as_str()) {
             Some("list") => {
                 let v = c.get("/admin/supervisor/status")?;
@@ -243,19 +240,10 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
             }
             _ => return Err(format!("unit list | unit show <id>\n{USAGE}")),
         },
-        "load" | "stop" => {
+        "load" | "stop" | "kill" => {
             let id = need(r, 1, "유닛 id")?;
-            let v = c.post(&format!("/admin/supervisor/{cmd}/{}", enc(id)), None)?;
-            if !c.raw(&v) {
-                println!("{} {} → {}", cell(&v["id"]), cell(&v["from"]), cell(&v["to"]));
-            }
-        }
-        "kill" => {
-            let id = need(r, 1, "유닛 id")?;
-            let st = c.get("/admin/supervisor/status")?;
-            let epoch = arr(&st, "units").iter().find(|u| u["id"].as_str() == Some(id)).and_then(|u| u["epoch"].as_str().map(|s| s.to_string())).ok_or_else(|| format!("유닛 {id} 의 epoch 를 못 읽었다"))?;
-            eprintln!("if_epoch={epoch}");
-            let v = c.post(&format!("/admin/supervisor/kill/{}?if_epoch={}", enc(id), enc(&epoch)), None)?;
+            let q = if cmd == "load" { String::new() } else { confirm_query(c, cmd, id)? };
+            let v = c.post(&format!("/admin/supervisor/{cmd}/{}{q}", enc(id)), None)?;
             if !c.raw(&v) {
                 println!("{} {} → {}", cell(&v["id"]), cell(&v["from"]), cell(&v["to"]));
             }
@@ -326,6 +314,46 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
+pub fn per_unit_rows(v: &Value) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for u in arr(v, "units") {
+        let Some(o) = u.as_object() else { continue };
+        for (k, x) in o {
+            if !matches!(k.as_str(), "unit" | "sfu_id") {
+                rows.push(json!({ "unit": u["unit"], "sfu_id": u["sfu_id"], "name": k, "count": x }));
+            }
+        }
+    }
+    rows
+}
+
+pub fn confirm_kind(units: &Value, cmd: &str, id: &str) -> Result<Option<&'static str>, String> {
+    let u = arr(units, "units").iter().find(|u| u["id"].as_str() == Some(id)).ok_or_else(|| format!("유닛 {id} 없음"))?;
+    Ok(match (u["kind"].as_str(), u["id"].as_str(), cmd) {
+        (Some("inproc"), Some("bus"), "stop" | "kill") => Some("confirm"),
+        (Some("process" | "remote"), _, "kill") => Some("if_epoch"),
+        _ => None,
+    })
+}
+
+fn confirm_query(c: &Ctx, cmd: &str, id: &str) -> Result<String, String> {
+    let st = c.get("/admin/supervisor/status")?;
+    match confirm_kind(&st, cmd, id)? {
+        None => Ok(String::new()),
+        Some("confirm") => {
+            let snap = c.get("/admin/snapshot")?;
+            let hub_id = snap["hub_id"].as_str().map(|s| s.to_string()).ok_or("hub_id 를 못 읽었다")?;
+            eprintln!("confirm={hub_id}");
+            Ok(format!("?confirm={}", enc(&hub_id)))
+        }
+        Some(_) => {
+            let epoch = arr(&st, "units").iter().find(|u| u["id"].as_str() == Some(id)).and_then(|u| u["epoch"].as_str().map(|s| s.to_string())).ok_or_else(|| format!("유닛 {id} 의 epoch 를 못 읽었다"))?;
+            eprintln!("if_epoch={epoch}");
+            Ok(format!("?if_epoch={}", enc(&epoch)))
+        }
+    }
+}
+
 fn user(c: &Ctx, u: &str, interval_ms: u64) -> Result<(), String> {
     let path = format!("/admin/users/{}/media", enc(u));
     let a = c.get(&path)?;
@@ -379,8 +407,8 @@ fn user(c: &Ctx, u: &str, interval_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
-const HISTORY_KEYS: &[&str] = &["user", "session", "room", "track", "ssrc", "seq", "floor_sequence", "mbcp_seq", "arev"];
-const HISTORY_HEAD: &[&str] = &["ts", "mono", "node", "proc", "kind", "spec", "epoch", "unit", "area", "key", "from", "to", "cause", "msg"];
+const HISTORY_KEYS: &[&str] = &["user", "session", "room", "epoch", "unit", "track", "ssrc", "seq", "floor_sequence", "mbcp_seq", "arev"];
+const HISTORY_HEAD: &[&str] = &["ts", "mono", "node", "proc", "kind", "spec", "area", "key", "from", "to", "cause", "msg"];
 
 type Fields = Vec<(String, String)>;
 
@@ -399,6 +427,10 @@ fn jsonl(node: &str, f: &Fields) -> Value {
         m.insert(k.clone(), json!(v));
     }
     Value::Object(m)
+}
+
+pub fn keys_cell(f: &Fields) -> String {
+    HISTORY_KEYS.iter().filter(|k| !field(f, k).is_empty()).map(|k| format!("{k}={}", field(f, k))).collect::<Vec<_>>().join(" ")
 }
 
 fn history(c: &Ctx, user: Option<&str>, pick: &[(&str, String)]) -> Result<(), String> {
@@ -457,7 +489,7 @@ fn history(c: &Ctx, user: Option<&str>, pick: &[(&str, String)]) -> Result<(), S
             } else {
                 format!("{} {} {}→{}", field(f, "area"), field(f, "key"), field(f, "from"), field(f, "to"))
             };
-            let keys: Vec<String> = HISTORY_KEYS.iter().filter(|k| !field(f, k).is_empty()).map(|k| format!("{k}={}", field(f, k))).collect();
+            let keys = keys_cell(f);
             let rest: Vec<String> =
                 f.iter().filter(|(k, _)| !HISTORY_HEAD.contains(&k.as_str()) && !HISTORY_KEYS.contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect();
             let msg = [field(f, "msg").to_string(), rest.join(" ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
@@ -468,7 +500,7 @@ fn history(c: &Ctx, user: Option<&str>, pick: &[(&str, String)]) -> Result<(), S
                 "spec": field(f, "spec"),
                 "step": step,
                 "cause": field(f, "cause"),
-                "keys": keys.join(" "),
+                "keys": keys,
                 "msg": msg,
             })
         })
@@ -478,9 +510,13 @@ fn history(c: &Ctx, user: Option<&str>, pick: &[(&str, String)]) -> Result<(), S
     Ok(())
 }
 
-fn bus(c: &Ctx, all: bool) -> Result<(), String> {
+fn bus(c: &Ctx, all: bool, user: Option<&str>) -> Result<(), String> {
+    let uq = user.map(|u| format!("user={}", enc(u)));
     if !all {
-        let v = c.get("/admin/bus")?;
+        let v = c.get(&match &uq {
+            Some(q) => format!("/admin/bus?{q}"),
+            None => "/admin/bus".to_string(),
+        })?;
         if !c.raw(&v) {
             kv(&v, &["node", "inst", "namespace", "listen", "connect"]);
             println!("\npeers");
@@ -490,10 +526,20 @@ fn bus(c: &Ctx, all: bool) -> Result<(), String> {
             println!("\nrooms_seen");
             table(arr(&v, "rooms_seen"), &["room_id", "node", "inst"]);
             println!("\nisolated {}", cell(v.get("isolated").unwrap_or(&Value::Null)));
+            println!("last_event {}", cell(v.get("last_event").unwrap_or(&Value::Null)));
+            println!("sess {}", cell(v.get("sess").unwrap_or(&Value::Null)));
+            println!("\next");
+            match v.get("ext").and_then(Value::as_array) {
+                Some(rows) => table(rows, &["key", "pending", "conns"]),
+                None => println!("{}", cell(v.get("ext").unwrap_or(&Value::Null))),
+            }
         }
         return Ok(());
     }
-    let v = c.get("/admin/bus?all=1")?;
+    let v = c.get(&match &uq {
+        Some(q) => format!("/admin/bus?all=1&{q}"),
+        None => "/admin/bus?all=1".to_string(),
+    })?;
     if c.raw(&v) {
         return Ok(());
     }
@@ -565,7 +611,14 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let hub = match Hub::resolve(o.hub.as_deref(), std::env::var("OXADMIN_URL").ok()) {
+    let ca = match o.hub_ca.as_deref().map(std::fs::read).transpose() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[oxadmin] --hub-ca: {e}");
+            std::process::exit(2);
+        }
+    };
+    let hub = match Hub::resolve_with(o.hub.as_deref(), std::env::var("OXADMIN_URL").ok(), ca.as_deref()) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("[oxadmin] {e}");
@@ -656,6 +709,12 @@ fn bot_diag(c: &Ctx, room: &str, pick: &[(&str, String)]) -> Result<(), String> 
     }
     rows.sort_by_key(|r| r.0);
     if c.json {
+        for n in &cut {
+            eprintln!("★node {n} 잘림 — 앞(오래된 쪽)을 잘랐다(정책 logging.history_max_lines)");
+        }
+        for n in &notes {
+            eprintln!("{n}");
+        }
         for (_, node, l) in &rows {
             let mut o = l.clone();
             if let Some(m) = o.as_object_mut() {
@@ -984,3 +1043,36 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod ctl_tests {
+    use super::*;
+
+    #[test]
+    fn drops_and_transit_show_every_name_of_a_reached_unit_even_at_zero() {
+        let v = json!({ "units": [{ "unit": "hub", "log_queue_full": 0, "bus_ev_drop": 0 }, { "unit": "n1", "sfu_id": "e1", "le_1ms": 3 }, { "unit": "rec-n1", "error": 5001 }] });
+        let rows = per_unit_rows(&v);
+        let names: Vec<(String, String)> = rows.iter().map(|r| (cell(&r["unit"]), cell(&r["name"]))).collect();
+        assert!(names.contains(&("hub".into(), "log_queue_full".into())) && names.contains(&("hub".into(), "bus_ev_drop".into())), "운영:RULE-READ-DROPS 유닛마다 — 닿은 유닛의 0 도 보인다(「(없음)」과 갈린다): {names:?}");
+        assert!(names.contains(&("rec-n1".into(), "error".into())), "못 닿은 유닛은 error 로");
+        assert!(rows.iter().any(|r| r["name"] == "le_1ms" && r["sfu_id"] == "e1"), "운영:RULE-TOOL-ONE transit — 구간 칸 그대로");
+    }
+
+    #[test]
+    fn the_tool_reads_the_confirmation_each_target_needs() {
+        let st = json!({ "units": [{ "id": "bus", "kind": "inproc" }, { "id": "log", "kind": "inproc" }, { "id": "n1", "kind": "process", "epoch": "e1" }, { "id": "rec-n1", "kind": "process", "epoch": "e2" }, { "id": "far", "kind": "remote" }] });
+        assert_eq!(confirm_kind(&st, "stop", "bus"), Ok(Some("confirm")), "운영:RULE-RISK-CONFIRM — 버스 유닛 stop 은 node 종료라 hub id");
+        assert_eq!(confirm_kind(&st, "kill", "bus"), Ok(Some("confirm")));
+        assert_eq!(confirm_kind(&st, "kill", "rec-n1"), Ok(Some("if_epoch")), "녹음 · 봇 유닛 kill 도 epoch");
+        assert_eq!(confirm_kind(&st, "kill", "far"), Ok(Some("if_epoch")));
+        assert_eq!(confirm_kind(&st, "stop", "n1"), Ok(None), "process 유닛 stop 은 되돌릴 수 있음");
+        assert_eq!(confirm_kind(&st, "kill", "log"), Ok(None), "로거는 서버가 거절한다 — 확인값을 지어 싣지 않는다");
+        assert!(confirm_kind(&st, "kill", "nope").is_err());
+    }
+
+    #[test]
+    fn history_rows_carry_epoch_and_unit_as_correlation_keys() {
+        let f = common::log::line::fields("ts=T mono=1 node=n1 proc=hub kind=ev spec=SV-STATE-UNIT-STATE room=r1 epoch=e9 unit=rec-n1 area=OPS key=rec-n1 from=Starting to=Running cause=hello");
+        assert_eq!(keys_cell(&f), "room=r1 epoch=e9 unit=rec-n1", "운영:RULE-TOOL-ONE history 칸 — 상관 키(규격 차례) · epoch · unit 이 표에 보인다");
+    }
+}

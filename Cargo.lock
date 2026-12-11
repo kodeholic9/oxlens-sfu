@@ -2330,8 +2330,12 @@ dependencies = [
  "chrono",
  "common",
  "jsonwebtoken",
+ "rcgen",
+ "rustls-native-certs",
+ "rustls-pemfile",
  "serde",
  "serde_json",
+ "tokio-rustls",
 ]
 
 [[package]]

@@ -140,24 +140,26 @@ pub async fn drops(hub: &Hub) -> Value {
     json!({ "units": units })
 }
 
+async fn call_room_unit(u: &super::supervisor::UnitHandle, env: &Envelope) -> Reply {
+    let client = u.handle.lock().ok().and_then(|h| h.as_ref().map(|l| l.client.clone()));
+    let Some(mut c) = client else {
+        return Reply::fail(Code::SfuUnavailable);
+    };
+    let req = common::envelope::handle::CallReq { envelope: env.encode() };
+    match tokio::time::timeout(crate::bus::LOCAL_CALL_TIMEOUT, c.call(req)).await {
+        Ok(Ok(r)) => Reply::decode(&r.into_inner().reply).unwrap_or_else(|_| Reply::fail(Code::SfuError)),
+        Ok(Err(_)) => Reply::fail(Code::SfuUnavailable),
+        Err(_) => Reply::fail(Code::SfuError),
+    }
+}
+
 async fn per_room_unit(hub: &Hub, path: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for u in hub.sup.room_units() {
         if u.state() == UnitState::Disabled {
             continue;
         }
-        let client = u.handle.lock().ok().and_then(|h| h.as_ref().map(|l| l.client.clone()));
-        let Some(mut c) = client else {
-            out.push(json!({ "unit": u.id, "error": Code::SfuUnavailable.num() }));
-            continue;
-        };
-        let req = common::envelope::handle::CallReq { envelope: admin_env("GET", path, Value::Null).encode() };
-        let reply = match tokio::time::timeout(crate::bus::LOCAL_CALL_TIMEOUT, c.call(req)).await {
-            Ok(Ok(r)) => Reply::decode(&r.into_inner().reply).unwrap_or_else(|_| Reply::fail(Code::SfuError)),
-            Ok(Err(_)) => Reply::fail(Code::SfuUnavailable),
-            Err(_) => Reply::fail(Code::SfuError),
-        };
-        match reply {
+        match call_room_unit(&u, &admin_env("GET", path, Value::Null)).await {
             Reply::Ok { body: Value::Object(mut o) } => {
                 o.insert("unit".into(), json!(u.id));
                 if let Some(e) = u.epoch() {
@@ -210,7 +212,7 @@ pub async fn sfu_rooms(hub: &Hub, id: &str) -> AdminResult {
         .sfu_units()
         .into_iter()
         .find(|u| u.id == id || u.epoch().as_deref() == Some(id))
-        .ok_or_else(|| Code::PeerNotFound.failure().with_message("no such unit"))?;
+        .ok_or_else(no_unit)?;
     let epoch = u.epoch().ok_or_else(|| Code::SfuUnavailable.failure())?;
     let v = sfu_admin(hub, &hub.node, "GET", "/admin/rooms", Value::Null).await?;
     let rooms = v.get("rooms").cloned().unwrap_or(json!([]));
@@ -508,9 +510,7 @@ pub fn sup_status(hub: &Hub) -> Value {
             {
                 o["next_retry_ms"] = json!(t.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
             }
-            if u.role == Role::Sfu
-                && let Some(e) = u.epoch()
-            {
+            if let Some(e) = u.epoch() {
                 o["epoch"] = json!(e);
             }
             o
@@ -519,15 +519,47 @@ pub fn sup_status(hub: &Hub) -> Value {
     json!({ "units": units, "supervising": !hub.sup.units.is_empty() })
 }
 
-pub async fn sup_ctl(hub: &Hub, id: &str, which: &str, if_epoch: Option<&str>) -> AdminResult {
-    let u = hub.sup.unit(id).ok_or_else(|| Code::PeerNotFound.failure().with_message("no such unit"))?;
-    if which == "kill" && u.role == Role::Sfu {
-        let want = if_epoch.ok_or_else(|| Code::MissingField.failure().with_message("if_epoch"))?;
-        let have = u.epoch().unwrap_or_default();
-        if want != have {
-            return Err(Code::PreconditionFailed.failure().with_details(json!({ "expected": want, "actual": have })));
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmBy {
+    Nothing,
+    Epoch,
+    HubId,
+}
+
+pub fn confirm_by(role: Role, which: &str) -> ConfirmBy {
+    match (role, which) {
+        (Role::Bus, "stop" | "kill") => ConfirmBy::HubId,
+        (Role::Sfu | Role::Rec | Role::Bot, "kill") => ConfirmBy::Epoch,
+        _ => ConfirmBy::Nothing,
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Confirm<'a> {
+    pub if_epoch: Option<&'a str>,
+    pub confirm: Option<&'a str>,
+}
+
+pub fn confirm_ok(by: ConfirmBy, given: Confirm<'_>, epoch: Option<&str>, hub_id: &str) -> Result<(), Failure> {
+    let (name, got, have) = match by {
+        ConfirmBy::Nothing => return Ok(()),
+        ConfirmBy::Epoch => ("if_epoch", given.if_epoch, epoch.unwrap_or_default()),
+        ConfirmBy::HubId => ("confirm", given.confirm, hub_id),
+    };
+    let want = got.ok_or_else(|| Code::MissingField.failure().with_message(name))?;
+    if want != have {
+        return Err(Code::PreconditionFailed.failure().with_details(json!({ "expected": want, "actual": have })));
+    }
+    Ok(())
+}
+
+pub fn no_unit() -> Failure {
+    Code::PeerNotFound.failure().with_message("no such unit")
+}
+
+pub async fn sup_ctl(hub: &Hub, id: &str, which: &str, given: Confirm<'_>) -> AdminResult {
+    let u = hub.sup.unit(id).ok_or_else(no_unit)?;
+    confirm_ok(confirm_by(u.role, which), given, u.epoch().as_deref(), &hub.node)?;
     let before = (u.kind.as_str(), u.state().as_str());
     let (from, to) = hub.sup.request(id, which).await.map_err(|e| Code::PreconditionFailed.failure().with_message(e).with_details(refused_details(u.role, which, before)))?;
     Ok(json!({ "id": id, "from": from.as_str(), "to": to.as_str() }))
@@ -614,6 +646,12 @@ pub fn log_level_ask(body: &Value) -> Result<(LoggingLevel, Option<u32>), Failur
     Ok((lvl, ttl))
 }
 
+pub fn level_env(lvl: LoggingLevel, until: Option<u64>) -> Envelope {
+    let mut e = Envelope::new(CallKind::LogLevel);
+    e.body = json!({ "level": lvl.as_str(), "until": until });
+    e
+}
+
 pub async fn log_level(hub: &Hub, body: &Value) -> AdminResult {
     let (lvl, ttl) = log_level_ask(body)?;
     let from = hub.sender.level(common::now_ms());
@@ -624,9 +662,15 @@ pub async fn log_level(hub: &Hub, body: &Value) -> AdminResult {
         if u.state() != UnitState::Running {
             continue;
         }
-        let mut e = Envelope::new(CallKind::LogLevel);
-        e.body = json!({ "level": lvl.as_str(), "until": until });
-        if matches!(hub.bus.call_local(&e).await, Reply::Ok { .. }) {
+        if matches!(hub.bus.call_local(&level_env(lvl, until)).await, Reply::Ok { .. }) {
+            units.push(u.id.clone());
+        }
+    }
+    for u in hub.sup.room_units() {
+        if u.state() != UnitState::Running {
+            continue;
+        }
+        if matches!(call_room_unit(&u, &level_env(lvl, until)).await, Reply::Ok { .. }) {
             units.push(u.id.clone());
         }
     }

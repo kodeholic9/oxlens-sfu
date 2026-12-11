@@ -148,7 +148,7 @@ fn vp8_key_size_reads_the_keyframe_header_and_nothing_else() {
 
 #[test]
 fn the_unit_needs_a_data_root_and_reads_keep_days() {
-    let base = ["--id", "n", "--bus-namespace", "x", "--bus-connect", "tcp/1:1", "--system", "/s", "--hub-base", "http://127.0.0.1:1", "--grpc-listen", "127.0.0.1:1"];
+    let base = ["--id", "n", "--bus-namespace", "x", "--bus-connect", "tcp/1:1", "--system", "/s", "--hub-base", "http://127.0.0.1:1", "--grpc-listen", "127.0.0.1:1", "--policy", "/p.toml"];
     let argv = |extra: &[&str]| base.iter().chain(extra.iter()).map(|s| s.to_string()).collect::<Vec<_>>();
     assert!(oxbotd::unit::parse(argv(&[])).is_err(), "정:IMPL-CFG-SYSTEM-FILE — 봇 유닛은 --data-root 를 받는다");
     let a = oxbotd::unit::parse(argv(&["--data-root", "/d"])).unwrap();

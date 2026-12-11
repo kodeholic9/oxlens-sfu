@@ -65,6 +65,10 @@ impl Report {
     }
 }
 
+pub fn talk_id_form(s: &str) -> bool {
+    s.len() == 36 && s.starts_with(SYS_HASH) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 pub fn talk_id(at_ms: u64) -> String {
     format!("{SYS_HASH}{:012x}{}", at_ms & 0xffff_ffff_ffff, crate::random_hex(8))
 }
@@ -131,6 +135,10 @@ mod tests {
         assert!(id.starts_with("81330e4c0190a1b2c3d4"));
         assert!(id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(talk_id(1), talk_id(1));
+        assert!(talk_id_form(&id), "정:IMPL-CHAT-TALK 발언 id 꼴 — 지은 id 는 그 꼴이다");
+        for bad in ["0001", "slot", "tA", &id.to_uppercase(), &id[..35], &format!("{id}0"), &id.replacen("81330e4c", "81330e4d", 1)] {
+            assert!(!talk_id_form(bad), "{bad:?} is not a talk id");
+        }
     }
 
     #[test]

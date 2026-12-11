@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:RULE-OPS-SUPERVISOR · 정:RULE-OPS-SURFACE · 정:RULE-BUS-FATE · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-BUS-FAULTS · 운영:RULE-CTL-SUPERVISOR · 정:CAND-OPS-SUPERVISOR-DEFAULTS · 정:CAND-OPS-SHUTDOWN-NO-RESTART · 정:CAND-OPS-SUPERVISOR-EXTRA-TRANSITIONS · 정:CAND-OPS-ZENOH-UNIT-DOWN · 정:CAND-OPS-UNIT-STATE-LINE · 정:IMPL-OPS-REC-UNIT · 정:IMPL-OPS-BOT-UNIT · 정:RULE-OPS-LOGGER · model: claude-opus-5-5
-//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(방 유닛 — 녹음 · 봇 — 도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 토큰은 넘기지 않는다 — 유닛이 시스템 파일의 제 계정으로 스스로 받는다 · 지원 종류는 `Running` 마다 그 유닛의 종류 경로로 읽는다) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다.
+//! supervisor — `UnitState` 여덟 · 못 띄운 것도 기동 시도로 센다 · `Stopped` 뒤 기동은 창에 안 쌓는다 · 준비 = Hello 성공(방 유닛 — 녹음 · 봇 — 도 같다 — 그 Handle 은 유닛이 쥐고 로컬 미디어 서버 길과 섞지 않는다 · ready 에 세지 않는다 · 토큰은 넘기지 않는다 — 유닛이 시스템 파일의 제 계정으로 스스로 받는다 · 지원 종류는 `Running` 마다 그 유닛의 종류 경로로 읽는다) · 부모 생존 채널(stdin) · 종료 중엔 되살리지 않는다 · remote 는 같은 기계의 sfud 에 붙기만 한다(포트 기다림 없음 · 붙은 동안 1초마다 `Hello` — 실패 · 기동 신원 바뀜이면 `Down` · `stop` = 떼기 · `kill` = 떼고 다시 붙기) · 꺼 둔 유닛과 로거 유닛에 온 명령은 거절한다 · 로거 bind 실패도 같은 backoff · intensity 로 다시 묶는다(넘으면 `Blocked`) · 정지 유예는 `UNIT_STOP_GRACE` 하나 · 버스 유닛 `stop` · `kill` 의 답은 이룰 상태 `Stopping`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,6 +132,12 @@ pub fn supported_kinds(has_unit: bool, read: Option<&[String]>) -> Option<Vec<St
         (true, Some(k)) => Some(k.to_vec()),
         (true, None) => None,
     }
+}
+
+pub fn kinds_line(spec: &str, unit: &str, kinds: &[String], msg: &str) -> common::log::Line {
+    let l = common::log::Line::diag(spec).key("unit", unit);
+    let l = if kinds.is_empty() { l } else { l.rec("kinds", kinds.join(",")) };
+    l.msg(msg)
 }
 
 pub fn kinds_after(last: Option<Vec<String>>, got: Result<Vec<String>, String>) -> Option<Vec<String>> {
@@ -275,6 +281,67 @@ impl Supervisor {
     pub fn mark_state(&self, role: Role, to: UnitState, cause: &str) {
         for u in self.units.iter().filter(|u| u.role == role) {
             u.set(to, cause);
+        }
+    }
+
+    pub fn start_logger<F>(self: &Arc<Self>, start: F) -> bool
+    where
+        F: Fn() -> Result<(), String> + Send + Sync + 'static,
+    {
+        let Some(u) = self.units.iter().find(|u| u.role == Role::Log).cloned() else {
+            return match start() {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(kind = "diag", spec = "SV-RULE-OPS-LOGGER", "logger: {e} — no log unit in the system file to retry it");
+                    false
+                }
+            };
+        };
+        if u.state() == UnitState::Disabled {
+            return false;
+        }
+        u.set(UnitState::Starting, "start");
+        self.note_attempt(&u, true);
+        match start() {
+            Ok(()) => {
+                u.set(UnitState::Running, "bound");
+                true
+            }
+            Err(e) => {
+                tracing::warn!(kind = "diag", spec = "SV-RULE-OPS-LOGGER", unit = %u.id, "logger: {e}");
+                self.go_down(&u, "bind failed");
+                let me = self.clone();
+                tokio::spawn(async move { me.logger_retry(u, start).await });
+                false
+            }
+        }
+    }
+
+    async fn logger_retry<F>(self: Arc<Self>, u: Arc<UnitHandle>, start: F)
+    where
+        F: Fn() -> Result<(), String> + Send + Sync + 'static,
+    {
+        loop {
+            let wait = u.rec.lock().ok().and_then(|r| r.next_retry_at).map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
+            tokio::time::sleep(wait).await;
+            if self.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            u.set(UnitState::Starting, "backoff");
+            if self.note_attempt(&u, true) {
+                u.set(UnitState::Blocked, "intensity");
+                return;
+            }
+            match start() {
+                Ok(()) => {
+                    u.set(UnitState::Running, "bound");
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(kind = "diag", spec = "SV-RULE-OPS-LOGGER", unit = %u.id, "logger: {e}");
+                    self.go_down(&u, "bind failed");
+                }
+            }
         }
     }
 
@@ -562,7 +629,7 @@ impl Supervisor {
                 c = rx.recv() => match c {
                     Some(Cmd::Stop(ack)) => {
                         let from = u.set(UnitState::Stopping, "stop");
-                        terminate(&mut child, Duration::from_secs(5)).await;
+                        terminate(&mut child, common::system::UNIT_STOP_GRACE).await;
                         u.set(UnitState::Stopped, "stop");
                         let _ = ack.send(Ok((from, UnitState::Stopped)));
                         return Outcome::Stopped;
@@ -575,7 +642,7 @@ impl Supervisor {
                     }
                     Some(Cmd::Load(ack)) => { let _ = ack.send(Err("already running".into())); }
                     None => {
-                        terminate(&mut child, Duration::from_secs(5)).await;
+                        terminate(&mut child, common::system::UNIT_STOP_GRACE).await;
                         return Outcome::Gone;
                     }
                 }
@@ -624,7 +691,7 @@ impl Supervisor {
                 Err(_) => Err("call timed out".to_string()),
             };
             match &got {
-                Ok(k) => common::log::emit(common::log::Line::diag(spec).key("unit", &id).key("kinds", k.join(",")).msg(read_msg)),
+                Ok(k) => common::log::emit(kinds_line(spec, &id, k, read_msg)),
                 Err(w) => tracing::warn!(kind = "diag", spec = spec, unit = %id, "{keep_msg} — {w} — the last read set stays"),
             }
             if let Ok(mut g) = store.lock() {
@@ -647,7 +714,7 @@ impl Supervisor {
             }
             let from = u.state();
             let _ = self.fatal.send(format!("bus unit {which}"));
-            return Ok((from, if which == "kill" { UnitState::Down } else { UnitState::Stopped }));
+            return Ok((from, UnitState::Stopping));
         }
         let (tx, rx) = oneshot::channel();
         let cmd = match which {

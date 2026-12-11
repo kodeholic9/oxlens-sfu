@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:RULE-BUS-FATE · 정:RULE-OPS-SURFACE · 정:RULE-OPS-LOGGER · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
-//! oxhubd — 기동(로거 → 버스 → sfu) · 정지(클라 `LEAVE 5004` → 유닛 → 버스 → hub).
+//! oxhubd — 기동(로거 → 버스 → sfu · 로거 bind 실패는 감독자 backoff · intensity 로 다시 — 넘으면 `Blocked`) · 정지(클라 `LEAVE 5004` → 유닛 → 버스 → hub).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,20 +82,11 @@ async fn run(cfg: HubCfg) -> i32 {
     );
     let log_files = match (&cfg.log_socket, &cfg.log_dir) {
         (Some(sock), dir) => {
-            sup.mark_state(Role::Log, UnitState::Starting, "start");
             let dir = dir.clone().unwrap_or_else(|| std::path::PathBuf::from("."));
             let lc = ops::logger::LoggerCfg { socket: sock.clone(), dir: dir.clone(), policy: cfg.policy.logging.clone() };
-            match ops::logger::start(lc, &sender) {
-                Ok(()) => {
-                    sup.mark_state(Role::Log, UnitState::Running, "bound");
-                    Some(dir)
-                }
-                Err(e) => {
-                    tracing::warn!(kind = "diag", spec = "SV-RULE-OPS-LOGGER", "logger: {e}");
-                    sup.mark_state(Role::Log, UnitState::Down, "bind failed");
-                    None
-                }
-            }
+            let s2 = sender.clone();
+            sup.start_logger(move || ops::logger::start(lc.clone(), &s2));
+            Some(dir)
         }
         (None, _) => {
             sup.mark_state(Role::Log, UnitState::Disabled, "no log_socket");

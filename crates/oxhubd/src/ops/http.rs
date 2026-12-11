@@ -461,13 +461,16 @@ async fn a_room_snapshot(State(hub): St, ConnectInfo(p): Peer, Path(room): Path<
     guard!(hub, p, h);
     res(admin::room_snapshot(&hub, &room).await)
 }
-async fn a_sfu_rooms(State(hub): St, ConnectInfo(p): Peer, Path(id): Path<String>, h: HeaderMap) -> Response {
-    guard!(hub, p, h);
-    match admin::sfu_rooms(&hub, &id).await {
+fn unit_res(r: admin::AdminResult) -> Response {
+    match r {
         Ok(v) => ok(v),
         Err(f) if f.code == Code::PeerNotFound.num() => fail_status(404, f),
         Err(f) => fail(f),
     }
+}
+async fn a_sfu_rooms(State(hub): St, ConnectInfo(p): Peer, Path(id): Path<String>, h: HeaderMap) -> Response {
+    guard!(hub, p, h);
+    unit_res(admin::sfu_rooms(&hub, &id).await)
 }
 async fn a_user_media(State(hub): St, ConnectInfo(p): Peer, Path(user): Path<String>, h: HeaderMap) -> Response {
     guard!(hub, p, h);
@@ -513,13 +516,22 @@ async fn a_sup_status(State(hub): St, ConnectInfo(p): Peer, h: HeaderMap) -> Res
     guard!(hub, p, h);
     ok(admin::sup_status(&hub))
 }
+fn confirm_of(q: &std::collections::HashMap<String, String>) -> admin::Confirm<'_> {
+    admin::Confirm { if_epoch: q.get("if_epoch").map(|s| s.as_str()), confirm: q.get("confirm").map(|s| s.as_str()) }
+}
 async fn a_sup_load(State(hub): St, ConnectInfo(p): Peer, Path(id): Path<String>, h: HeaderMap) -> Response {
     guard!(hub, p, h);
-    res(admin::sup_ctl(&hub, &id, "load", None).await)
+    unit_res(admin::sup_ctl(&hub, &id, "load", admin::Confirm::default()).await)
 }
-async fn a_sup_stop(State(hub): St, ConnectInfo(p): Peer, Path(id): Path<String>, h: HeaderMap) -> Response {
+async fn a_sup_stop(
+    State(hub): St,
+    ConnectInfo(p): Peer,
+    Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
     guard!(hub, p, h);
-    res(admin::sup_ctl(&hub, &id, "stop", None).await)
+    unit_res(admin::sup_ctl(&hub, &id, "stop", confirm_of(&q)).await)
 }
 async fn a_sup_kill(
     State(hub): St,
@@ -529,7 +541,7 @@ async fn a_sup_kill(
     h: HeaderMap,
 ) -> Response {
     guard!(hub, p, h);
-    res(admin::sup_ctl(&hub, &id, "kill", q.get("if_epoch").map(|s| s.as_str())).await)
+    unit_res(admin::sup_ctl(&hub, &id, "kill", confirm_of(&q)).await)
 }
 async fn a_shutdown(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::collections::HashMap<String, String>>, h: HeaderMap) -> Response {
     guard!(hub, p, h);

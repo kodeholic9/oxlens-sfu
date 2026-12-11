@@ -206,6 +206,10 @@ pub fn admin_answer(env: &common::envelope::Envelope, log: Option<(u64, u64)>, k
             Reply::ok(serde_json::to_value(LogDrops { log_queue_full: q, log_spool_full: s }).unwrap_or_default())
         }
         (CallKind::Admin, true, Some(common::system::BOT_KINDS_PATH)) => Reply::ok(serde_json::to_value(Kinds { kinds: kinds.to_vec() }).unwrap_or_default()),
+        (CallKind::LogLevel, _, _) => match common::log::apply_level(&env.body) {
+            Ok(v) => Reply::ok(v),
+            Err(f) => Reply::fail(f),
+        },
         _ => Reply::fail(oxsig::Code::UnknownOp.failure().with_message(format!("{:?} {}", env.kind, env.path.as_deref().unwrap_or("")))),
     }
 }

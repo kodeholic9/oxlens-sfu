@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-OPS-SUPERVISOR · 정:RULE-BUS-FATE · 정:RULE-BUS-KEYSPACE · 정:RULE-BUS-SHAPE · 정:IMPL-FLR-TALK-REPORT · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
-//! 녹음 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--rec-keep-days` · `--system` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 녹음 계정(시스템 파일 rec 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 기동 회수(제 node 의 쓰는 중 조각 · 방 작업을 열기 전) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 보관 지우기(기동 때 · 하루 한 번) · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 정상으로 닫고 끝낸다.
+//! 녹음 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--rec-keep-days` · `--system` · `--policy` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 녹음 계정(시스템 파일 rec 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 기동 회수(제 node 의 쓰는 중 조각 · 방 작업을 열기 전) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 보관 지우기(기동 때 · 하루 한 번) · 기동 줄은 배너(`SV-STATE-UNIT-STATE` · `build` · 인자 · 정책 로깅 칸) · 정책 파일(`--policy`)의 로깅 값으로 로그를 세운다 · 끝난 방 작업은 맵에서 뺀다 · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 정상으로 닫고 알림까지 정지 유예(`UNIT_STOP_GRACE` − 여유) 안에 끝낸다(못 닫은 조각은 기동 회수).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -19,9 +19,6 @@ use crate::consumer::{RecoverCtx, Registry, SPEC};
 use crate::files::Layout;
 use crate::job::{Env, Presence, room_actor};
 
-pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
-pub const REPORT_GRACE: Duration = Duration::from_secs(10);
-
 pub struct Args {
     pub node: String,
     pub build: String,
@@ -36,25 +33,18 @@ pub struct Args {
     pub hub_ca: Option<PathBuf>,
     pub grpc: std::net::SocketAddr,
     pub restart: crate::Restart,
+    pub policy: PathBuf,
+    pub fields: Vec<(String, String)>,
 }
 
-pub const ARGS: [&str; 15] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "system", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
+pub const ARGS: [&str; 16] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "system", "policy", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
 
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut m: HashMap<String, String> = HashMap::new();
-    let mut it = argv.into_iter();
-    while let Some(k) = it.next() {
-        let Some(name) = k.strip_prefix("--") else { return Err(format!("unknown argument {k}")) };
-        if !ARGS.contains(&name) {
-            return Err(format!("unknown argument --{name}"));
-        }
-        let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
-        m.insert(name.to_string(), v);
-    }
-    let need = |k: &str| m.get(k).cloned().ok_or_else(|| format!("--{k} missing"));
+    let m = common::args::Args::parse(argv, &ARGS, &[]).map_err(|e| e.0)?;
+    let need = |k: &str| m.get(k).map(str::to_string).ok_or_else(|| format!("--{k} missing"));
     Ok(Args {
         node: need("id")?,
-        build: m.get("build").cloned().unwrap_or_default(),
+        build: m.get("build").map(str::to_string).unwrap_or_default(),
         ns: need("bus-namespace")?,
         connect: need("bus-connect")?,
         log_dir: m.get("log-dir").map(PathBuf::from),
@@ -65,8 +55,58 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         hub_base: need("hub-base")?,
         hub_ca: m.get("hub-ca").map(PathBuf::from),
         grpc: need("grpc-listen")?.parse().map_err(|e| format!("--grpc-listen: {e}"))?,
-        restart: crate::Restart::parse(m.get("backoff-ms").map(String::as_str), m.get("intensity-max").map(String::as_str), m.get("intensity-window-secs").map(String::as_str))?,
+        restart: crate::Restart::parse(m.get("backoff-ms"), m.get("intensity-max"), m.get("intensity-window-secs"))?,
+        policy: PathBuf::from(need("policy")?),
+        fields: m.banner_fields(),
     })
+}
+
+pub struct Boot<'a> {
+    pub proc_name: &'static str,
+    pub node: &'a str,
+    pub epoch: &'a str,
+    pub build: &'a str,
+    pub log_socket: Option<&'a PathBuf>,
+    pub log_dir: Option<&'a PathBuf>,
+    pub msg: &'a str,
+    pub fields: Vec<(String, String)>,
+}
+
+pub fn boot_log(b: Boot<'_>, policy: &common::policy::Policy) -> Result<Arc<common::log::Sender>, String> {
+    let sink = match b.log_socket {
+        Some(p) => Sink::Socket(p.clone()),
+        None => Sink::Stdout,
+    };
+    let sender = common::log::init(Setup { node: b.node.to_string(), proc_name: b.proc_name, epoch: Some(b.epoch.to_string()), sink, log_dir: b.log_dir.cloned() }, policy);
+    let mut fields = b.fields;
+    fields.extend(policy.banner_fields_unit());
+    let banner = common::log::banner::Banner {
+        head: &sender.head,
+        epoch: Some(b.epoch),
+        build: b.build,
+        unit: None,
+        msg: b.msg,
+        fields: &fields,
+        line_max: policy.logging.line_max_bytes as usize,
+    };
+    banner.lines().map_err(|e| e.to_string())?.into_iter().for_each(common::log::emit);
+    Ok(sender)
+}
+
+pub fn restart_fields(r: &crate::Restart) -> Vec<(String, String)> {
+    vec![
+        ("restart.backoff_ms".to_string(), r.backoff_ms.iter().map(u64::to_string).collect::<Vec<_>>().join(",")),
+        ("restart.intensity_max".to_string(), r.intensity_max.to_string()),
+        ("restart.intensity_window_secs".to_string(), r.intensity_window.as_secs().to_string()),
+    ]
+}
+
+pub fn stop_deadline(now: tokio::time::Instant) -> tokio::time::Instant {
+    now + common::system::unit_stop_budget()
+}
+
+pub fn prune_finished<T>(rooms: &mut HashMap<String, (T, tokio::task::JoinHandle<()>)>) {
+    rooms.retain(|_, (_, h)| !h.is_finished());
 }
 
 pub async fn main_with(registry: Registry) -> ! {
@@ -87,15 +127,28 @@ pub enum RoomCmd {
 }
 
 pub async fn run(a: Args, registry: Registry) -> i32 {
-    let policy = common::policy::Policy::default();
-    let sink = match &a.log_socket {
-        Some(p) => Sink::Socket(p.clone()),
-        None => Sink::Stdout,
+    let policy = match common::policy::Policy::load(&a.policy) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("oxtapd: --policy {e}");
+            return 2;
+        }
     };
     let epoch = common::ident::new_epoch();
-    let _sender = common::log::init(Setup { node: a.node.clone(), proc_name: "peer", epoch: Some(epoch.clone()), sink, log_dir: a.log_dir.clone() }, &policy);
+    let build = common::ident::build_id(common::ident::COMPILED, Some(&a.build));
     let kinds = registry.names();
-    tracing::info!(kind = "diag", spec = SPEC, build = %a.build, root = %a.root.display(), keep_days = a.keep_days, backoff_ms = ?a.restart.backoff_ms, intensity_max = a.restart.intensity_max, intensity_window_secs = a.restart.intensity_window.as_secs(), kinds = ?kinds, "rec unit boot");
+    let mut fields = a.fields.clone();
+    fields.push(("rec_keep_days".into(), a.keep_days.to_string()));
+    fields.extend(restart_fields(&a.restart));
+    fields.push(("kinds".into(), kinds.join(",")));
+    let boot = Boot { proc_name: "peer", node: &a.node, epoch: &epoch, build: &build, log_socket: a.log_socket.as_ref(), log_dir: a.log_dir.as_ref(), msg: "rec unit boot", fields };
+    let _sender = match boot_log(boot, &policy) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("oxtapd: {e}");
+            return 2;
+        }
+    };
     let ca = match &a.hub_ca {
         Some(p) => match std::fs::read(p) {
             Ok(b) => Some(b),
@@ -129,7 +182,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
         return 2;
     }
     let drops = Arc::new(AtomicU64::new(0));
-    let svc = crate::Svc { epoch, build: common::ident::build_id(common::ident::COMPILED, Some(&a.build)), drops: drops.clone(), kinds };
+    let svc = crate::Svc { epoch, build, drops: drops.clone(), kinds };
     let addr = a.grpc;
     tokio::spawn(async move {
         if let Err(e) = tonic::transport::Server::builder().add_service(common::envelope::handle::handle_server::HandleServer::new(svc)).serve(addr).await {
@@ -206,6 +259,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
             }
             c = room_rx.recv() => match c {
                 Some(RoomCmd::Up(r)) => {
+                    prune_finished(&mut rooms);
                     turn += 1;
                     let up = Presence { up: true, turn };
                     match rooms.get(&r) {
@@ -223,6 +277,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
                     if let Some((tx, _)) = rooms.get(&r) {
                         tx.send_modify(|p| p.up = false);
                     }
+                    prune_finished(&mut rooms);
                 }
                 Some(RoomCmd::BusGone) | None => {
                     tracing::error!(kind = "diag", spec = SPEC, "rec unit bus watch ended — closing every room job");
@@ -237,18 +292,19 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
         drop(tx);
         handles.push(h);
     }
-    let closed = tokio::time::timeout(SHUTDOWN_GRACE, async {
+    let deadline = stop_deadline(tokio::time::Instant::now());
+    let closed = tokio::time::timeout_at(deadline, async {
         for h in handles {
             let _ = h.await;
         }
     })
     .await;
     if closed.is_err() {
-        tracing::warn!(kind = "diag", spec = SPEC, grace_s = SHUTDOWN_GRACE.as_secs(), "rec unit stop grace passed — open fragments are left for recovery");
+        tracing::warn!(kind = "diag", spec = SPEC, grace_s = common::system::UNIT_STOP_GRACE.as_secs(), "rec unit stop grace passed — open fragments are left for recovery");
     }
     drop(env);
-    if tokio::time::timeout(REPORT_GRACE, line).await.is_err() {
-        tracing::warn!(kind = "diag", spec = SPEC, grace_s = REPORT_GRACE.as_secs(), "rec reports still queued at stop — not sent");
+    if tokio::time::timeout_at(deadline, line).await.is_err() {
+        tracing::warn!(kind = "diag", spec = SPEC, grace_s = common::system::UNIT_STOP_GRACE.as_secs(), "rec reports still queued at stop — not sent");
     }
     common::log::drain(Duration::from_millis(200));
     code

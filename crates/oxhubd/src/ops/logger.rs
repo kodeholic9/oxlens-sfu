@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use common::log::Sender;
 use common::policy::Logging;
 
+#[derive(Clone)]
 pub struct LoggerCfg {
     pub socket: PathBuf,
     pub dir: PathBuf,

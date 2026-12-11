@@ -26,7 +26,30 @@ pub struct Setup {
 }
 
 pub fn level_from_env(policy: &Policy) -> LoggingLevel {
-    std::env::var("OX_LOG_LEVEL").ok().and_then(|v| LoggingLevel::parse(v.trim())).unwrap_or(policy.logging.level)
+    env_level(std::env::var("OX_LOG_LEVEL").ok().as_deref(), policy).0
+}
+
+pub fn env_level(raw: Option<&str>, policy: &Policy) -> (LoggingLevel, Option<String>) {
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => (policy.logging.level, None),
+        Some(v) => match LoggingLevel::parse(v) {
+            Some(l) => (l, None),
+            None => (policy.logging.level, Some(v.to_string())),
+        },
+    }
+}
+
+pub fn apply_level(body: &serde_json::Value) -> Result<serde_json::Value, oxsig::Failure> {
+    let lvl = body
+        .get("level")
+        .and_then(|v| v.as_str())
+        .and_then(LoggingLevel::parse)
+        .ok_or_else(|| oxsig::Code::InvalidPayload.failure().with_message("level"))?;
+    let until = body.get("until").and_then(|v| v.as_u64());
+    let l = global().ok_or_else(|| oxsig::Code::InternalError.failure())?;
+    let from = l.level(crate::now_ms());
+    l.set_level(lvl, until);
+    Ok(serde_json::json!({ "from": from.as_str(), "to": lvl.as_str(), "until": until }))
 }
 
 pub fn init(setup: Setup, policy: &Policy) -> Arc<Sender> {
@@ -45,6 +68,9 @@ pub fn init(setup: Setup, policy: &Policy) -> Arc<Sender> {
     use tracing_subscriber::layer::SubscriberExt;
     let sub = tracing_subscriber::registry().with(layer::OxLayer { sender: sender.clone() });
     let _ = tracing::subscriber::set_global_default(sub);
+    if let (_, Some(v)) = env_level(std::env::var("OX_LOG_LEVEL").ok().as_deref(), policy) {
+        sender.emit(Line::diag("SV-RULE-OPS-LOGGER").rec("value", &v).rec("level", policy.logging.level.as_str()).msg("OX_LOG_LEVEL is not a level — the policy level stays"));
+    }
     sender
 }
 

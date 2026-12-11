@@ -17,6 +17,7 @@ pub struct HubCfg {
     pub system: System,
     pub system_path: PathBuf,
     pub policy: Policy,
+    pub policy_path: PathBuf,
     pub node: String,
     pub listen: String,
     pub log_dir: Option<PathBuf>,
@@ -36,6 +37,7 @@ impl HubCfg {
         let system = System::load(std::path::Path::new(&system_path)).map_err(|e| e.to_string())?;
         let system_path = std::fs::canonicalize(&system_path).unwrap_or_else(|_| PathBuf::from(&system_path));
         let policy = Policy::load(std::path::Path::new(&policy_path)).map_err(|e| e.to_string())?;
+        let policy_path = std::fs::canonicalize(&policy_path).unwrap_or_else(|_| PathBuf::from(&policy_path));
         let node = match args.get("id") {
             Some(n) => n.to_string(),
             None => system.first_sfu_unit().map(|u| u.id.clone()).ok_or_else(|| "--id 없음 · sfu 유닛 없음".to_string())?,
@@ -47,7 +49,7 @@ impl HubCfg {
         let log_dir = args.get("log-dir").map(PathBuf::from).or_else(|| system.hub.log_dir.as_ref().map(PathBuf::from));
         let log_socket = args.get("log-socket").map(PathBuf::from).or_else(|| system.hub.log_socket.as_ref().map(PathBuf::from));
         let build_label = args.get("build").map(|s| s.to_string());
-        Ok(HubCfg { args, system, system_path, policy, node, listen, log_dir, log_socket, build_label })
+        Ok(HubCfg { args, system, system_path, policy, policy_path, node, listen, log_dir, log_socket, build_label })
     }
 
     pub fn build_id(&self) -> String {
@@ -91,7 +93,7 @@ impl HubCfg {
     }
 
     pub fn unit_args(&self, ru: RoomUnit) -> Vec<String> {
-        let mut a = vec!["--system".to_string(), self.system_path.display().to_string()];
+        let mut a = vec!["--system".to_string(), self.system_path.display().to_string(), "--policy".to_string(), self.policy_path.display().to_string()];
         if ru.writes_files() {
             if let Some(r) = self.system.data_root() {
                 a.push("--data-root".into());
@@ -108,7 +110,7 @@ impl HubCfg {
         a.push("--intensity-window-secs".into());
         a.push(sv.intensity_window_secs.to_string());
         a.push("--hub-base".into());
-        a.push(hub_base(&self.system.hub.listen, &self.system.hub.base_path, self.system.hub.tls.is_some()));
+        a.push(hub_base(&self.listen, &self.system.hub.base_path, self.system.hub.tls.is_some()));
         if let Some(t) = &self.system.hub.tls {
             a.push("--hub-ca".into());
             a.push(t.cert.clone());

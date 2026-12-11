@@ -401,6 +401,10 @@ impl Policy {
         v
     }
 
+    pub fn banner_fields_unit(&self) -> Vec<(String, String)> {
+        self.logging_fields()
+    }
+
     pub fn banner_fields_hub(&self) -> Vec<(String, String)> {
         let mut v = self.logging_fields();
         let h = &self.hub;

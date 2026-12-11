@@ -109,26 +109,47 @@ impl Line {
                 push_kv(&mut out, k, v);
             }
         }
-        for (k, v) in &self.recs {
-            push_kv(&mut out, k, v);
-        }
+        let mut pieces: Vec<String> = self
+            .recs
+            .iter()
+            .map(|(k, v)| {
+                let mut p = String::new();
+                push_kv(&mut p, k, v);
+                p
+            })
+            .collect();
         if let Some(r) = &self.raw
             && !r.is_empty()
         {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(r);
+            pieces.push(r.clone());
         }
-        let Some(m) = &self.msg else {
-            return out;
-        };
         let mut full = out.clone();
-        push_kv(&mut full, "msg", m);
+        for p in &pieces {
+            if !full.is_empty() {
+                full.push(' ');
+            }
+            full.push_str(p);
+        }
+        if let Some(m) = &self.msg {
+            push_kv(&mut full, "msg", m);
+        }
         if full.len() <= max {
             return full;
         }
+        let reserve = " truncated=1".len() + if self.msg.is_some() { " msg=\"\"".len() } else { 0 };
+        for p in &pieces {
+            if out.len() + 1 + p.len() + reserve > max {
+                break;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(p);
+        }
         push_kv(&mut out, "truncated", "1");
+        let Some(m) = &self.msg else {
+            return out;
+        };
         let room = max.saturating_sub(out.len() + " msg=\"\"".len());
         let mut cut = String::new();
         for ch in m.chars() {

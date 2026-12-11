@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CHAT-TALK · 정:IMPL-FLR-TALK-REPORT · 정:RULE-OPS-DROPS · 정:RULE-BUS-KEYSPACE · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.CREATE_ROOM · model: claude-opus-5-5
-//! 녹음 유닛 라이브러리 — 얇은 실행 파일이 `unit::run(인자, 등록부)` 를 부른다 · 결과물 소비자 등록부(`consumer`) · 방 작업(`job`) · 파일 자리(`files`) · 로컬 게이트웨이 HTTP(`--hub-base` · TLS 면 `--hub-ca` 인증서 하나로 검증 · 방 토큰은 녹음 계정으로 `/auth/token` · 방 상세) · 닫은 녹취의 `rec` 알림 한 줄(일시 실패는 백오프로 다시 · 상한을 넘기면 버리고 센다) · 운영 표면(Handle `Call` 은 `/admin/drops` · 지원 종류 `GET /unit/record_kinds` = 등록된 이름 전부) · 방 작업 되살림 값(`Restart` — rec 유닛 인자 `--backoff-ms` · `--intensity-max` · `--intensity-window-secs`).
+//! 녹음 유닛 라이브러리 — 얇은 실행 파일이 `unit::run(인자, 등록부)` 를 부른다 · 결과물 소비자 등록부(`consumer`) · 방 작업(`job`) · 파일 자리(`files`) · 로컬 게이트웨이 HTTP(`--hub-base` · TLS 면 `--hub-ca` 인증서 하나로 검증 · 방 토큰은 녹음 계정으로 `/auth/token` · 방 상세) · 닫은 녹취의 `rec` 알림 한 줄(일시 실패는 백오프로 다시 · 상한을 넘기면 버리고 센다) · 운영 표면(Handle `Call` 은 `/admin/drops` · 지원 종류 `GET /unit/record_kinds` = 등록된 이름 전부 · 로그 수준 덮기 `LogLevel`) · 방 작업 되살림 값(`Restart` — rec 유닛 인자 `--backoff-ms` · `--intensity-max` · `--intensity-window-secs`).
 
 pub mod bus;
 pub mod consumer;
@@ -183,6 +183,10 @@ pub fn admin_answer(env: &common::envelope::Envelope, talk_drop: u64, log: Optio
             Reply::ok(o)
         }
         (CallKind::Admin, true, Some(common::system::REC_KINDS_PATH)) => Reply::ok(serde_json::json!({ "kinds": kinds })),
+        (CallKind::LogLevel, _, _) => match common::log::apply_level(&env.body) {
+            Ok(v) => Reply::ok(v),
+            Err(f) => Reply::fail(f),
+        },
         _ => Reply::fail(oxsig::Code::UnknownOp.failure().with_message(format!("{:?} {}", env.kind, env.path.as_deref().unwrap_or("")))),
     }
 }

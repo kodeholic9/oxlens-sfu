@@ -38,6 +38,12 @@ pub const ROLE_SFU: &str = "sfu";
 pub const ROLE_LOG: &str = "log";
 pub const ROLES: [&str; 4] = [ROLE_SFU, ROLE_LOG, ROLE_REC, ROLE_BOT];
 pub const BUS_UNIT_ID: &str = "bus";
+pub const UNIT_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+pub const UNIT_STOP_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub fn unit_stop_budget() -> std::time::Duration {
+    UNIT_STOP_GRACE.saturating_sub(UNIT_STOP_MARGIN)
+}
 pub const PARTICIPANT_TYPE_MAX: u8 = 2;
 
 pub fn participant_type_known(pt: u8) -> bool {

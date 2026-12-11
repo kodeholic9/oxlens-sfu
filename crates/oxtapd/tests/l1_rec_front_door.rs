@@ -3,7 +3,7 @@
 //! 1층 녹음 유닛은 넘겨받는 토큰 없이 뜬다 — 인자는 시스템 파일 경로(`--system`)이고 `--token` 은 모르는 인자다(게이트웨이가 토큰을 지어 넘기는 길이 없다 · 유닛이 녹음 계정으로 `/auth/token` 을 스스로 부른다).
 
 fn base() -> Vec<String> {
-    ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1"].iter().map(|s| s.to_string()).collect()
+    ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1", "--policy", "/etc/ox/policy.toml"].iter().map(|s| s.to_string()).collect()
 }
 
 #[test]

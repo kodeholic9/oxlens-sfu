@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use common::envelope::Envelope;
-use common::policy::LoggingLevel;
 use oxsig::msg::*;
 use oxsig::{Code, Failure, Op};
 use serde_json::{Value, json};
@@ -161,15 +160,5 @@ fn destroy(rid: &str, body: &Value) -> Result<Value, Failure> {
 }
 
 pub fn log_level(env: &Envelope) -> Result<Value, Failure> {
-    let lvl = env
-        .body
-        .get("level")
-        .and_then(|v| v.as_str())
-        .and_then(LoggingLevel::parse)
-        .ok_or_else(|| Code::InvalidPayload.failure().with_message("level"))?;
-    let until = env.body.get("until").and_then(|v| v.as_u64());
-    let l = common::log::global().ok_or_else(|| Code::InternalError.failure())?;
-    let from = l.level(common::now_ms());
-    l.set_level(lvl, until);
-    Ok(json!({ "from": from.as_str(), "to": lvl.as_str(), "until": until }))
+    common::log::apply_level(&env.body)
 }

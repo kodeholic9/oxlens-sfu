@@ -103,7 +103,7 @@ pub fn tracks_closed_name(staged: &str, run: &str) -> String {
 pub fn talk_of(room: &str, file: &str) -> Option<String> {
     let rest = file.strip_prefix(room)?.strip_prefix('-')?;
     let (talk, _) = rest.split_once('-')?;
-    (!talk.is_empty() && common::keyspace::valid_piece(talk)).then(|| talk.to_string())
+    common::talk::talk_id_form(talk).then(|| talk.to_string())
 }
 
 pub const NAME_MAX: usize = 255;

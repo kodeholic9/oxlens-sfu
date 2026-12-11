@@ -19,6 +19,8 @@ use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 const TALK: &str = "81330e4c0190a1b2c3d4e5f60718293a4b5c";
+const TA: &str = TALK;
+const TB: &str = "81330e4c0190a1b2c3d5e5f60718293a4b5d";
 
 fn root(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("oxtapd-l1-{tag}-{}", std::process::id()));
@@ -57,7 +59,7 @@ fn talks_in(room: &str, a_frames: u64, b_frames: u64) -> Vec<Record> {
     });
     let mut recs = vec![record(1, 0, Channel::Track, tracks.to_string().into_bytes())];
     let (mut aseq, mut vseq) = (0u16, 0u16);
-    for (src, t0, who, talk, video, frames) in [(7u32, 0u64, "A", "tA", true, a_frames), (8, 3_000, "B", "tB", false, b_frames)] {
+    for (src, t0, who, talk, video, frames) in [(7u32, 0u64, "A", TA, true, a_frames), (8, 3_000, "B", TB, false, b_frames)] {
         let n = recs.len() as u32 + 1;
         recs.push(record(n, t0, Channel::Floor, serde_json::json!({ "room": room, "event": "taken", "user_id": who, "sources": [src, src + 10], "seq": n, "talk": talk }).to_string().into_bytes()));
         for i in 0..frames {
@@ -124,7 +126,7 @@ fn recovery_keeps_and_reports_talks_of_a_room_whose_id_is_not_a_plain_file_name(
     let l = Layout::new(root("recover-room"), "n1");
     let got = crash_then_recover(&l, "400", room, &talks_in(room, 100, 100));
     let talks: Vec<&str> = got.iter().map(|(t, _, _, _)| t.as_str()).collect();
-    assert_eq!(talks, vec!["tA", "tB"], "정:IMPL-OPS-REC-UNIT 기동 회수 — 방 id 가 파일 이름 글자 밖이어도 발언을 찾아 알린다: {got:?}");
+    assert_eq!(talks, vec![TA, TB], "정:IMPL-OPS-REC-UNIT 기동 회수 — 방 id 가 파일 이름 글자 밖이어도 발언을 찾아 알린다: {got:?}");
     assert_eq!(oxtapd::files::files_under(&l.closed("rec", room)).len(), 2, "both talks are kept under rec/{{room}}/");
 }
 
@@ -132,17 +134,17 @@ fn recovery_keeps_and_reports_talks_of_a_room_whose_id_is_not_a_plain_file_name(
 fn recovery_reports_an_audio_talk_as_ogg_and_a_video_talk_as_matroska() {
     let l = Layout::new(root("recover-kinds"), "n1");
     let got = crash_then_recover(&l, "500", "r", &talks_in("r", 100, 150));
-    let b: Vec<&(String, String, String, String)> = got.iter().filter(|x| x.0 == "tB").collect();
+    let b: Vec<&(String, String, String, String)> = got.iter().filter(|x| x.0 == TB).collect();
     assert_eq!(b.len(), 1, "{got:?}");
     assert_eq!((b[0].2.as_str(), b[0].3.as_str()), ("audio/ogg", "crash"), "정:IMPL-OPS-REC-UNIT 파일 — 영상 트랙이 없는 발언은 .ogg(보류 뒤 음성만 연 matroska 는 버린다)");
-    assert!(!names(&l.closed("rec", "r")).iter().any(|n| n.starts_with("r-tB-") && n.ends_with(".mkv")), "{:?}", names(&l.closed("rec", "r")));
+    assert!(!names(&l.closed("rec", "r")).iter().any(|n| n.starts_with(&format!("r-{TB}-")) && n.ends_with(".mkv")), "{:?}", names(&l.closed("rec", "r")));
     let cut: Vec<Record> = talks_in("r", 140, 0).into_iter().filter(|r| r.log_time < 2_700 * 1_000_000).collect();
     let l2 = Layout::new(root("recover-video"), "n1");
     let got = crash_then_recover(&l2, "600", "r", &cut);
-    assert_eq!(got.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect::<Vec<_>>(), vec![("tA", "video/x-matroska")], "정:IMPL-OPS-REC-UNIT — 영상 발언 가운데 죽어도 회수는 matroska(마감)를 그 발언의 녹취로 알린다: {got:?}");
+    assert_eq!(got.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect::<Vec<_>>(), vec![(TA, "video/x-matroska")], "정:IMPL-OPS-REC-UNIT — 영상 발언 가운데 죽어도 회수는 matroska(마감)를 그 발언의 녹취로 알린다: {got:?}");
     let kept = names(&l2.closed("rec", "r"));
-    assert!(kept.contains(&"r-tA-A.mkv".to_string()), "{kept:?}");
-    assert!(kept.contains(&"r-tA-A.ogg".to_string()), "the talk's ogg stays on disk as a second file — nothing recovered is deleted: {kept:?}");
+    assert!(kept.contains(&format!("r-{TA}-A.mkv")), "{kept:?}");
+    assert!(kept.contains(&format!("r-{TA}-A.ogg")), "the talk's ogg stays on disk as a second file — nothing recovered is deleted: {kept:?}");
 }
 
 #[test]
@@ -332,11 +334,12 @@ fn talk_files_close_under_rec_one_per_talk_with_the_reason() {
     let (c, mut rx) = ctx(&l, "100");
     let mut t = TalkFiles::open(&c).expect("talk");
     feed(&mut t, &talk_stream(), Some("end"));
-    assert_eq!(names(&l.closed("rec", "r")), vec!["r-tA-A.mkv".to_string(), "r-tB-B.ogg".to_string()], "정:IMPL-OPS-REC-UNIT 파일 — 발언마다 하나 · 영상 트랙이 든 발언은 .mkv(음성도 그 안) · 아니면 .ogg");
+    assert_eq!(names(&l.closed("rec", "r")), vec![format!("r-{TA}-A.mkv"), format!("r-{TB}-B.ogg")], "정:IMPL-OPS-REC-UNIT 파일 — 발언마다 하나 · 영상 트랙이 든 발언은 .mkv(음성도 그 안) · 아니면 .ogg");
     let got = reports(&mut rx);
-    assert!(got.iter().any(|x| x.0 == "tB" && x.3 == "end") && got.iter().all(|x| !x.3.is_empty()), "정:IMPL-OPS-REC-UNIT 알림 — 닫힘 사유는 닫을 때 진단 줄 하나(rec closed)에 · 닫을 때 준 사유: {got:?}");
+    assert!(got.iter().any(|x| x.0 == TB && x.3 == "end") && got.iter().all(|x| !x.3.is_empty()), "정:IMPL-OPS-REC-UNIT 알림 — 닫힘 사유는 닫을 때 진단 줄 하나(rec closed)에 · 닫을 때 준 사유: {got:?}");
     let got: Vec<(&str, &str, &str)> = got.iter().map(|(t, p, m, _)| (t.as_str(), p.as_str(), m.as_str())).collect();
-    assert_eq!(got, vec![("tA", "rec/r/r-tA-A.mkv", "video/x-matroska"), ("tB", "rec/r/r-tB-B.ogg", "audio/ogg")], "정:IMPL-CHAT-TALK 2 — rec 알림도 발언마다 하나");
+    let (pa, pb) = (format!("rec/r/r-{TA}-A.mkv"), format!("rec/r/r-{TB}-B.ogg"));
+    assert_eq!(got, vec![(TA, pa.as_str(), "video/x-matroska"), (TB, pb.as_str(), "audio/ogg")], "정:IMPL-CHAT-TALK 2 — rec 알림도 발언마다 하나");
     assert!(oxtapd::files::files_under(&l.run_dir("100")).is_empty(), "nothing half-written stays in the run folder");
     assert!(oxtapd::files::files_under(&l.closed("tracks", "r")).is_empty(), "talk files do not write personal tracks");
 }
@@ -389,8 +392,8 @@ fn startup_recovery_closes_each_fragment_and_leaves_other_nodes_alone() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     Registry::defaults().recover(&RecoverCtx { layout: l.clone(), runs: l.runs(), reports: tx, reason: "crash" });
     let closed = names(&l.closed("rec", "r"));
-    assert!(closed.contains(&"r-tA-A.mkv".to_string()) && closed.contains(&"r-tB-B.ogg".to_string()), "정:IMPL-OPS-REC-UNIT 기동 회수 — 마감해 닫힌 경로로: {closed:?}");
-    let o = std::fs::read(l.closed("rec", "r").join("r-tB-B.ogg")).expect("ogg");
+    assert!(closed.contains(&format!("r-{TA}-A.mkv")) && closed.contains(&format!("r-{TB}-B.ogg")), "정:IMPL-OPS-REC-UNIT 기동 회수 — 마감해 닫힌 경로로: {closed:?}");
+    let o = std::fs::read(l.closed("rec", "r").join(format!("r-{TB}-B.ogg"))).expect("ogg");
     let last = o.windows(4).rposition(|w| w == b"OggS").expect("page");
     assert_eq!(o[last + 5] & 0x04, 0x04, "정:IMPL-OPS-REC-UNIT 기동 회수 — Ogg 는 끝 표지를 덧붙인다");
     let got = reports(&mut rx);
@@ -476,7 +479,7 @@ fn the_unit_answers_its_record_kinds_and_takes_the_supervisor_restart_values() {
     for bad in [(Some("x"), None, None), (Some(""), None, None), (None, Some("-1"), None), (None, None, Some("w"))] {
         assert!(oxtapd::Restart::parse(bad.0, bad.1, bad.2).is_err(), "틀린 값은 거절 {bad:?}");
     }
-    let base: Vec<String> = ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--system", "/s.toml", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1"].iter().map(|s| s.to_string()).collect();
+    let base: Vec<String> = ["--id", "n1", "--bus-namespace", "t", "--bus-connect", "tcp/1", "--data-root", "/d", "--system", "/s.toml", "--hub-base", "http://h:1/m", "--grpc-listen", "127.0.0.1:1", "--policy", "/p.toml"].iter().map(|s| s.to_string()).collect();
     assert!(oxtapd::unit::parse(base.clone()).is_ok());
     let mut bad = base;
     bad.extend(["--nope".to_string(), "1".to_string()]);
