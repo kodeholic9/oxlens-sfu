@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.12 · 연:RULE-TRN-IDEMPOTENT · 연:RULE-ROOM-LEAVE-FAIL · 정:IMPL-GC-PEER-REAP · model: claude-fable-5-2
+// spec: v1.12 · 연:RULE-TRN-IDEMPOTENT · 연:PUB.S.add_again · 연:RULE-ROOM-LEAVE-FAIL · 정:IMPL-GC-PEER-REAP · model: claude-fable-5-2
 //! 1층 제어 층 — 옛 세션의 늦은 요청(context 202611/20261115e). 같은 사람이 새 세션으로 다시 붙은 뒤에 닿은 옛 세션의 `ROOM_LEAVE` · `MESSAGE` 는 「세션 + 방」으로 가려 `3002` 이고 새 세션의 Peer 는 그 방에 그대로다. 겹침 없이 요청 하나로 선다.
 
 mod support;
@@ -92,6 +92,25 @@ fn old_session_affiliation_is_refused() {
     let got = ops::media::affiliation(&old_of(&u.p), &json!({ "pub_select": r.id, "pub_select_join_id": jid }));
     assert_eq!(code(&got), Some(3002), "an old session's affiliation is answered as not in the room");
     assert_eq!(oxsfud::aff::pub_room(&u.p), before, "the new session's publish room is untouched");
+}
+
+#[test]
+fn old_session_add_again_is_refused_and_the_same_session_still_gets_its_track() {
+    let _g = serial();
+    let r = room(&tag("old-add-again"));
+    let u = subscriber(&tag("u"));
+    enter(&u.p, &r);
+    oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
+    let (st, _t) = published(&u.p, &r.id, oxsig::msg::Kind::Audio, oxsig::msg::Duplex::Full);
+    let jid = u.p.join_id(&r.id).expect("stand check — entered with a join id");
+    let body = |j: &str| json!({ "room_id": r.id, "join_id": j, "tracks": [{ "kind": "audio", "ssrc": 9, "mid": st.mid, "pt": 111 }] });
+    let old = ops::media::publish(&old_of(&u.p), &body("j-stale"));
+    assert_eq!(code(&old), Some(3002), "연:PUB.S.add_again 「같은 발행 연결」 — an old session's add with the same mid is not answered with the new session's track");
+    let again = ops::media::publish(&ctx_of(&u.p), &body("j-stale"));
+    let tracks = again.as_ref().ok().and_then(|v| v["tracks"].as_array().cloned()).unwrap_or_default();
+    assert_eq!(tracks.first().and_then(|t| t["track_id"].as_str()), Some(st.track_id.as_str()), "연:PUB.S.add_again — the same session's add again answers its track before the join id check ({again:?})");
+    let fresh = ops::media::publish(&ctx_of(&u.p), &body(&jid));
+    assert!(fresh.is_ok(), "control — the current join id is answered too");
 }
 
 #[test]

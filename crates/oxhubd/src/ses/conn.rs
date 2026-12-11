@@ -308,6 +308,7 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                 }
                 Out::Notice { op, body, receipt } => {
                     if let Err(code) = w.push(op, body, receipt) {
+                        rx.close();
                         let _ = send_leave(&mut sink, &mut w, code, None).await;
                         if let Ok(mut g) = lc.lock() {
                             g.replace(code);
@@ -326,6 +327,7 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                     }
                 }
                 Out::Leave { code, details } => {
+                    rx.close();
                     let _ = send_leave(&mut sink, &mut w, code, details).await;
                     if let Ok(mut g) = lc.lock() {
                         g.get_or_insert(code);
@@ -333,6 +335,7 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                     break;
                 }
                 Out::Close => {
+                    rx.close();
                     let _ = sink.send(Message::Close(None)).await;
                     break;
                 }
@@ -343,6 +346,7 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                 }
             }
         }
+        rx.close();
         let _ = sink.close().await;
     });
 
@@ -350,6 +354,9 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     let pconn = conn.clone();
     let processor = tokio::spawn(async move {
         while let Some((s, r)) = req_rx.recv().await {
+            if !serves(&s, &pconn) {
+                break;
+            }
             super::handle_request(&pctx, &s, &pconn, r).await;
         }
     });
@@ -357,6 +364,9 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     let cconn = conn.clone();
     let chat_processor = tokio::spawn(async move {
         while let Some((s, r)) = chat_rx.recv().await {
+            if !serves(&s, &cconn) {
+                break;
+            }
             super::handle_request(&cctx, &s, &cconn, r).await;
         }
     });
@@ -366,13 +376,17 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     let heartbeat = Duration::from_millis(ctx.policy.hub.heartbeat_timeout_ms as u64);
     loop {
         let until = read_until(session.is_some(), bind_by, tokio::time::Instant::now(), heartbeat);
-        let msg = match tokio::time::timeout_at(until, stream.next()).await {
-            Err(_) => {
-                conn.leave(Code::HeartbeatTimeout, session.as_deref());
-                break;
-            }
-            Ok(None) | Ok(Some(Err(_))) => break,
-            Ok(Some(Ok(m))) => m,
+        let msg = tokio::select! {
+            biased;
+            _ = conn.tx.closed() => break,
+            r = tokio::time::timeout_at(until, stream.next()) => match r {
+                Err(_) => {
+                    conn.leave(Code::HeartbeatTimeout, session.as_deref());
+                    break;
+                }
+                Ok(None) | Ok(Some(Err(_))) => break,
+                Ok(Some(Ok(m))) => m,
+            },
         };
         let data = match msg {
             Message::Binary(b) => b,
@@ -485,6 +499,10 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     if let Some(s) = session {
         super::socket_dropped(&ctx, &s, conn.id, code).await;
     }
+}
+
+pub fn serves(s: &Session, c: &Conn) -> bool {
+    !c.tx.is_closed() && s.conn().is_some_and(|now| now.id == c.id)
 }
 
 async fn send_leave(

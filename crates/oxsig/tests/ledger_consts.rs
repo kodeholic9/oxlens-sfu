@@ -1,66 +1,80 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.5 · 연:ERR.type.Failure · 연:TRN.oplist · 연:FLR.wire · 연:RULE-FLR-TIMERS · model: claude-opus-5-5
-//! 1층 — wire 상수가 연동규격서 원장 행과 같다: 오류 코드(번호 · 이름 · permanent · 폐기 번호) · op(번호 · 이름 · 방향) · 발언권 메시지 번호 · 발언권 타이머 · 재전송 횟수.
+//! 1층 — wire 상수가 연동규격서 원장 행과 같다: 오류 코드 전부(번호 · 이름 · permanent · 폐기 번호) · op 전량(번호 · 이름 · 방향) — 원장은 `sync:server` 가 옮긴 `testdata/spec/protocol/out/wire.json`(원천 `protocol/out/ir.json` 의 `ws.bands` · `ws.ops`) · 발언권 메시지 번호 · 발언권 타이머 · 재전송 횟수.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use oxsig::Code;
 use oxsig::code::RETIRED;
 use oxsig::floor::{self, timers};
 use oxsig::op::{Dir, Op};
 
-fn row(c: Code) -> (u16, &'static str, Option<bool>) {
-    (c.num(), c.name(), c.permanent())
+fn spec_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("OXLENS_SPEC") {
+        return PathBuf::from(p);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/spec")
 }
 
-fn op_row(o: Op) -> (u16, &'static str, Dir) {
-    (o.as_u16(), o.name(), o.dir())
+fn ledger() -> serde_json::Value {
+    let dir = spec_dir();
+    let copy = dir.join("protocol/out/wire.json");
+    if copy.is_file() {
+        return serde_json::from_str(&std::fs::read_to_string(&copy).expect("wire.json")).expect("wire.json");
+    }
+    let source = dir.join("protocol/out/ir.json");
+    let text = std::fs::read_to_string(&source).unwrap_or_else(|e| panic!("원장 없음 {} · {}: {e} — context/spec 에서 npm run sync:server", copy.display(), source.display()));
+    let ws = serde_json::from_str::<serde_json::Value>(&text).expect("ir.json")["ws"].clone();
+    let err: Vec<serde_json::Value> = ws["bands"].as_array().expect("bands").iter().flat_map(|b| b["rows"].as_array().cloned().unwrap_or_default()).collect();
+    serde_json::json!({ "err": err, "op": ws["ops"] })
 }
 
-fn unused(n: u16) -> bool {
-    RETIRED.contains(&n) && Code::ALL.iter().all(|c| c.num() != n)
+fn dir_of(s: &str) -> Dir {
+    match s {
+        "C→S" => Dir::C2S,
+        "S→C" => Dir::S2C,
+        "양방향" => Dir::Both,
+        other => panic!("원장 방향 {other} 을 모른다"),
+    }
 }
 
 #[test]
 fn error_codes_match_ledger() {
-    assert_eq!(row(Code::UnknownOp), (1001, "UNKNOWN_OP", Some(true)), "CP-CODE-UNKNOWN-OP");
-    assert_eq!(row(Code::VersionMismatch), (1004, "VERSION_MISMATCH", Some(true)), "CP-CODE-VERSION-MISMATCH");
-    assert_eq!(row(Code::FieldConflict), (1007, "FIELD_CONFLICT", Some(true)), "CP-CODE-FIELD-CONFLICT");
-    assert_eq!(row(Code::TokenExpired), (2003, "TOKEN_EXPIRED", Some(false)), "CP-CODE-TOKEN-EXPIRED");
-    assert_eq!(row(Code::InvalidApiKey), (2004, "INVALID_API_KEY", Some(true)), "CP-CODE-INVALID-API-KEY");
-    assert_eq!(row(Code::ClaimNotAllowed), (2005, "CLAIM_NOT_ALLOWED", Some(true)), "CP-CODE-CLAIM-NOT-ALLOWED");
-    assert_eq!(row(Code::SessionRevoked), (2009, "SESSION_REVOKED", None), "CP-CODE-SESSION-REVOKED");
-    assert_eq!(row(Code::RoomNotEmpty), (3004, "ROOM_NOT_EMPTY", Some(false)), "CP-CODE-ROOM-NOT-EMPTY");
-    assert_eq!(row(Code::TrackNotFound), (3005, "TRACK_NOT_FOUND", Some(false)), "CP-CODE-TRACK-NOT-FOUND");
-    assert_eq!(row(Code::TrackOpUnsupported), (3006, "TRACK_OP_UNSUPPORTED", Some(true)), "CP-CODE-TRACK-OP-UNSUPPORTED");
-    assert_eq!(row(Code::SsrcCollision), (3008, "SSRC_COLLISION", Some(true)), "CP-CODE-SSRC-COLLISION");
-    assert_eq!(row(Code::PreconditionFailed), (3009, "PRECONDITION_FAILED", Some(false)), "CP-CODE-PRECONDITION-FAILED");
-    assert_eq!(row(Code::PeerNotFound), (3010, "PEER_NOT_FOUND", Some(false)), "CP-CODE-PEER-NOT-FOUND");
-    assert_eq!(row(Code::NotPubRoom), (3011, "NOT_PUB_ROOM", Some(false)), "CP-CODE-NOT-PUB-ROOM");
-    assert_eq!(row(Code::RoomFull), (4001, "ROOM_FULL", Some(false)), "CP-CODE-ROOM-FULL");
-    assert_eq!(row(Code::QuotaExceeded), (4003, "QUOTA_EXCEEDED", Some(false)), "CP-CODE-QUOTA-EXCEEDED");
-    assert_eq!(row(Code::ListenLimit), (4004, "LISTEN_LIMIT", Some(false)), "CP-CODE-LISTEN-LIMIT");
-    assert_eq!(row(Code::MidLimit), (4005, "MID_LIMIT", Some(false)), "CP-CODE-MID-LIMIT");
-    assert_eq!(row(Code::FlowTimeout), (4006, "FLOW_TIMEOUT", None), "CP-CODE-FLOW-TIMEOUT");
-    assert_eq!(row(Code::FlowOverflow), (4007, "FLOW_OVERFLOW", None), "CP-CODE-FLOW-OVERFLOW");
-    assert_eq!(row(Code::HeartbeatTimeout), (4008, "HEARTBEAT_TIMEOUT", None), "CP-CODE-HEARTBEAT-TIMEOUT");
-    assert_eq!(row(Code::Overloaded), (4009, "OVERLOADED", Some(false)), "CP-CODE-OVERLOADED");
-    assert_eq!(row(Code::SfuError), (5002, "SFU_ERROR", Some(false)), "CP-CODE-SFU-ERROR");
-    assert_eq!(row(Code::InternalError), (5003, "INTERNAL_ERROR", Some(false)), "CP-CODE-INTERNAL-ERROR");
+    let l = ledger();
+    let rows = l["err"].as_array().expect("err");
+    let live: BTreeMap<u16, (String, Option<bool>)> = rows
+        .iter()
+        .filter(|r| !r["retired"].as_bool().unwrap_or(false))
+        .map(|r| (r["code"].as_u64().expect("code") as u16, (r["name"].as_str().expect("name").to_string(), r["permanent"].as_bool())))
+        .collect();
+    let ours: BTreeMap<u16, (String, Option<bool>)> = Code::ALL.iter().map(|c| (c.num(), (c.name().to_string(), c.permanent()))).collect();
+    assert_eq!(ours.len(), Code::ALL.len(), "연:ERR.type.Failure — 번호 하나에 코드 하나");
+    assert!(live.len() >= 50, "형상 — 원장 행을 읽었다({})", live.len());
+    assert_eq!(ours, live, "연:ERR.type.Failure — oxsig 코드 표(번호 · 이름 · permanent)가 원장 행 전부와 같다 — CP-CODE-UNKNOWN-OP · CP-CODE-VERSION-MISMATCH · CP-CODE-FIELD-CONFLICT · CP-CODE-TOKEN-EXPIRED · CP-CODE-INVALID-API-KEY · CP-CODE-CLAIM-NOT-ALLOWED · CP-CODE-SESSION-REVOKED · CP-CODE-ROOM-NOT-EMPTY · CP-CODE-TRACK-NOT-FOUND · CP-CODE-TRACK-OP-UNSUPPORTED · CP-CODE-SSRC-COLLISION · CP-CODE-PRECONDITION-FAILED · CP-CODE-PEER-NOT-FOUND · CP-CODE-NOT-PUB-ROOM · CP-CODE-ROOM-FULL · CP-CODE-QUOTA-EXCEEDED · CP-CODE-LISTEN-LIMIT · CP-CODE-MID-LIMIT · CP-CODE-FLOW-TIMEOUT · CP-CODE-FLOW-OVERFLOW · CP-CODE-HEARTBEAT-TIMEOUT · CP-CODE-OVERLOADED · CP-CODE-SFU-ERROR · CP-CODE-INTERNAL-ERROR");
+    let retired: BTreeSet<u16> = rows.iter().filter(|r| r["retired"].as_bool().unwrap_or(false)).map(|r| r["code"].as_u64().expect("code") as u16).collect();
+    assert_eq!(RETIRED.iter().copied().collect::<BTreeSet<u16>>(), retired, "연:ERR.type.Failure — 폐기 번호가 원장의 폐기 행과 같다 — CP-CODE-2007 · CP-CODE-3003 · CP-CODE-3007");
 }
 
 #[test]
 fn retired_numbers_stay_empty() {
-    assert!(unused(2007), "CP-CODE-2007");
-    assert!(unused(3003), "CP-CODE-3003");
-    assert!(unused(3007), "CP-CODE-3007");
+    for n in RETIRED {
+        assert!(Code::ALL.iter().all(|c| c.num() != *n), "{n} — 폐기 번호는 비워 둔다(CP-CODE-2007 · CP-CODE-3003 · CP-CODE-3007)");
+    }
 }
 
 #[test]
 fn ops_match_ledger() {
-    assert_eq!(op_row(Op::SubscribeLayer), (0x0303, "SUBSCRIBE_LAYER", Dir::C2S), "CP-OP-SUBSCRIBE-LAYER");
-    assert_eq!(op_row(Op::TrackSet), (0x0304, "TRACK_SET", Dir::C2S), "CP-OP-TRACK-SET");
-    assert_eq!(op_row(Op::IceRestart), (0x0305, "ICE_RESTART", Dir::C2S), "CP-OP-ICE-RESTART");
-    assert_eq!(op_row(Op::TrackState), (0x0703, "TRACK_STATE", Dir::S2C), "CP-OP-TRACK-STATE");
-    assert_eq!(op_row(Op::ParticipantState), (0x0705, "PARTICIPANT_STATE", Dir::S2C), "CP-OP-PARTICIPANT-STATE");
+    let l = ledger();
+    let rows: BTreeMap<u16, (String, Dir)> = l["op"]
+        .as_array()
+        .expect("op")
+        .iter()
+        .map(|o| (o["code"].as_u64().expect("op code") as u16, (o["name"].as_str().expect("name").to_string(), dir_of(o["dir"].as_str().expect("dir")))))
+        .collect();
+    let ours: BTreeMap<u16, (String, Dir)> = Op::ALL.iter().map(|o| (o.as_u16(), (o.name().to_string(), o.dir()))).collect();
+    assert!(rows.len() >= 20, "형상 — 원장 op 를 읽었다({})", rows.len());
+    assert_eq!(ours, rows, "연:TRN.oplist — oxsig op 표(번호 · 이름 · 방향)가 원장 전량과 같다 — CP-OP-SUBSCRIBE-LAYER · CP-OP-TRACK-SET · CP-OP-ICE-RESTART · CP-OP-TRACK-STATE · CP-OP-PARTICIPANT-STATE");
 }
 
 #[test]

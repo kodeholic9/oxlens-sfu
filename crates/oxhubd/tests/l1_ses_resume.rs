@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-SES-RES · model: claude-opus-5-5
+// spec: v1.6 · 정:IMPL-SES-RESUME · 연:RULE-SES-RES-BIND-RES · model: claude-opus-5-5
 //! 1층 hub 세션 — 이어받을 것이 없는 세션(새로 BIND 한 세션)의 RESUME 은 2008 응답 하나로 끝난다. 실제 버스 · `bind` · `handle_request` 위에서 본다(context 202611/20261124b 본게임 서버 1층 묶음 5).
 
 use std::sync::Arc;

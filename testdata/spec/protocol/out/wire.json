@@ -1,0 +1,466 @@
+{
+ "err": [
+  {
+   "code": 1001,
+   "name": "UNKNOWN_OP",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1002,
+   "name": "INVALID_PAYLOAD",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1003,
+   "name": "MISSING_FIELD",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1004,
+   "name": "VERSION_MISMATCH",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1005,
+   "name": "CODEC_REQUIRED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1006,
+   "name": "CODEC_MISMATCH",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1007,
+   "name": "FIELD_CONFLICT",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1008,
+   "name": "PROTOCOL_ERROR",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 1009,
+   "name": "UNKNOWN_METHOD",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 2001,
+   "name": "NOT_BOUND",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 2002,
+   "name": "TOKEN_INVALID",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 2003,
+   "name": "TOKEN_EXPIRED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 2004,
+   "name": "INVALID_API_KEY",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 2005,
+   "name": "CLAIM_NOT_ALLOWED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 2006,
+   "name": "NOT_AUTHORIZED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 2007,
+   "name": "",
+   "permanent": null,
+   "retired": true
+  },
+  {
+   "code": 2008,
+   "name": "SESSION_NOT_FOUND",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 2009,
+   "name": "SESSION_REVOKED",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 2010,
+   "name": "DUPLICATE_SESSION",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 3001,
+   "name": "ROOM_NOT_FOUND",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3002,
+   "name": "NOT_IN_ROOM",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3003,
+   "name": "",
+   "permanent": null,
+   "retired": true
+  },
+  {
+   "code": 3004,
+   "name": "ROOM_NOT_EMPTY",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3005,
+   "name": "TRACK_NOT_FOUND",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3006,
+   "name": "TRACK_OP_UNSUPPORTED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3007,
+   "name": "",
+   "permanent": null,
+   "retired": true
+  },
+  {
+   "code": 3008,
+   "name": "SSRC_COLLISION",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3009,
+   "name": "PRECONDITION_FAILED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3010,
+   "name": "PEER_NOT_FOUND",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3011,
+   "name": "NOT_PUB_ROOM",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3012,
+   "name": "SPACE_NOT_FOUND",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3013,
+   "name": "NOT_SPACE_MEMBER",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3014,
+   "name": "CHAT_DISABLED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3015,
+   "name": "MSG_ID_CONFLICT",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3016,
+   "name": "REF_NOT_FOUND",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3017,
+   "name": "REF_DELETED",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3018,
+   "name": "NOT_REF_SENDER",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3019,
+   "name": "REC_NOT_FOUND",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3020,
+   "name": "BOT_NOT_JOINED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 3021,
+   "name": "NOT_BOT_ROOM",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 4001,
+   "name": "ROOM_FULL",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4002,
+   "name": "TRACK_LIMIT",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4003,
+   "name": "QUOTA_EXCEEDED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4004,
+   "name": "LISTEN_LIMIT",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4005,
+   "name": "MID_LIMIT",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4006,
+   "name": "FLOW_TIMEOUT",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 4007,
+   "name": "FLOW_OVERFLOW",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 4008,
+   "name": "HEARTBEAT_TIMEOUT",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 4009,
+   "name": "OVERLOADED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 5001,
+   "name": "SFU_UNAVAILABLE",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 5002,
+   "name": "SFU_ERROR",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 5003,
+   "name": "INTERNAL_ERROR",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 5004,
+   "name": "SERVER_SHUTDOWN",
+   "permanent": null,
+   "retired": false
+  },
+  {
+   "code": 5005,
+   "name": "BOT_TIMEOUT",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 5006,
+   "name": "BOT_ERROR",
+   "permanent": false,
+   "retired": false
+  }
+ ],
+ "op": [
+  {
+   "code": 257,
+   "name": "BIND",
+   "dir": "C→S"
+  },
+  {
+   "code": 258,
+   "name": "RESUME",
+   "dir": "C→S"
+  },
+  {
+   "code": 259,
+   "name": "HEARTBEAT",
+   "dir": "양방향"
+  },
+  {
+   "code": 260,
+   "name": "LEAVE",
+   "dir": "양방향"
+  },
+  {
+   "code": 513,
+   "name": "ROOM_JOIN",
+   "dir": "C→S"
+  },
+  {
+   "code": 514,
+   "name": "ROOM_LEAVE",
+   "dir": "C→S"
+  },
+  {
+   "code": 769,
+   "name": "PUBLISH_TRACKS",
+   "dir": "C→S"
+  },
+  {
+   "code": 770,
+   "name": "READY",
+   "dir": "C→S"
+  },
+  {
+   "code": 771,
+   "name": "SUBSCRIBE_LAYER",
+   "dir": "C→S"
+  },
+  {
+   "code": 772,
+   "name": "TRACK_SET",
+   "dir": "C→S"
+  },
+  {
+   "code": 773,
+   "name": "ICE_RESTART",
+   "dir": "C→S"
+  },
+  {
+   "code": 1025,
+   "name": "AFFILIATION",
+   "dir": "C→S"
+  },
+  {
+   "code": 1281,
+   "name": "MESSAGE",
+   "dir": "양방향"
+  },
+  {
+   "code": 1282,
+   "name": "SPACE_HISTORY",
+   "dir": "C→S"
+  },
+  {
+   "code": 1283,
+   "name": "SPACE_LIST",
+   "dir": "C→S"
+  },
+  {
+   "code": 1284,
+   "name": "SPACE_VIEW",
+   "dir": "C→S"
+  },
+  {
+   "code": 1285,
+   "name": "CATCHUP",
+   "dir": "C→S"
+  },
+  {
+   "code": 1286,
+   "name": "MESSAGES",
+   "dir": "S→C"
+  },
+  {
+   "code": 1537,
+   "name": "TASK",
+   "dir": "양방향"
+  },
+  {
+   "code": 1793,
+   "name": "PARTICIPANT_EVENT",
+   "dir": "S→C"
+  },
+  {
+   "code": 1794,
+   "name": "TRACK_EVENT",
+   "dir": "S→C"
+  },
+  {
+   "code": 1795,
+   "name": "TRACK_STATE",
+   "dir": "S→C"
+  },
+  {
+   "code": 1796,
+   "name": "ROOM_EVENT",
+   "dir": "S→C"
+  },
+  {
+   "code": 1797,
+   "name": "PARTICIPANT_STATE",
+   "dir": "S→C"
+  },
+  {
+   "code": 1798,
+   "name": "LINK_EVENT",
+   "dir": "S→C"
+  },
+  {
+   "code": 1799,
+   "name": "MLINE_EVENT",
+   "dir": "S→C"
+  }
+ ]
+}

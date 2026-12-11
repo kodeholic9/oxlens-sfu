@@ -1354,7 +1354,9 @@ async fn open_keys_answer_one_response_each() {
     assert_eq!(failure_code(&none), oxsig::Code::RoomNotFound.num(), "S-rule-RULE-HOOK-STATUS-5② — 없는 방은 reply_err 하나 · 몸 Failure ROOM_NOT_FOUND");
     let ctl = format!("ox/{NS}/pub/v1/ctl/room/nowhere/permission");
     let bad = get_one(&s, ctl.clone(), Some(b"{}".to_vec())).await.expect("one reply").expect_err("bad payload");
-    assert_eq!(failure_code(&bad), oxsig::Code::InvalidPayload.num(), "정:RULE-HOOK-PERMISSION zenoh 입구의 꼴 — payload {{user_id, permission}} 을 못 읽으면 INVALID_PAYLOAD");
+    assert_eq!(failure_code(&bad), oxsig::Code::MissingField.num(), "연:RULE-ERR-ONE-NUMBER-ONE-MEANING — 제어 payload 에 필수 칸(user_id · permission)이 없으면 MISSING_FIELD");
+    let typo = get_one(&s, ctl.clone(), Some(serde_json::to_vec(&serde_json::json!({ "user_id": 7, "permission": oxsig::msg::Permission::ALL })).expect("encode"))).await.expect("one reply").expect_err("bad type");
+    assert_eq!(failure_code(&typo), oxsig::Code::InvalidPayload.num(), "연:RULE-ERR-ONE-NUMBER-ONE-MEANING — 있는 칸의 형이 틀리면 INVALID_PAYLOAD");
     let body = serde_json::to_vec(&serde_json::json!({ "user_id": "u1", "permission": oxsig::msg::Permission::ALL })).expect("encode");
     let gone = get_one(&s, ctl, Some(body)).await.expect("one reply").expect_err("no room");
     assert_eq!(failure_code(&gone), oxsig::Code::RoomNotFound.num(), "S-rule-RULE-HOOK-PERMISSION-15② — 실패는 reply_err 하나 · 없는 방 ROOM_NOT_FOUND");
@@ -1772,8 +1774,8 @@ async fn a_token_has_no_slot_in_ctl() {
     let only = serde_json::to_vec(&serde_json::json!({ "token": ops })).expect("encode");
     let (alone, _) = replies_of(&s, ctl, Some(only)).await;
     assert!(
-        alone.len() == 1 && alone[0].as_ref().err().is_some_and(|b| failure_code(b) == oxsig::Code::InvalidPayload.num()),
-        "S-rule-RULE-HOOK-CREDENTIAL-5① · S-rule-RULE-HOOK-CREDENTIAL-4① — 토큰만 실은 ctl 은 요청으로 읽히지 않는다(INVALID_PAYLOAD)"
+        alone.len() == 1 && alone[0].as_ref().err().is_some_and(|b| failure_code(b) == oxsig::Code::MissingField.num()),
+        "S-rule-RULE-HOOK-CREDENTIAL-5① · S-rule-RULE-HOOK-CREDENTIAL-4① — 토큰만 실은 ctl 은 요청으로 읽히지 않는다(필수 칸 user_id · permission 이 없다 — MISSING_FIELD · 연:RULE-ERR-ONE-NUMBER-ONE-MEANING)"
     );
     drop(s);
 }

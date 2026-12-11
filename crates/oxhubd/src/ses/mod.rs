@@ -286,7 +286,7 @@ pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, bod
         let n = local.max(deploy);
         ctx.full.store(n >= ctx.policy.quota.max_sessions, Ordering::Relaxed);
         if ctx.full_flag() {
-            fail_bind(ctx, conn, (op, pid, flags), Code::QuotaExceeded.failure(), Some("SES.S.bind_4003"), Some(&id.user_id));
+            fail_bind(ctx, conn, (op, pid, flags), oxsig::code::quota_exceeded(ctx.policy.quota.max_sessions), Some("SES.S.bind_4003"), Some(&id.user_id));
             return None;
         }
     }

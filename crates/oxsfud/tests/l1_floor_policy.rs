@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정책:floor · 정:RULE-FLR · model: claude-opus-5-5
+// spec: v1.6 · 정책:floor · 정:IMPL-FLR-POLICY · model: claude-opus-5-5
 //! 1층 발언권 정책 값 — 발언권 상태기(`Floor::new(queue_max, t2_stop_talking_secs)`)가 정책 값을 그대로 따르는지 값을 바꿔 잰다(context 202611/20261124b 운영 · 정책 갈래).
 
 use oxsfud::flr::core::{Floor, Msg, Mt, Step};

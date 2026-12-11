@@ -52,6 +52,7 @@ zenoh-buffers = "=1.10.1"
 x509-parser = "0.16"
 
 [dev-dependencies]
+tokio-tungstenite = "0.24"
 zenoh = { version = "=1.10.1", default-features = false, features = ["transport_tcp", "transport_tls", "transport_multilink", "transport_compression", "auth_usrpwd"] }
 rcgen = { workspace = true }
 tracing-subscriber = { workspace = true }

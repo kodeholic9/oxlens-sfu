@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use oxsig::msg::{ProbeParams, ProbeResult, TaskReq, TaskType};
-use oxsig::{Code, Failure, Op};
+use oxsig::{Failure, Op};
 use tokio::sync::oneshot;
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -68,16 +68,15 @@ impl Probes {
 }
 
 pub fn task_from_client(p: &Probes, session: &str, body: &serde_json::Value) -> Result<serde_json::Value, Failure> {
-    match serde_json::from_value::<TaskReq>(body.clone()) {
-        Ok(TaskReq::Request { .. }) => Ok(serde_json::Value::Null),
-        Ok(TaskReq::Report { req_id, result, .. }) => {
+    match oxsig::code::body::<TaskReq>(body)? {
+        TaskReq::Request { .. } => Ok(serde_json::Value::Null),
+        TaskReq::Report { req_id, result, .. } => {
             let fit = p.report(session, req_id, *result);
             if fit == ReportFit::OtherSession {
                 tracing::info!(kind = "diag", spec = "SV-IMPL-AUX-TASK", session = %session, req_id, "in.why" = "report from a session the task was not sent to", "probe report not joined");
             }
             Ok(serde_json::Value::Null)
         }
-        Err(_) => Err(Code::InvalidPayload.failure().with_message("unknown task")),
     }
 }
 
@@ -114,6 +113,18 @@ mod tests {
         let r = task_from_client(&p, "s", &serde_json::json!({"phase":"report","req_id":id,"type":"probe","result":{}}));
         assert!(r.is_ok());
         assert!(rx.try_recv().is_ok());
-        assert!(task_from_client(&p, "s", &serde_json::json!({"phase":"x"})).is_err());
+        assert!(task_from_client(&p, "s", &serde_json::json!({"phase":"x"})).is_err_and(|f| f.code == oxsig::Code::InvalidPayload.num()));
+    }
+
+    #[test]
+    fn a_malformed_task_answers_by_the_one_number_space() {
+        let p = Probes::default();
+        let code = |v: serde_json::Value| task_from_client(&p, "s", &v).map_err(|f| f.code);
+        let (missing, invalid) = (Err(oxsig::Code::MissingField.num()), Err(oxsig::Code::InvalidPayload.num()));
+        assert_eq!(code(serde_json::json!({"phase":"request","type":"probe","params":{}})), missing, "연:RULE-AUX-TASK-PROC — no req_id is MISSING_FIELD");
+        assert_eq!(code(serde_json::json!({"phase":"request","req_id":1,"params":{}})), missing, "연:RULE-AUX-TASK-PROC — no type is MISSING_FIELD");
+        assert_eq!(code(serde_json::json!({"phase":"report","type":"probe","result":{}})), missing, "연:RULE-AUX-TASK-PROC — a report without req_id is MISSING_FIELD");
+        assert_eq!(code(serde_json::json!({"phase":"request","req_id":1,"type":"nope","params":{}})), invalid, "연:RULE-AUX-TASK-PROC — an unknown type is INVALID_PAYLOAD");
+        assert_eq!(code(serde_json::json!({"phase":"request","req_id":"1","type":"probe","params":{}})), invalid, "연:RULE-ERR-ONE-NUMBER-ONE-MEANING — a field of the wrong type is INVALID_PAYLOAD");
     }
 }

@@ -178,7 +178,7 @@ pub async fn create(bus: &Bus, policy: &Policy, supported: Supported<'_>, body: 
     if policy.quota.max_rooms > 0 {
         let n = bus.view.lock().map(|v| v.routing.len()).unwrap_or(0) as u32;
         if n >= policy.quota.max_rooms && bus.room_route(id).is_none() {
-            return Err(Code::QuotaExceeded.failure());
+            return Err(oxsig::code::quota_exceeded(policy.quota.max_rooms));
         }
     }
     let node = match bus.room_route(id) {

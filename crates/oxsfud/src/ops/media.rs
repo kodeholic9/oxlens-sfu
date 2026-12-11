@@ -56,8 +56,9 @@ fn same_mid(user: &str, items: &[Value]) -> Vec<Option<Arc<PubStream>>> {
     items.iter().map(|v| item::<String>(v, "mid").and_then(|m| streams.iter().find(|st| st.mid == m).cloned())).collect()
 }
 
-fn add_again(user: &str, items: &[Value]) -> Option<PublishTracksRes> {
-    let found = same_mid(user, items);
+fn add_again(c: &Ctx, items: &[Value]) -> Option<PublishTracksRes> {
+    own(c)?;
+    let found = same_mid(&c.user, items);
     let mut tracks = Vec::with_capacity(items.len());
     for (v, st) in items.iter().zip(found) {
         let st = st?;
@@ -276,7 +277,7 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     let room_id: String = oxsig::code::need(body, "room_id")?;
     let join_id: String = oxsig::code::need(body, "join_id")?;
     let items: Vec<Value> = oxsig::code::need(body, "tracks")?;
-    if let Some(r) = add_again(&c.user, &items) {
+    if let Some(r) = add_again(c, &items) {
         return ok(&r);
     }
     let ext = |k: &str| -> Result<Option<u8>, Failure> { oxsig::code::field(body, k) };

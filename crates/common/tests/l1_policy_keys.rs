@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-POLICY · model: claude-opus-5-5
+// spec: v1.6 · 정:RULE-CFG-THREE-PLACES · 정책:logging · 정책:media · 정책:hub · 정책:hook · model: claude-opus-5-5
 //! 1층 정책 키 — 기동 길(`oxhubd` · `oxsfud` `cfg` 가 부르는 `Policy::load` → `Policy::parse`)로 값마다 기동 성패와 부재 값을 본다. 경계 안쪽 값이 서는 것을 양성 대조로 같이 둔다(context 202611/20261124b 본게임 서버 1층 묶음 4).
 
 use common::policy::{LoggingLevel, MediaAutolayer, MediaLayerStrategy, Policy};

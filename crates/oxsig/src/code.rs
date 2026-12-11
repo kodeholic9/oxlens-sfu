@@ -254,6 +254,10 @@ pub fn field<T: serde::de::DeserializeOwned>(v: &serde_json::Value, k: &str) -> 
     }
 }
 
+pub fn quota_exceeded(limit: u32) -> Failure {
+    Code::QuotaExceeded.failure().with_details(serde_json::json!({ "limit": limit }))
+}
+
 pub fn need<T: serde::de::DeserializeOwned>(v: &serde_json::Value, k: &str) -> Result<T, Failure> {
     field(v, k)?.ok_or_else(|| Code::MissingField.failure().with_message(k.to_string()))
 }

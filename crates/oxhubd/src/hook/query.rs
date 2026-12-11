@@ -48,6 +48,11 @@ pub struct CtlBody {
     pub permission: Permission,
 }
 
+pub fn ctl_body(payload: &[u8]) -> Result<CtlBody, Failure> {
+    let v = oxsig::frame::body_value(payload).map_err(|_| Code::InvalidPayload.failure())?;
+    oxsig::code::body(&v)
+}
+
 fn json<T: Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
@@ -56,9 +61,9 @@ pub async fn answer(bus: &Bus, ask: &Ask, payload: &[u8]) -> Result<Vec<u8>, Vec
     let r: Result<Vec<u8>, Failure> = match ask {
         Ask::List => rooms(bus).await.map(|v| json(&v)),
         Ask::Detail(room) => detail(bus, room).await.map(|v| json(&v)),
-        Ask::Ctl(room) => match serde_json::from_slice::<CtlBody>(payload) {
+        Ask::Ctl(room) => match ctl_body(payload) {
             Ok(b) => permission(bus, room, &b.user_id, b.permission).await.map(|v| json(&v)),
-            Err(_) => Err(Code::InvalidPayload.failure()),
+            Err(f) => Err(f),
         },
         Ask::Outside => Err(Code::UnknownOp.failure()),
     };

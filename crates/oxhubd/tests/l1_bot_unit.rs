@@ -298,3 +298,16 @@ fn bot_probe_cursor_is_passed_as_params_and_a_bad_number_is_invalid_payload() {
         assert_eq!(f.code, oxsig::Code::InvalidPayload.num(), "정:IMPL-ROOM-BOT-PROBE ① 커서 꼴이 틀리면 1002 — {bad:?}");
     }
 }
+
+#[test]
+fn a_bot_command_body_answers_by_the_one_number_space() {
+    let code = |b: &[u8]| oxhubd::room::bot::parse(b).map(|_| ()).map_err(|f| f.code);
+    let (missing, invalid) = (Err(oxsig::Code::MissingField.num()), Err(oxsig::Code::InvalidPayload.num()));
+    assert_eq!(code(br#"{"params":{}}"#), missing, "연:RULE-ERR-ONE-NUMBER-ONE-MEANING · 연:ROOM.http.BOT_COMMAND — no method is MISSING_FIELD");
+    assert_eq!(code(br#"{"method":""}"#), missing, "연:ROOM.http.BOT_COMMAND — an empty method is MISSING_FIELD(같은 접속점 묶음의 빈 이름 선례 — CREATE_ROOM name)");
+    assert_eq!(code(br#"{"method":7}"#), invalid, "연:RULE-ERR-ONE-NUMBER-ONE-MEANING — a method of the wrong type is INVALID_PAYLOAD");
+    assert_eq!(code(br#"{"method":"m","params":[1]}"#), invalid, "정:IMPL-ROOM-BOT-COMMAND ① — params not an object is INVALID_PAYLOAD");
+    assert_eq!(code(b"not json"), invalid, "정:IMPL-ROOM-BOT-COMMAND ① — a body that is not JSON is INVALID_PAYLOAD");
+    assert_eq!(code(&vec![b' '; common::envelope::BOT_COMMAND_MAX_BYTES + 1]), invalid, "정:IMPL-ROOM-BOT-COMMAND ① — over the body limit is INVALID_PAYLOAD");
+    assert_eq!(code(br#"{"method":"m"}"#), Ok(()), "control — a method alone is taken");
+}
