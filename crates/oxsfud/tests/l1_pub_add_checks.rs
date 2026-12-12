@@ -103,10 +103,11 @@ fn track_set_refusals_come_in_model_order() {
     oxsfud::aff::set_pub_room(&u.p, None);
     let off = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": st.track_id, "duplex": "full" }));
     assert_eq!(code(&off), Some(3011), "연:PUB.S.set_3011 은 연:PUB.S.set_noop 보다 먼저다(발행 방이 아니면 같은 값이어도 3011): {off:?}");
-    let full_add = add(&u.p, &r.id, json!([{ "kind": "audio", "ssrc": 21, "mid": "9", "pt": 111 }]));
+    let (audio_mid, video_mid) = (format!("{}1", st.mid), format!("{}2", st.mid));
+    let full_add = add(&u.p, &r.id, json!([{ "kind": "audio", "ssrc": 21, "mid": audio_mid, "pt": 111 }]));
     assert_eq!(code(&full_add), Some(3011), "연:PUB.S.add_3011 전이중 발행은 발행 방에서만: {full_add:?}");
     oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
-    let sim = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 0, "mid": "8", "pt": 96, "codec": "H264", "fmtp": H264, "simulcast": true }]));
+    let sim = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 0, "mid": video_mid, "pt": 96, "codec": "H264", "fmtp": H264, "simulcast": true }]));
     let sim_id = sim.as_ref().ok().and_then(|v| v["tracks"][0]["track_id"].as_str().map(str::to_string)).expect("stand check — a simulcast publish");
     let rest = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": sim_id, "duplex": "half" }));
     assert_eq!(code(&rest), Some(3006), "연:PUB.op.TRACK_SET 시뮬캐스트 트랙은 무전 전환 불가: {rest:?}");
