@@ -142,9 +142,10 @@ pub fn auto_layer_on() -> bool {
 static DROP_INDEX: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
 
 pub fn drop_count(name: &str) {
-    let Some(s) = SFU.get() else { return };
     let index = DROP_INDEX.get_or_init(|| DROP_NAMES.iter().enumerate().map(|(i, n)| (*n, i)).collect());
-    if let Some(&i) = index.get(name) {
+    let at = index.get(name).copied();
+    debug_assert!(at.is_some(), "drop name {name} is not in DROP_NAMES");
+    if let (Some(s), Some(i)) = (SFU.get(), at) {
         s.drops[i].fetch_add(1, Ordering::Relaxed);
     }
 }

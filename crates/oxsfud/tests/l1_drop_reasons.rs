@@ -50,6 +50,13 @@ fn audio_row(user: &str, ssrc: u32) -> (Arc<Transport>, DownRow) {
 }
 
 #[test]
+#[should_panic(expected = "DROP_NAMES")]
+fn a_drop_name_outside_the_table_does_not_pass_silently() {
+    sfu();
+    oxsfud::ops::drop_count("no_such_drop_name");
+}
+
+#[test]
 fn a_downlink_packet_without_a_way_out_is_counted() {
     let _g = serial();
     sfu();
