@@ -5,6 +5,7 @@
 //! ★서버사이드엔 SDP 가 없다 — 발행의 협상 이음매(`sdp.rebuild`)는 곧바로 성공으로 돌아오고(발행 m-line = PUBLISH_TRACKS 의 줄 하나),
 //!   트랙을 송신 시계에 얹는 것(`attach`)도 곧바로다(SDK:RULE-PLAT-SERVER — 앱이 인코딩한 프레임을 넣는다).
 //! 송신 시계(SDK:RULE-PLAT-SERVER 송신 시계)는 트랙마다 태스크 하나 — 프레임 길이대로 내보내고 · 게이트(허가 · 전이중 송신)가 닫혀 있으면 버리고 센다.
+//! 송신 시계가 늦었는데 다음 프레임이 이미 통에 있었으면 그 늦음을 RTP 시각에 넣지 않는다(시각 기준을 늦음만큼 민다 · 보내는 차례만 늦는다) — 통이 비어 있다 늦게 온 프레임은 지금이 차례다.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -135,6 +136,7 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
     let mut t0: Option<Instant> = None;
     let mut stamp = Stamp::default();
     let mut next: Option<Instant> = None;
+    let mut queued = false;
     let qa_every: u64 = std::env::var("OXPEER_QA_DROP_SEND_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut qa_n = 0u64;
     let video = st.lock().map(|t| t.clock == 90_000).unwrap_or(false);
@@ -145,13 +147,18 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
             f = rx.recv() => {
                 let Some(f) = f else { break };
                 let now = Instant::now();
-                let spurt = next.is_none_or(|n| now > n + f.duration);
+                let late = next.filter(|n| now > *n && queued);
+                let spurt = late.is_none() && next.is_none_or(|n| now > n + f.duration);
                 let due = match next { Some(n) if n > now => n, _ => now };
                 if due > now {
                     tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
                 }
+                if let (Some(n), Some(b)) = (late, t0) {
+                    t0 = Some(b + due.duration_since(n));
+                }
                 let base = *t0.get_or_insert(due);
                 next = Some(due + f.duration);
+                queued = !rx.is_empty();
                 if !io.gate.load(Ordering::Acquire) {
                     io.gated.fetch_add(1, Ordering::Relaxed);
                     continue;
