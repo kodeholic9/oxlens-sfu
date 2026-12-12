@@ -64,6 +64,17 @@ fn retired_numbers_stay_empty() {
 }
 
 #[test]
+fn retired_floor_tlv_ids_stay_empty() {
+    use floor::tlv;
+    let live = [tlv::PRIORITY, tlv::DURATION, tlv::CAUSE, tlv::QINFO, tlv::SPEAKER, tlv::SEQ, tlv::ACKTYPE, tlv::PREV, tlv::REASON, tlv::ROOM, tlv::SOURCES, tlv::TALK];
+    assert_eq!(live.iter().collect::<BTreeSet<_>>().len(), live.len(), "연:RULE-FLR-TLV — TLV 번호 하나에 TLV 하나");
+    assert_eq!(floor::RETIRED, &[7, 0x1c, 0x1e], "연:RULE-FLR-TLV — 폐기 TLV 번호(원천 tlvRules.retired)");
+    for n in floor::RETIRED {
+        assert!(!live.contains(n), "{n} — 폐기 TLV 번호는 비워 둔다(연:RULE-FLR-TLV)");
+    }
+}
+
+#[test]
 fn ops_match_ledger() {
     let l = ledger();
     let rows: BTreeMap<u16, (String, Dir)> = l["op"]
