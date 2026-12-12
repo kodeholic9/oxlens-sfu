@@ -37,7 +37,7 @@ fn every_code_maps_by_the_general_rule() {
 #[test]
 fn other_2xxx_is_401() {
     for c in Code::ALL.iter().filter(|c| (2000..=2999).contains(&c.num())) {
-        if matches!(c, Code::ClaimNotAllowed | Code::NotAuthorized) {
+        if matches!(c, Code::ClaimNotAllowed) {
             continue;
         }
         assert_eq!(status_of(c.num()).as_u16(), 401, "정:IMPL-ERR-ISSUERS other 2xxx 401 · {}", c.num());

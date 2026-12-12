@@ -337,8 +337,8 @@ impl Policy {
         if self.media.pli_reopen_margin_ms > 1000 {
             return bad(format!("media.pli_reopen_margin_ms {} 는 0~1000 밖", self.media.pli_reopen_margin_ms));
         }
-        if self.floor.queue_max < 1 {
-            return bad(format!("floor.queue_max {} 는 1~255 밖", self.floor.queue_max));
+        if !(1..=253).contains(&self.floor.queue_max) {
+            return bad(format!("floor.queue_max {} 는 1~253 밖", self.floor.queue_max));
         }
         if !(5..=600).contains(&self.floor.t2_stop_talking_secs) {
             return bad(format!("floor.t2_stop_talking_secs {} 는 5~600 밖", self.floor.t2_stop_talking_secs));

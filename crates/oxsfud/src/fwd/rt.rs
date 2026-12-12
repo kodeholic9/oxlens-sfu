@@ -285,7 +285,7 @@ pub fn start(c: StartCfg) -> Result<Arc<Media>, String> {
             voice_rx.push(rx);
             Arc::new(Worker {
                 id: i,
-                inbox: (0..n + 2).map(|k| Arc::new(ArrayQueue::new(if k == 0 { RECV_RING } else if k == n + 1 { CTL_RING } else { WORKER_RING }))).collect(),
+                inbox: (0..n + 1).map(|k| Arc::new(ArrayQueue::new(if k == 0 { RECV_RING } else { WORKER_RING }))).collect(),
                 queued: Line(AtomicUsize::new(0)),
                 sleeping: AtomicBool::new(false),
                 thread: OnceLock::new(),

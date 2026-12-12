@@ -283,11 +283,10 @@ pub fn parse_twcc(body: &[u8]) -> Option<(u16, Vec<Option<i64>>)> {
     Some((base, out))
 }
 
-fn post(tr: &Transport, from: Option<usize>, c: Ctl) {
+fn post(tr: &Transport, from: usize, c: Ctl) {
     let Some(m) = media() else { return };
     let Some(w) = m.workers.get(tr.worker) else { return };
-    let from = from.map(|i| i + 1).unwrap_or(m.workers.len() + 1);
-    if !w.push(from, Item::Ctl(c)) {
+    if !w.push(from + 1, Item::Ctl(c)) {
         crate::ops::drop_count("egress_queue_full");
     }
 }
@@ -736,7 +735,7 @@ fn on_sr(w: &Worker, tr: &Arc<Transport>, body: &[u8]) {
         if row.conn.worker == w.id {
             send_sr(w, &row, track.src_key, &sr, rtp);
         } else {
-            post(&row.conn, Some(w.id), Ctl::Sr { row: row.clone(), src_key: track.src_key, sr, rtp });
+            post(&row.conn, w.id, Ctl::Sr { row: row.clone(), src_key: track.src_key, sr, rtp });
         }
     }
 }

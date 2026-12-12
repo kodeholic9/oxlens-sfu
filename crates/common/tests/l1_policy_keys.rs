@@ -93,7 +93,7 @@ const RANGED: &[(&str, &str, Option<u64>, Option<u64>)] = &[
     ("media", "pli_throttle_high_ms", Some(300), Some(10000)),
     ("media", "pli_throttle_low_ms", Some(300), Some(10000)),
     ("media", "pli_reopen_margin_ms", Some(0), Some(1000)),
-    ("floor", "queue_max", Some(1), Some(255)),
+    ("floor", "queue_max", Some(1), Some(253)),
     ("floor", "t2_stop_talking_secs", Some(5), Some(600)),
     ("floor", "talk_min_ms", Some(0), Some(10000)),
     ("hook", "queue_max", Some(1), None),
