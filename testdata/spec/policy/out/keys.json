@@ -1,0 +1,786 @@
+{
+ "keys": [
+  {
+   "group": "quota",
+   "key": "max_sessions",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "상한 없음(검사하지 않는다)"
+   },
+   "def": 0,
+   "reads": [
+    "hub"
+   ],
+   "doc": "이 배포의 동시 세션 수 — 새 세션 발급 전(`BIND` · 정:IMPL-SES-ADMISSION)에 본다. ★구 이름 `*_per_account` 는 폐기(한 배포 = 한 고객 · 정:IMPL-SES-TOKEN-ISSUE)",
+   "why": "1차 결정 — 상한 없음",
+   "wire": "실패 {{연:err:QUOTA_EXCEEDED}} 만"
+  },
+  {
+   "group": "quota",
+   "key": "max_rooms",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "상한 없음"
+   },
+   "def": 0,
+   "reads": [
+    "hub"
+   ],
+   "doc": "이 배포의 살아 있는 방 수 — `POST /rooms`(정:IMPL-ROOM-LIFE)에서 본다",
+   "why": "1차 결정 — 상한 없음",
+   "wire": "실패 {{연:err:QUOTA_EXCEEDED}} 만"
+  },
+  {
+   "group": "hub",
+   "key": "token_ttl_secs",
+   "ty": {
+    "k": "u32",
+    "min": 60
+   },
+   "def": 3600,
+   "reads": [
+    "hub"
+   ],
+   "doc": "`/auth/token` 응답 `expires_in`(정:IMPL-SES-TOKEN-ISSUE). 짧을수록 `tokenRequired` 가 잦다(SDK:IMPL-SES-EVENTS)",
+   "why": "1차 값 — 1시간은 무전 교대 근무 단위에 맞춘 값",
+   "wire": "`expires_in`"
+  },
+  {
+   "group": "hub",
+   "key": "heartbeat_interval_ms",
+   "ty": {
+    "k": "u32",
+    "min": 1000,
+    "max": 60000
+   },
+   "def": 10000,
+   "reads": [
+    "hub"
+   ],
+   "ledger": "SES.THb",
+   "unit": "ms",
+   "doc": "`BIND` 응답 `heartbeat_interval` 로 클라에 알린다(연:SES.op.BIND) · 클라 하트비트 주기(연:RULE-SES-HEARTBEAT)",
+   "why": "연 원장 `SES.THb` 와 같다 — wire 시계의 배포 기본값",
+   "wire": "`BIND` 응답 `heartbeat_interval`"
+  },
+  {
+   "group": "hub",
+   "key": "heartbeat_timeout_ms",
+   "ty": {
+    "k": "u32",
+    "min": 2000
+   },
+   "def": 30000,
+   "reads": [
+    "hub"
+   ],
+   "ledger": "SES.TIdle",
+   "unit": "ms",
+   "doc": "hub 침묵 절단 — 클라에서 아무것도 안 오면 `LEAVE` {{연:err:HEARTBEAT_TIMEOUT}}(정:IMPL-SES-SOCKET-LIFE). ★interval 의 2배 이상(교차 규칙)",
+   "why": "연 원장 `SES.TIdle` 과 같다",
+   "wire": "`LEAVE` 사유만"
+  },
+  {
+   "group": "hub",
+   "key": "resume_window_ms",
+   "ty": {
+    "k": "u32",
+    "min": 52000
+   },
+   "def": 60000,
+   "reads": [
+    "hub"
+   ],
+   "ledger": "SES.TWindow",
+   "unit": "ms",
+   "doc": "세션 생존 창 — 끊긴 뒤 이 안에 `BIND`(session_id) 가 오면 이어받는다(정:IMPL-SES-DATA) · `server_config.resume_window_ms` 로 클라에(연:ROOM.op.ROOM_JOIN). ★성립 조건: 연:RULE-SES-BACKOFF-LADDER 백오프 합계(44~52초)보다 길다",
+   "why": "연 원장 `SES.TWindow` 와 같다",
+   "wire": "`server_config.resume_window_ms`"
+  },
+  {
+   "group": "hub",
+   "key": "ws_flow_window",
+   "ty": {
+    "k": "u8",
+    "min": 1,
+    "max": 10
+   },
+   "def": 8,
+   "reads": [
+    "hub"
+   ],
+   "doc": "서버→클라 송신 윈도우 — 범위 1~10 은 wire(연:RULE-TRN-FLOW-CONTROL · 연:RULE-TRN-WINDOW-PER-DIRECTION), 안에서 고르는 값이 서버 정책(연:RULE-DOC-SERVER-POLICY). 통지가 1단 FIFO 라 1 보다 커도 순서는 선다",
+   "why": "1차 값 8 — 통지 묶음 왕복 절약",
+   "wire": "—"
+  },
+  {
+   "group": "hub",
+   "key": "room_unused_ttl_secs",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "영구(거두지 않는다)"
+   },
+   "def": 0,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "`POST /rooms` 가 안 준 때의 기본 — 아무도 안 들어온 방의 수명(정:IMPL-ROOM-LIFE unused). ★상용 기본은 영구 · 시험 형상만 짧게 둔다(부장님 20261024)",
+   "why": "상용은 앱이 TTL 을 준다 — 서버가 대신 정하지 않는다(부장님 20261024)",
+   "wire": "—"
+  },
+  {
+   "group": "hub",
+   "key": "room_departure_ttl_secs",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "영구(거두지 않는다) — 요청의 `departure_ttl_secs: 0`(즉시)과 뜻이 다르다"
+   },
+   "def": 0,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "`POST /rooms` 가 안 준 때의 기본 — 다 나간 방의 수명(정:IMPL-ROOM-LIFE departure). ★상용 기본은 영구 · 시험 형상만 짧게 둔다(부장님 20261024)",
+   "why": "같다",
+   "wire": "—"
+  },
+  {
+   "group": "hub",
+   "key": "room_bot_idle_ttl_secs",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "유휴로 거두지 않는다"
+   },
+   "def": 600,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "봇 방(연:RULE-ROOM-BOT-ROOM)의 유휴 시한 — 사람이 있어도 마지막 무전(발언권 잡힘 · 놓임) 또는 사람의 첫 입장 뒤 이만큼 지나면 방을 닫는다(정:IMPL-ROOM-LIFE 「봇 방 유휴」). 방 생성 때 그 방에 굳는다",
+   "why": "부장님 20261201 「600초 제한을 두는건 맞고 이를 서버 설정값으로 관리해라」 · 데모 봇 `--max-stay 600` 과 같은 수",
+   "wire": "닫힘 `ROOM_EVENT{affiliation, cause:\"room_closed\"}` 만"
+  },
+  {
+   "group": "hub",
+   "key": "room_default_capacity",
+   "ty": {
+    "k": "u32",
+    "min": 1
+   },
+   "def": 1000,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "`POST /rooms` 가 안 준 때의 기본 정원(정:IMPL-ROOM-JOIN ③ — {{연:err:ROOM_FULL}})",
+   "why": "1차 값 — 명단 상한(연:RULE-ROOM-METADATA 의 \"정원 1000 의 명단\")과 같은 수",
+   "wire": "실패 {{연:err:ROOM_FULL}} 만"
+  },
+  {
+   "group": "hub",
+   "key": "metadata_max_bytes",
+   "ty": {
+    "k": "u32",
+    "min": 256
+   },
+   "def": 2048,
+   "reads": [
+    "hub"
+   ],
+   "doc": "토큰 `metadata` 직렬화 길이 상한(연:ROOM.type.MemberInfo · 연:SES.http.TOKEN). `/auth/token` 발급 때 검사하고 넘으면 {{연:err:INVALID_PAYLOAD}}(정:IMPL-SES-TOKEN-ISSUE) — 방에 들어온 뒤에 걸리는 자리는 없다",
+   "why": "연:RULE-ROOM-METADATA 의 기본 2,048 바이트 — 명단 폭탄 방지",
+   "wire": "실패 {{연:err:INVALID_PAYLOAD}} 만"
+  },
+  {
+   "group": "hub",
+   "key": "join_admit_per_sec",
+   "ty": {
+    "k": "u32",
+    "zeroMeans": "상한 없음(검사하지 않는다)"
+   },
+   "def": 0,
+   "reads": [
+    "hub"
+   ],
+   "doc": "초당 `ROOM_JOIN` 수용 한도 — hub(node)마다 · 1초 고정 창(정:IMPL-SES-ADMISSION). 넘으면 {{연:err:OVERLOADED}} + `details.retry_after_ms`",
+   "why": "1차 결정 — 상한 없음",
+   "wire": "실패 {{연:err:OVERLOADED}} + `retry_after_ms`"
+  },
+  {
+   "group": "hub",
+   "key": "join_retry_after_ms",
+   "ty": {
+    "k": "u32",
+    "min": 100
+   },
+   "def": 5000,
+   "reads": [
+    "hub"
+   ],
+   "doc": "{{연:err:OVERLOADED}} 의 억제 기준값 — `details.retry_after_ms` 는 이 값을 요청마다 `[기준값, 2 × 기준값)` 에서 흩뜨린 값(정:IMPL-SES-ADMISSION · 연:RULE-ERR-4009-SUPPRESS). ★예측이 아니라 억제다 — 클라는 하한으로 쓴다",
+   "why": "1차 값(실측 없음)",
+   "wire": "`details.retry_after_ms`"
+  },
+  {
+   "group": "hub",
+   "key": "allowed_origins",
+   "ty": {
+    "k": "string[]"
+   },
+   "def": [
+    "*"
+   ],
+   "reads": [
+    "hub"
+   ],
+   "doc": "브라우저 클라의 origin 허용 목록(연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN). `[\"*\"]` = 전부 · 빈 목록 = CORS 헤더 없음(같은 origin 배포 전제) · 그 밖 = 적힌 origin 만. 클라 경로 셋과 WS 핸드셰이크 `Origin` 에 같은 목록",
+   "why": "1차 값 — 개발 · 데모는 전부 허용, 상용은 고객 도메인으로 좁힌다",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "level",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "trace",
+     "debug",
+     "info",
+     "warn",
+     "error"
+    ]
+   },
+   "def": "info",
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "hub · sfud 로거 초기화",
+   "why": "상용 `info` — 개발 파일은 `debug`",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "rotate_max_bytes",
+   "ty": {
+    "k": "u64",
+    "min": 1048576
+   },
+   "def": 268435456,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-LOGGER 회전 — ★날짜 경계와 이 크기 둘 다 본다(쓰는 순간 판정)",
+   "why": "256MiB — 1차(실측 없음)",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "retention_days",
+   "ty": {
+    "k": "u16",
+    "zeroMeans": "안 지움"
+   },
+   "def": 14,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-LOGGER 보존 — 회전으로 닫힌 파일만 센다",
+   "why": "1차(실측 없음)",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "line_max_bytes",
+   "ty": {
+    "k": "u16",
+    "min": 256,
+    "max": 2047
+   },
+   "def": 1024,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-SENDER 줄 상한 — 넘으면 `msg` 절단 + `truncated=1`. ★macOS `net.local.dgram.maxdgram` 2,048 아래여야 한다",
+   "why": "초기값",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "queue_max_lines",
+   "ty": {
+    "k": "u32",
+    "min": 256
+   },
+   "def": 8192,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-SENDER ② 유한 채널 — 차면 드롭 + 계수",
+   "why": "초기값(1 KiB 줄 기준 8 MiB)",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "spool_max_bytes",
+   "ty": {
+    "k": "u64",
+    "min": 1048576
+   },
+   "def": 67108864,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-SENDER ④ spool 상한 — 초과 = 드롭 + 계수",
+   "why": "64MiB — 초기값",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "socket_rcvbuf_bytes",
+   "ty": {
+    "k": "u32",
+    "min": 65536
+   },
+   "def": 4194304,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-LOGGER 로거 소켓 수신 버퍼(`SO_RCVBUF`)",
+   "why": "4MiB — 초기값",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "history_max_lines",
+   "ty": {
+    "k": "u32",
+    "min": 100
+   },
+   "def": 5000,
+   "reads": [
+    "hub"
+   ],
+   "doc": "운영:RULE-READ-HISTORY node 마다 돌려줄 줄 상한 — 넘으면 앞(오래된 쪽)을 자르고 `truncated`",
+   "why": "1차(실측 없음) — 1 KiB 줄 기준 node 마다 5 MiB 안",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "history_window_secs",
+   "ty": {
+    "k": "u32",
+    "min": 60
+   },
+   "def": 3600,
+   "reads": [
+    "hub"
+   ],
+   "doc": "운영:RULE-READ-HISTORY `since` 가 없을 때 거슬러 보는 기간",
+   "why": "1차(실측 없음) — 지원 문의는 대개 「방금 전」",
+   "wire": "—"
+  },
+  {
+   "group": "logging",
+   "key": "stat_interval_ms",
+   "ty": {
+    "k": "u32",
+    "min": 200,
+    "max": 60000
+   },
+   "def": 5000,
+   "reads": [
+    "hub",
+    "sfud"
+   ],
+   "doc": "운영:RULE-LOG-KIND `stat` 주기",
+   "why": "20261029 결재 R3 — 1,000 이면 발행자 3,300 에 2.4 MB/s(하루 약 200GB · 용량 시험 1차 실측 · 계산) · 5,000 이면 1/5 · 1s 해상도는 조사 때 운영 규격서의 일시 덮기로 얻는다",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "bwe_mode",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "twcc"
+    ]
+   },
+   "def": "twcc",
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 대역 추정 축(정:IMPL-RTCP-TERMINATE) — ★값은 `twcc` 하나다: `remb` 는 없앴다(20261028 결재 — 연동규격서가 다운링크에 transport-cc 를 싣는 것을 전제하고 그 값을 읽는 곳이 없었다 · 6회차 검토 B-9 · 후보 14). ★`auto_layer = v2` 는 `twcc` 전제(교차 규칙 · 정:RULE-SIM-TICK)",
+   "why": "배포값 twcc(정:RULE-SIM-MODES v2 전제)",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "slot_mid_reserve",
+   "ty": {
+    "k": "u16",
+    "min": 0,
+    "max": 128
+   },
+   "def": 40,
+   "reads": [
+    "sfud"
+   ],
+   "ledger": "ROOM.SlotBudget",
+   "unit": "count",
+   "doc": "구독 m-section 예산의 고정 분할 — 무전 슬롯 몫을 먼저 떼고 전이중 줄은 나머지에서(정:IMPL-SUB-TABLE · 연:RULE-ROOM-BUDGET-SPLIT). 넘으면 {{연:err:MID_LIMIT}} 의 `details.limit`",
+   "why": "연 원장 `ROOM.SlotBudget`(지령대 {{연:cnt:ROOM.DispatchCh}}채널 × 2)과 같다",
+   "wire": "{{연:err:MID_LIMIT}} 의 `details.limit`"
+  },
+  {
+   "group": "media",
+   "key": "auto_layer",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "off",
+     "v1",
+     "v2"
+    ]
+   },
+   "def": "off",
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 시뮬캐스트 자동 층 전환(정:RULE-SIM-MODES). ★`off` 가 끄는 것은 자동 판단뿐 — `SUBSCRIBE_LAYER` 수동은 산다. ★키 부재 = 미설정 사이트(명시 opt-in)",
+   "why": "기본 off — 자동 판단은 실측 뒤 켠다(부록 B-2)",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "layer_strategy",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "all_points",
+     "lowest_temporal",
+     "halve_wait"
+    ]
+   },
+   "def": "lowest_temporal",
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 시뮬캐스트 층 전략(정:RULE-SIM-TICK 「층 전략」 · 정:IMPL-SIM-SWITCH 「기다리는 동안의 시간 층」) — 배분 점(공간 × 시간)을 어떻게 짓나 · 공간 전환 키프레임을 기다리는 동안 지금 층의 시간 층을 어떻게 하나. ★기동 때 한 번 — 실행 중 전환 없음. `all_points` = LiveKit 꼴(모든 (공간, 시간) 점 · 새 시간 목표를 지금 층에 곧바로) · `lowest_temporal` = mediasoup 3.32.2 꼴(시간 점은 가장 낮은 쓸 수 있는 층에서만 · 기다리는 동안 지금 층 그대로) · `halve_wait` = 점은 mediasoup 꼴 · 내리는 전환을 기다리는 동안 지금 층 fps 를 반씩(곧바로 TID2 빼기 · 목표 층 PLI 스로틀 창이 지나도 키프레임이 없으면 TID1 도). 자동 판단(auto_layer v2)이 아니면 배분 점은 쓰이지 않고 기다림 규칙만 돈다",
+   "why": "기본 lowest_temporal — 배분기 원천이 mediasoup 3.32.2 BitrateAllocator 라 같은 선례로 맞춘다(202611/20261122a S5). 셋 중 무엇이 나은지는 3사 rig 실측 뒤 정한다",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "max_bitrate_bps",
+   "ty": {
+    "k": "u32",
+    "min": 100000,
+    "max": 5000000
+   },
+   "def": 2500000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "클라 인코더 상한 — `server_config.max_bitrate_bps` 로 클라에 나가 발행 인코딩마다 상한이 된다(연:LINK.type.ServerConfig · 정:IMPL-ROOM-SERVER-CONFIG — 인코딩에 상한이 없거나 이 값보다 크면 이 값). ★Ingress REMB 상한은 이 키가 아니다 — 정책:media.ingress_remb_max_bps(20261123 갈라 놓음 — 같은 키면 REMB 를 올릴 때 시뮬캐스트를 안 쓰는 카메라의 인코더 상한도 같이 오른다)",
+   "why": "★2,500,000 — 시뮬캐스트를 안 쓰는 720p 카메라는 앱이 상한을 안 주면 이 값이 인코더 상한이다(libwebrtc 가 상한 없을 때 쓰는 720p 기본 2,500 kbps 와 같다 — `video/config/encoder_stream_factory.cc` `GetMaxDefaultVideoBitrateKbps`) · 시뮬캐스트 층(160,000 · 450,000 · 1,650,000)은 각자 이 값보다 작아 그대로(20261028 결재 · 옛 배포값 800,000 · 202611/20261119c 「REMB 상한 · PLI 스로틀 고침」)",
+   "wire": "`server_config.max_bitrate_bps`"
+  },
+  {
+   "group": "media",
+   "key": "ingress_remb_max_bps",
+   "ty": {
+    "k": "u32",
+    "min": 100000,
+    "max": 5000000
+   },
+   "def": 5000000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "Ingress REMB 상한 — sfud 가 ★`transport-cc` 를 협상하지 않은 발행 전송로에 1,000ms 마다 짓는 REMB 값 `min(수신측 추정, 이 값)`(정:IMPL-RTCP-TERMINATE · 수신측 추정이 없으면 이 값). ★`transport-cc` 를 협상한 전송로(웹 SDK · 서버사이드 SDK 발행)엔 REMB 를 짓지 않아 이 값이 닿지 않는다 — 그 업링크 상한은 정책:media.max_bitrate_bps(인코딩마다)다(20261205 · libwebrtc 송신 추정이 시작 단계에 REMB 를 목표로 끌어올린다). 이 키가 닿는 발행 Chrome 의 송신 추정 · 페이서 속도가 이 값에 묶인다 — 작으면 업링크 전체가 묶여 h 층이 서지 않고, 층 합에 가까우면 페이서가 큰 프레임(장면 바뀜 · 키프레임)을 몰아 보내지 못하고 흘려 구독자 지터 · 재생 지연이 는다. 미디어 비트레이트는 층 `maxBitrate` 가 따로 묶는다",
+   "why": "★5,000,000 — 20261123 결재(202611/20261119c 「받는 쪽 지터 원인」 A/B: 2,500,000 이면 발행 페이서가 장면 바뀐 프레임을 33 ~ 44ms 로 흘려 구독자 지터 p95 11 ~ 14ms · 지터 버퍼 평균 지연 19 ~ 21ms → 5,000,000 이면 2ms · 9.3 ~ 9.6ms — 페이서 속도 = 목표 × 1.1 · 몰아 보내기 창 40ms) · 선례 mediasoup 3.32.2 는 REMB 상한(`maxIncomingBitrate`)을 클라 인코딩과 따로 두고 기본은 상한 없음(`worker/src/RTC/BWE/RembGenerator.cpp` `MaySendLimitationRembFeedback` — 값이 없으면 상한 REMB 를 안 보낸다) · 상한 5,000,000 은 이 키 범위의 끝(옛 키와 같은 범위)",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "pli_throttle_high_ms",
+   "ty": {
+    "k": "u32",
+    "min": 300,
+    "max": 10000
+   },
+   "def": 1000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 한 발행자의 `m` · `h` 층(단일 레이어 트랙 포함)으로 넘기는 PLI · FIR 의 창(정:IMPL-RTCP-TERMINATE · 정:RULE-SIM-TICK). ★구독자 PLI 는 이 간격 안에 하나 · ★서버가 내는 요청(인프라 — READY · 층 전환 · 재요청 등)은 그 층 키프레임이 오면 마지막 PLI 로부터 엔진 바닥 300ms + 정책:media.pli_reopen_margin_ms 뒤 다시 — 그때는 이 값을 기다리지 않는다 · 키프레임이 안 오면 이 값이 다시 청하는 간격(20261123). ★하한 300 = 발행자 엔진(libwebrtc `video/encoder_rtcp_feedback.cc` `kMinKeyframeSendIntervalMs`)이 그보다 촘촘한 요청을 버린다 — 그 아래는 낭비다(원천 엔진 바닥 FWD.model.EngineFloorMs 와 같은 근거). 늘리면 키프레임이 안 올 때 다시 청하는 것이 늦고, 줄이면 키프레임이 잦아 비트레이트가 출렁인다",
+   "why": "20261028 결재 — LiveKit 기본(`pkg/sfu/receiver_base.go` `DefaultPLIThrottleConfig` HighQuality 1s)과 같다 · 20261123 결재 — 서버가 내는 요청에게는 「답이 안 올 때 다시 청하는 간격」(키프레임이 오면 바닥 + 여유 뒤 다시 엶 · 구독자 PLI 는 그대로 이 간격 · 선례 mediasoup 3.32.2 `KeyFrameRequestManager.cpp:123-139 · 181-197` · 202611/20261119c F3 동시 입장)",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "pli_throttle_low_ms",
+   "ty": {
+    "k": "u32",
+    "min": 300,
+    "max": 10000
+   },
+   "def": 500,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 한 발행자의 `l` 층으로 넘기는 PLI · FIR 의 창(정:IMPL-RTCP-TERMINATE · 정:RULE-SIM-TICK). 구독자 PLI 는 이 간격 안에 하나 · 서버가 내는 요청은 그 층 키프레임이 오면 엔진 바닥 300ms + 정책:media.pli_reopen_margin_ms 뒤 다시 열리는 것(기본 400ms 라 이 층에서 아끼는 것은 100ms 뿐) · 하한 300 의 까닭은 `pli_throttle_high_ms` 와 같다 · ★발행자 엔진의 타이머는 인코더 하나에 하나다(`x-google-per-layer-pli` 를 협상하지 않으면 층이 나눠 쓴다)",
+   "why": "20261028 결재 — LiveKit 기본(LowQuality 500ms)과 같다 · 20261123 결재 — 서버가 내는 요청에게는 「답이 안 올 때 다시 청하는 간격」 · 구독자 PLI 는 그대로 이 간격",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "pli_reopen_margin_ms",
+   "ty": {
+    "k": "u32",
+    "min": 0,
+    "max": 1000,
+    "zeroMeans": "여유 없음 — 엔진 바닥 300ms 에서 곧바로 다시 연다"
+   },
+   "def": 100,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 한 층의 PLI 창을 그 층 키프레임으로 다시 열 때 엔진 바닥(300ms — 발행 엔진 사실 · 원천 FWD.model.EngineFloorMs) 위에 더 기다리는 여유(정:IMPL-RTCP-TERMINATE). 서버가 내는 요청(인프라 — READY · 층 전환 · 재요청)에만 쓴다 — 마지막으로 넘긴 PLI 뒤 그 층 키프레임이 왔고 `지금 − 마지막 PLI ≥ 300 + 이 값` 이면 넘긴다. 서버는 tick 시각 차로 넘기고 발행 엔진은 도착 시각 차로 버리므로, 둘째 요청이 첫째보다 빨리 닿으면 바닥 300 만으로는 엔진이 버려 그 층이 창 뒤로 밀린다 — 그 망 흔들림 몫. 늘리면 키프레임 뒤 들어온 입장자의 첫 화면이 그만큼 늦고(대신 그 사이 READY 된 하향이 한 키프레임에 같이 묶여 PLI · 키프레임 수가 준다), 줄이면 헛 PLI 위험이 는다. ★300 + 이 값이 그 층 창(`pli_throttle_low_ms` · `_high_ms`) 이상이면 그 층에서는 다시 열림이 창보다 늦어 뜻이 없다 — 기동 실패로 막지 않는다(동작이 틀리지 않고 창대로 갈 뿐이라 · 다시 열림을 그 층에서 끄는 값이 된다). ★기동 때 한 번 읽는다",
+   "why": "★1차 값(근거 부족) — 시험 · 운영으로 정한다(20261123 부장님 결정 · Fable 맹검 ① 「엔진 바닥 여유 0」 · 0 을 줄 수도 있어 정책으로 뺌). 참고: 같은 날 rig 서버 로그 `pli decided` `in.key_age_ms` 로 본 PLI → 그 층 키프레임 p99 맥 73ms(표본 669) · Pi 85ms(표본 120) · Pi 서버 → 발행자 지연 20 ± 15ms 판 F3 셋씩(202611/20261119c 「2번 개정」): 여유 0 이면 서버가 넘긴 간격 300 ~ 311ms · 동시 입장 PLI 21 중 3 을 발행 엔진이 버림 · 늦은 입장자 0.63 ~ 0.74s / 100 이면 간격 400 ~ 411ms · 버림 0 · 0.83 ~ 0.86s(판 셋씩이라 참고로만)",
+   "wire": "—"
+  },
+  {
+   "group": "floor",
+   "key": "queue_max",
+   "ty": {
+    "k": "u8",
+    "min": 1,
+    "max": 253
+   },
+   "def": 10,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 발언권 큐 상한 — 넘치면 `DENY({{연:deny:QUEUE_FULL}})`(정:IMPL-FLR-POLICY · 연:RULE-FLR-OWN-RULES). ★상한 253 — 대기 순번은 1 부터이고 254 · 255 는 순번이 아닌 특수값이다(연:FLR.wire QueuePos — 큐에 없음 · 순번 미상)",
+   "why": "1차(실측 없음)",
+   "wire": "`DENY` 사유만"
+  },
+  {
+   "group": "floor",
+   "key": "t2_stop_talking_secs",
+   "ty": {
+    "k": "u16",
+    "min": 5,
+    "max": 600
+   },
+   "def": 30,
+   "reads": [
+    "sfud"
+   ],
+   "ledger": "FLR.T2",
+   "unit": "secs",
+   "doc": "sfud `T2`(발화 상한 — 정:IMPL-FLR-POLICY) · `GRANTED` 의 시간(TLV `1`)이 이 값이다. ★wire 시계 중 정책 손잡이를 갖는 것은 이것 하나 — 원문(3GPP TS 24.380)도 T2 를 그룹 설정으로 둔다",
+   "why": "연 원장 `FLR.T2` 와 같다",
+   "wire": "`GRANTED` 의 시간(TLV `1`)"
+  },
+  {
+   "group": "floor",
+   "key": "talk_min_ms",
+   "ty": {
+    "k": "u16",
+    "min": 0,
+    "max": 10000
+   },
+   "def": 500,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 발언 기록의 짧음 기준 — 반환으로 끝난 발언의 길이(첫 RTP 부터)가 이 값 미만이면 `short`(정:IMPL-FLR-TALK-REPORT · 연:RULE-CHAT-TALK-STATE)",
+   "why": "1차(실측 없음 — 잘못 누른 짧은 누름을 가르는 값 · 202611/20261118v)",
+   "wire": "발언 기록 갱신의 `talk.state`"
+  },
+  {
+   "group": "hook",
+   "key": "retry_backoff_ms",
+   "ty": {
+    "k": "u32[]"
+   },
+   "def": [
+    1000,
+    2000,
+    4000,
+    8000,
+    16000
+   ],
+   "reads": [
+    "hub"
+   ],
+   "doc": "정:RULE-HOOK-WEBHOOK 재시도 간격(지수) · zenoh 사실 다시 보내기 간격도(정:RULE-HOOK-FACTS-SUB ACK — n 번째 값 · 넘으면 마지막 값) · 정:RULE-BUS-PUBLIC",
+   "why": "1차(실측 없음)",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "retry_max",
+   "ty": {
+    "k": "u8"
+   },
+   "def": 5,
+   "reads": [
+    "hub"
+   ],
+   "doc": "넘으면 ★버리고 센다(정:RULE-OPS-OBSERVE 조용한 drop 금지 · 계수 `fact_given_up` · 버림 표지에 더한다). ★배열 길이를 넘지 않는다(교차 규칙)",
+   "why": "위 배열 길이",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "queue_max",
+   "ty": {
+    "k": "u32",
+    "min": 1
+   },
+   "def": 10000,
+   "reads": [
+    "hub"
+   ],
+   "doc": "정:RULE-HOOK-WEBHOOK 격리 — 넘치면 오래된 것부터 버리고 센다(버림 표지 · 계수 `fact_queue_full`). ★3rd 계정마다 따로다 — webhook 과 zenoh 사실 구독이 같은 큐(정:RULE-BUS-PUBLIC 계정 큐)",
+   "why": "1차(실측 없음)",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "webhook_timeout_ms",
+   "ty": {
+    "k": "u32",
+    "min": 1
+   },
+   "def": 15000,
+   "reads": [
+    "hub"
+   ],
+   "doc": "webhook 요청 하나가 끝나기(응답 상태를 받기)를 기다리는 시한 — 넘기면 실패 → 재시도(정:RULE-HOOK-WEBHOOK 판정)",
+   "why": "1차 — Standard Webhooks 1.0.0 권고 「15 ~ 30 초」의 아래 끝",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "ext_window",
+   "ty": {
+    "k": "u16",
+    "min": 1
+   },
+   "def": 8,
+   "reads": [
+    "hub"
+   ],
+   "doc": "3rd 연결의 키마다(채팅 구독 · 사실 구독 따로) 답을 못 받은 query 수 상한 — 차면 줄 끝 묶음에 합친다(정:RULE-CHAT-EXT-SUB 5 · 정:RULE-HOOK-FACTS-SUB). ★멤버 통지 윈도우(`hub.ws_flow_window`)와 따로 둔다 — 그쪽은 wire 범위에 묶인 값이다",
+   "why": "1차(실측 없음) — 멤버 통지 윈도우 기본과 같은 수에서 시작(202611/20261121a §4.1)",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "ext_reply_timeout_ms",
+   "ty": {
+    "k": "u32",
+    "min": 1
+   },
+   "def": 10000,
+   "reads": [
+    "hub"
+   ],
+   "doc": "3rd 쪽 query 하나가 끝나기를 기다리는 시한 — 넘으면 그 칸을 비우고 그 연결은 「밀림」(정:RULE-CHAT-EXT-SUB 5 · 계수 `ext_reply_timeout`) · 사실 구독도 같은 값(정:RULE-HOOK-FACTS-SUB)",
+   "why": "1차 — zenoh 기본 query 시한과 같다(zenoh 1.10.1 `DEFAULT_CONFIG.json5` `queries_default_timeout` 10000)",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "ext_timeout_close",
+   "ty": {
+    "k": "u8",
+    "min": 1
+   },
+   "def": 3,
+   "reads": [
+    "hub"
+   ],
+   "doc": "3rd 연결의 잇단 시간 넘김이 이 수에 닿으면 그 zenoh 세션을 닫는다 — ACK 하나가 오면 잇단 수를 0 으로(정:RULE-CHAT-EXT-SUB 5 · 사실 구독도 — 정:RULE-HOOK-FACTS-SUB)",
+   "why": "1차(실측 없음) — 한 번의 늦음으로 닫지 않고 멈춘 앱은 시한 셋 안에 가린다",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "ext_max_tries",
+   "ty": {
+    "k": "u16",
+    "min": 1
+   },
+   "def": 10,
+   "reads": [
+    "hub"
+   ],
+   "doc": "3rd 몫 펜딩 한 행 · 사실 묶음 하나의 시도 수 상한 — 닿으면 지우고(사실은 버림 표지에 더하고) 센다(정:RULE-CHAT-EXT-SUB 2 · 계수 `ext_given_up` · 정:RULE-HOOK-FACTS-SUB · 사실 계수 `fact_given_up`) · 정:RULE-HOOK-WEBHOOK 「상한을 넘으면 버리고 센다」와 같은 꼴",
+   "why": "1차(실측 없음)",
+   "wire": "—"
+  },
+  {
+   "group": "hook",
+   "key": "ext_sweep_secs",
+   "ty": {
+    "k": "u32",
+    "min": 1
+   },
+   "def": 30,
+   "reads": [
+    "hub"
+   ],
+   "doc": "drain 주인의 훑기 주기 — `t` 가 이 주기보다 오래된 3rd 몫 펜딩 행을 보낸다(정:RULE-CHAT-EXT-SUB 6)",
+   "why": "1차(실측 없음)",
+   "wire": "—"
+  }
+ ],
+ "cross": [
+  "hb-timeout",
+  "resume-window",
+  "v2-twcc",
+  "bitrate-layers",
+  "remb-ge-encoder",
+  "hook-retry"
+ ],
+ "sdk": [
+  "micColdAfterMs",
+  "pttTailMs",
+  "deviceAcquireTimeoutMs",
+  "opusFmtpDefault",
+  "simulcastLayers",
+  "cameraCapture",
+  "screenShare",
+  "playoutDelayMs",
+  "silenceWindowMs",
+  "adaptiveStreamSettleMs",
+  "dcReopen",
+  "wobblyGraceMs",
+  "iceRestartTimeoutMs",
+  "iceRestartBackoffMs",
+  "recoveryStableMs",
+  "wsProbeTimeoutMs",
+  "massJitterMs",
+  "unreachableAfter",
+  "wakeDetectMs",
+  "frameTap",
+  "statsIntervalMs",
+  "quality",
+  "adaptiveStream",
+  "adaptiveStream",
+  "retryLadder"
+ ],
+ "ux": 5
+}
