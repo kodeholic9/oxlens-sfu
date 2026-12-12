@@ -143,7 +143,7 @@ async fn a_room_notice_that_arrives_while_the_join_is_in_flight_follows_the_join
     tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.expect("the ROOM_JOIN reached the node");
     assert!(!s.in_room(ROOM), "positive control — the join is in flight: the room is not yet in the session's room set");
     deliver_room(&ctx, ROOM, &notice(2));
-    assert!(drained(&mut rx).is_empty(), "S-sym-RULE-BUS-EVENTS-12 a notice for the room being joined does not go out before the join reply");
+    assert!(drained(&mut rx).is_empty(), "S-sym-RULE-BUS-EVENTS-12① a notice for the room being joined does not go out before the join reply");
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(5), joining).await.expect("join finishes").expect("join task");
     deliver_room(&ctx, ROOM, &notice(3));
@@ -151,7 +151,7 @@ async fn a_room_notice_that_arrives_while_the_join_is_in_flight_follows_the_join
     assert_eq!(
         got,
         vec![format!("reply {:#x} kind 1", Op::RoomJoin.as_u16()), format!("notice {:#x} seq 2", Op::ParticipantEvent.as_u16()), format!("notice {:#x} seq 3", Op::ParticipantEvent.as_u16())],
-        "S-sym-RULE-BUS-EVENTS-12 the notice that reached the hub after the snapshot but before the room set was updated is not filtered out — it goes right after the join reply, in arrival order"
+        "S-sym-RULE-BUS-EVENTS-12① the notice that reached the hub after the snapshot but before the room set was updated is not filtered out — it goes right after the join reply, in arrival order"
     );
     bus.close().await;
 }
@@ -168,7 +168,7 @@ async fn a_room_notice_held_for_a_join_that_fails_is_not_delivered() {
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(5), joining).await.expect("join finishes").expect("join task");
     deliver_room(&ctx, ROOM, &notice(3));
-    assert_eq!(drained(&mut rx), vec![format!("reply {:#x} kind 2", Op::RoomJoin.as_u16())], "정:RULE-BUS-EVENTS 「입장 중 통지는 응답 뒤로」 — a failed join leaves the session out of the room: the held notice is let go, later ones are not delivered");
+    assert_eq!(drained(&mut rx), vec![format!("reply {:#x} kind 2", Op::RoomJoin.as_u16())], "S-sym-RULE-BUS-EVENTS-12② a failed join leaves the session out of the room: the held notice is let go, later ones are not delivered");
     assert!(!s.in_room(ROOM), "positive control — the session is not in the room");
     bus.close().await;
 }
