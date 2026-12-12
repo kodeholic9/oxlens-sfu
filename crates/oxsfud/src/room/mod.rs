@@ -198,12 +198,12 @@ pub struct RoomInit {
 
 impl Room {
     pub fn new(i: RoomInit) -> Arc<Room> {
-        let now = common::now_ms();
+        let now = crate::fwd::rt::steady_ms();
         Arc::new(Room {
             id: i.id,
             name: i.name,
             capacity: i.capacity,
-            created_at: now,
+            created_at: common::now_ms(),
             unused_ttl: i.unused_ttl,
             departure_ttl: i.departure_ttl,
             idle_ttl: i.idle_ttl,
@@ -388,7 +388,7 @@ impl Room {
         s.tokens.insert(m.user.clone(), token_perm.unwrap_or_default());
         if self.purpose.keeps_alive(m.participant_type) {
             if !s.ever_joined {
-                self.touch(common::now_ms());
+                self.touch(crate::fwd::rt::steady_ms());
             }
             s.ever_joined = true;
             s.empty_since = 0;

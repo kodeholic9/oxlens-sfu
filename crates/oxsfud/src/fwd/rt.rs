@@ -30,6 +30,20 @@ pub fn mono_us() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
+static ANCHOR_MS: OnceLock<u64> = OnceLock::new();
+
+pub fn steady_ms() -> u64 {
+    let mono = mono_us() / 1000;
+    ANCHOR_MS.get_or_init(|| common::now_ms().saturating_sub(mono)).saturating_add(mono)
+}
+
+pub fn wall_of(steady: u64) -> u64 {
+    if steady == 0 {
+        return 0;
+    }
+    common::now_ms().saturating_sub(steady_ms().saturating_sub(steady))
+}
+
 pub fn media() -> Option<&'static Arc<Media>> {
     MEDIA.get()
 }
@@ -242,7 +256,7 @@ impl Media {
 
 pub fn control_send(tr: &Transport, data: &[u8]) {
     let Some(m) = media() else { return };
-    let path = tr.control_path(common::now_ms(), |id| m.tcp_open(id));
+    let path = tr.control_path(steady_ms(), |id| m.tcp_open(id));
     if let Some(p) = path
         && !m.send_on(&m.recv_sock, p, data)
     {
@@ -537,7 +551,7 @@ fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, from: Sock
                 crate::ops::drop_count("stun_unverified");
                 return None;
             }
-            let now = common::now_ms();
+            let now = steady_ms();
             for k in tr.touch_pair(key, now) {
                 if st.by_addr.get(&k).is_some_and(|t| Arc::ptr_eq(t, &tr)) {
                     st.by_addr.remove(&k);

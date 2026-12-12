@@ -152,7 +152,7 @@ pub fn apply_row_cmd(row: &DownRow, rev: u64, reset: bool) -> bool {
         rw.src = None;
     }
     if reset {
-        crate::sim::reset(row, common::now_ms());
+        crate::sim::reset(row, rt::steady_ms());
     }
     row.src_track.store(None);
     row.applied.store(rev, Ordering::Release);
@@ -560,7 +560,7 @@ pub fn on_rtp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: Bytes, at_us: u64) {
         forward(w, tr, &track, &orig, fixed.clone(), at_us);
         return;
     }
-    let now_ms = common::now_ms();
+    let now_ms = rt::steady_ms();
     if let Some(prev) = track.on_ingress(&rtp, &plain, now_ms, at_us, &ids) {
         voice(w, &track, prev, now_ms);
     }
@@ -631,7 +631,7 @@ pub fn row_gate(stream: &crate::r#pub::PubStream, r: &DownRow) -> Option<&'stati
 }
 
 fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTrack>, rtp: &Rtp<'_>, plain: Bytes, at_us: u64) {
-    let now_ms = common::now_ms();
+    let now_ms = rt::steady_ms();
     let ids = tr.ext_ids.load();
     let stream = &track.stream;
     let audio_level = if stream.kind == Kind::Audio { ext_get(rtp.ext, ids.audio_level).and_then(|v| v.first().copied()) } else { None };
@@ -805,7 +805,7 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
         crate::ops::drop_count("egress_unready");
         return;
     }
-    let now_ms = common::now_ms();
+    let now_ms = rt::steady_ms();
     let Some(path) = conn.send_ok(now_ms, |id| m.tcp_open(id)) else {
         crate::ops::drop_count("egress_unready");
         return;

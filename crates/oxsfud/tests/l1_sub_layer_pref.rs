@@ -179,7 +179,7 @@ fn t_gate_timeout_confirms_the_turn_so_audio_and_video_flow() {
     ops::media::resync_peer(&v.p, false);
     let (rv, ra) = (row_of(&v.t, Kind::Video, &sv.track_id), row_of(&v.t, Kind::Audio, &sa.track_id));
     assert_eq!((row_gate(&sv, &rv), row_gate(&sa, &ra)), (Some("row_gate"), Some("row_gate")), "stand check — before READY both rows are shut");
-    let oxsfud::sub::GateRelease { released, became } = v.t.gate_timeouts(common::now_ms() + T_GATE_MS + 1);
+    let oxsfud::sub::GateRelease { released, became } = v.t.gate_timeouts(oxsfud::fwd::rt::steady_ms() + T_GATE_MS + 1);
     assert_eq!(released.len(), 1, "정:IMPL-SUB-READY-GATE 시한 해제는 한 번 관측된다");
     assert_eq!(
         (row_gate(&sv, &rv), row_gate(&sa, &ra)),

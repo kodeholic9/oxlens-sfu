@@ -296,7 +296,7 @@ pub fn send_rtcp(w: &Worker, tr: &Transport, data: &[u8]) -> bool {
     if tr.closed.load(Ordering::Acquire) || !tr.ready.load(Ordering::Acquire) {
         return false;
     }
-    let Some(path) = tr.send_ok(common::now_ms(), |id| m.tcp_open(id)) else { return false };
+    let Some(path) = tr.send_ok(crate::fwd::rt::steady_ms(), |id| m.tcp_open(id)) else { return false };
     let enc = match tr.srtp_tx.lock() {
         Ok(mut g) => match g.as_mut() {
             Some(c) => c.encrypt_rtcp(data),
@@ -538,7 +538,7 @@ pub fn tick(w: &Arc<Worker>, now_us: u64) {
         }
         Err(_) => return,
     };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     let mut probe_at = u64::MAX;
     for tr in trs {
         if tr.closed.load(Ordering::Acquire) {
@@ -754,7 +754,7 @@ fn on_rr(tr: &Transport, t: &crate::sub::Table, body: &[u8]) {
         let Some(ssrc) = be32(body, o) else { break };
         if let Some((row, false)) = t.row_by_ssrc(ssrc) {
             row.rr_loss.store(body[o + 4], Ordering::Relaxed);
-            row.rr_at.store(common::now_ms(), Ordering::Relaxed);
+            row.rr_at.store(crate::fwd::rt::steady_ms(), Ordering::Relaxed);
             let (Some(lsr), Some(dlsr)) = (be32(body, o + 16), be32(body, o + 20)) else { continue };
             if lsr != 0
                 && lsr == row.sr_mid.load(Ordering::Acquire)
@@ -841,7 +841,7 @@ fn rtx_source(row: &DownRow, slot_ep: Option<u64>, out_seq: u16) -> Option<(u64,
 
 pub fn drain_rtx(w: &Worker, row: &DownRow) {
     let Some(m) = media() else { return };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     let rtx_pt = row.rtx_pt.load(Ordering::Relaxed);
     let Some(rtx_ssrc) = row.rtx_ssrc else { return };
     let slot_ep = if row.slot { row.room.load().as_deref().and_then(|r| crate::ops::slot_of(r, row.kind)).map(|f| f.episode()) } else { None };
@@ -899,7 +899,7 @@ pub fn send_built(w: &Worker, m: &crate::fwd::rt::Media, row: &DownRow, b: Built
         crate::ops::drop_count("egress_unready");
         return None;
     }
-    let Some(path) = conn.send_ok(common::now_ms(), |id| m.tcp_open(id)) else {
+    let Some(path) = conn.send_ok(crate::fwd::rt::steady_ms(), |id| m.tcp_open(id)) else {
         crate::ops::drop_count("egress_unready");
         return None;
     };

@@ -343,7 +343,7 @@ pub async fn create(env: &Envelope) -> Result<Value, Failure> {
     let req: CreateRoomReq = parse(&env.body)?;
     let id = req.room_id.clone().filter(|x| !x.is_empty()).ok_or_else(|| Code::MissingField.failure().with_message("room_id"))?;
     if let Some(r) = s.rooms.get(&id) {
-        r.created_again(common::now_ms());
+        r.created_again(crate::fwd::rt::steady_ms());
         return ok(&created(&r));
     }
     let codecs = crate::trk::resolve_room_codecs(req.media_codecs.as_ref()).map_err(crate::trk::codec_required)?;

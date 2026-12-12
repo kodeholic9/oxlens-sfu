@@ -124,7 +124,7 @@ fn the_idle_judge_is_a_pure_function() {
 fn a_talk_keeps_the_bot_room_and_idle_closes_it_with_the_person_inside() {
     let r = idle_room(echo(), 600);
     r.join(bot("bot-echo"), None).expect("bot");
-    let before = common::now_ms();
+    let before = oxsfud::fwd::rt::steady_ms();
     r.join(person("a"), None).expect("person");
     let came = r.active_at.load(std::sync::atomic::Ordering::Acquire);
     assert!(came >= before, "S-sym-IMPL-ROOM-LIFE-9② the person's first arrival starts the idle clock");
@@ -138,5 +138,5 @@ fn a_talk_keeps_the_bot_room_and_idle_closes_it_with_the_person_inside() {
     assert!(r.closed(), "closed in that section — the send-out follows (room_closed to the person and the bot)");
     let c = idle_room(Purpose::Common, 600);
     c.join(person("a"), None).expect("person");
-    assert_eq!(c.expiry(common::now_ms() + 10_000_000, SWEEP), None, "대조 — an ordinary room is never closed for idle");
+    assert_eq!(c.expiry(oxsfud::fwd::rt::steady_ms() + 10_000_000, SWEEP), None, "대조 — an ordinary room is never closed for idle");
 }

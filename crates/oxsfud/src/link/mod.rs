@@ -132,7 +132,7 @@ impl Transport {
         let (dtls_in, dtls_rx) = tokio::sync::mpsc::channel(DTLS_IN_MAX);
         let (dc_out, dc_rx) = tokio::sync::mpsc::channel(DC_OUT_MAX);
         let (stop, _) = tokio::sync::watch::channel(false);
-        let now = common::now_ms();
+        let now = crate::fwd::rt::steady_ms();
         Arc::new(Transport {
             id,
             user: user.to_string(),

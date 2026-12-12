@@ -99,7 +99,7 @@ fn self_watch(beat: Arc<AtomicU64>) {
             loop {
                 std::thread::sleep(Duration::from_millis(BEAT_MS));
                 let last = beat.load(Ordering::Acquire);
-                let stalled = common::now_ms().saturating_sub(last);
+                let stalled = oxsfud::fwd::rt::steady_ms().saturating_sub(last);
                 if last != 0 && stalled > HANG_MS {
                     eprintln!("oxsfud: control runtime stalled > {HANG_MS}ms — exiting");
                     tracing::error!(
@@ -196,11 +196,11 @@ async fn run(cfg: SfuCfg) -> i32 {
         rt: tokio::runtime::Handle::current(),
     });
     ops::timers::start();
-    let beat = Arc::new(AtomicU64::new(common::now_ms()));
+    let beat = Arc::new(AtomicU64::new(oxsfud::fwd::rt::steady_ms()));
     let b2 = beat.clone();
     tokio::spawn(async move {
         loop {
-            b2.store(common::now_ms(), Ordering::Release);
+            b2.store(oxsfud::fwd::rt::steady_ms(), Ordering::Release);
             tokio::time::sleep(Duration::from_millis(BEAT_MS)).await;
         }
     });

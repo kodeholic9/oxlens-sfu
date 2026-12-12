@@ -26,9 +26,9 @@ fn a_muted_full_video_row_is_not_judged_for_stall() {
     assert!(holds(&v.t, &sv.track_id, &r.id), "stand check — the subscriber loads the full video");
     let body = json!({ "room_id": r.id, "join_id": format!("j-{}", r.id), "arev": v.t.arev() });
     assert!(oxsfud::ops::media::ready(&ctx_of(&v.p), &body).is_ok(), "stand check — READY opens the subscriber's gate");
-    sv.first_rtp_ms.store(common::now_ms(), Ordering::Release);
+    sv.first_rtp_ms.store(oxsfud::fwd::rt::steady_ms(), Ordering::Release);
     let row = row_of(&v.t, Kind::Video, &sv.track_id);
-    let now = common::now_ms();
+    let now = oxsfud::fwd::rt::steady_ms();
     assert!(oxsfud::ops::timers::eligible_from(&r, &sv.track_id, &row, &v.p.user, now).is_some(), "S-sym-IMPL-ROOM-STALL-5 positive control — the unmuted full video row is judged for stall");
     let set = |m: bool| oxsfud::ops::media::track_set(&ctx_of(&p.p), &json!({ "room_id": r.id, "join_id": format!("j-{}", r.id), "track_id": sv.track_id, "muted": m }));
     assert!(set(true).is_ok(), "stand check — TRACK_SET muted true is accepted");

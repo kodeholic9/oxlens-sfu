@@ -419,7 +419,7 @@ impl PubTrack {
 
     pub fn on_repair(&self, rtp: &Rtp<'_>) -> Arrival {
         let arrival = match self.nack.lock() {
-            Ok(mut n) => n.on_packet(rtp.seq, common::now_ms()),
+            Ok(mut n) => n.on_packet(rtp.seq, crate::fwd::rt::steady_ms()),
             Err(_) => return Arrival::Seen,
         };
         if arrival.repair_passes()

@@ -57,7 +57,7 @@ pub fn start() {
 
 async fn sweep() {
     let Some(s) = super::sfu() else { return };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     for r in s.rooms.all() {
         if let Some(x) = r.expiry(now, SWEEP_MS) {
             super::rooms::expire_room(&r, x).await;
@@ -68,7 +68,7 @@ async fn sweep() {
 fn liveness() {
     let Some(s) = super::sfu() else { return };
     let Some(m) = crate::fwd::rt::media() else { return };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     for p in s.peers() {
         for tr in p.transports() {
             if tr.path.load().is_none() || tr.peer_state() == PeerState::Suspect {
@@ -93,7 +93,7 @@ fn home_lost() {
     if b.isolated() {
         return;
     }
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     for p in s.peers() {
         let h = p.home();
         if h.node.is_empty() {
@@ -111,7 +111,7 @@ fn home_lost() {
 
 fn gates() {
     let Some(s) = super::sfu() else { return };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     let tables: Vec<Arc<crate::sub::Table>> = s.tables.map.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
     for t in tables {
         let crate::sub::GateRelease { released, became } = t.gate_timeouts(now);
@@ -132,14 +132,14 @@ fn gates() {
     }
 }
 
-fn mono_to_wall(mono_ms: u64) -> u64 {
-    let off = common::now_ms().saturating_sub(super::floor::now_ms());
+fn mono_to_steady(mono_ms: u64) -> u64 {
+    let off = crate::fwd::rt::steady_ms().saturating_sub(super::floor::now_ms());
     mono_ms + off
 }
 
 fn stall(win: &mut HashMap<usize, (u64, u64)>) {
     let Some(s) = super::sfu() else { return };
-    let now = common::now_ms();
+    let now = crate::fwd::rt::steady_ms();
     let mut seen = std::collections::HashSet::new();
     for room in s.rooms.all() {
         for u in room.users() {
@@ -170,7 +170,7 @@ fn stall(win: &mut HashMap<usize, (u64, u64)>) {
                 }
                 let speaker_spoke = ep.as_ref().is_none_or(|ep| {
                     let lr = ep.last_rtp_us.load(Ordering::Acquire) / 1000;
-                    lr > 0 && mono_to_wall(lr) > ws
+                    lr > 0 && mono_to_steady(lr) > ws
                 });
                 if sent == s0 && speaker_spoke {
                     sync_required(&room, &u, now, &tid, start, ws);
@@ -201,7 +201,7 @@ pub fn eligible_from(room: &Room, tid: &str, row: &crate::fwd::DownRow, _user: &
         }
         let ep = fan.admit(sp.as_str())?;
         let rf = &room.exec;
-        let clock = rf.running().then(|| rf.clock.lock().ok().map(|c| (c.grant_no, mono_to_wall(c.granted_at)))).flatten();
+        let clock = rf.running().then(|| rf.clock.lock().ok().map(|c| (c.grant_no, mono_to_steady(c.granted_at)))).flatten();
         return slot_start(ep.grant, clock, ready).map(|start| (start, Some(ep)));
     }
     let st = s.stream(tid)?;
@@ -248,7 +248,7 @@ fn sync_required(room: &Room, user: &str, now: u64, track: &str, start: u64, win
         room = %room.id,
         user = %user,
         track = %track,
-        "in.start" = start,
+        "in.start" = crate::fwd::rt::wall_of(start),
         "in.window_ms" = now.saturating_sub(window_from),
         "stall detected — sync_required"
     );

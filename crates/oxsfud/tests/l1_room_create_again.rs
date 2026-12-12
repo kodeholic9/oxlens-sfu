@@ -46,10 +46,10 @@ fn creating_a_never_joined_room_again_measures_unused_from_that_create() {
     let id = tag("cra-unused");
     let r = create(&id, 7, 5);
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let before = common::now_ms();
+    assert!(common::now_ms() > r.created_at, "stand check — the second create comes after the first");
+    let before = oxsfud::fwd::rt::steady_ms();
     create(&id, 7, 5);
-    let after = common::now_ms();
-    assert!(before > r.created_at, "stand check — the second create comes after the first");
+    let after = oxsfud::fwd::rt::steady_ms();
     assert!(!r.ttl_due(before + 6_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-10② unused is measured from the latest create — not yet");
     assert!(r.ttl_due(after + 7_000, SWEEP), "S-sym-IMPL-ROOM-LIFE-10② unused TTL after the latest create ends the room");
 }
