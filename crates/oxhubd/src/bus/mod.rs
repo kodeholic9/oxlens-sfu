@@ -89,6 +89,7 @@ pub struct Bus {
     pub cfg_connect: Vec<String>,
     pub view: Mutex<View>,
     session: Mesh,
+    link_idle_ms: u64,
     tx: mpsc::UnboundedSender<BusEvent>,
     node_token: Mutex<Option<Token>>,
     sess_tokens: Mutex<HashMap<String, Token>>,
@@ -128,6 +129,7 @@ impl Bus {
         mc.listen = z.listen.iter().map(|l| oxmesh::endpoint(l).to_string()).collect();
         mc.advertise = z.advertise.iter().map(|l| oxmesh::endpoint(l).to_string()).collect();
         mc.connect = z.connect.iter().map(|c| oxmesh::endpoint(c).to_string()).collect();
+        let link_idle_ms = mc.lease.as_millis() as u64 / 2;
         let session = Mesh::open(mc).await.map_err(|e| format!("mesh open: {e}"))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let bus = Arc::new(Bus {
@@ -138,6 +140,7 @@ impl Bus {
             cfg_connect: z.connect,
             view: Mutex::new(View::new(node, inst, grace_ms)),
             session,
+            link_idle_ms,
             tx,
             node_token: Mutex::new(None),
             sess_tokens: Mutex::new(HashMap::new()),
@@ -222,20 +225,22 @@ impl Bus {
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let Some(b) = me.upgrade() else { break };
-                let (s, recovered, live) = match b.view.lock() {
+                let linked = b.linked().await;
+                let (s, link, live) = match b.view.lock() {
                     Ok(mut v) => {
-                        let s = v.settle(common::now_ms());
-                        let rec = std::mem::replace(&mut v.recovered, false);
+                        let now = common::now_ms();
+                        let link = v.on_link(linked, now);
+                        let s = v.settle(now);
                         let live: Vec<String> = v.nodes.iter().filter(|(_, n)| n.live).map(|(k, n)| format!("{k}/{}", n.inst)).collect();
-                        (s, rec, live.join(","))
+                        (s, link, live.join(","))
                     }
-                    Err(_) => (view::Settled::default(), false, String::new()),
+                    Err(_) => (view::Settled::default(), None, String::new()),
                 };
-                if s.isolated_now {
-                    tracing::info!(kind = "diag", spec = "SV-RULE-BUS-PRESENCE", "bus isolated — other node tokens all gone (live view {live})");
+                if link == Some(true) {
+                    tracing::info!(kind = "diag", spec = "SV-RULE-BUS-PRESENCE", "bus isolated — no router session heard within half a lease (live view {live})");
                 }
-                if recovered {
-                    tracing::info!(kind = "diag", spec = "SV-RULE-BUS-PRESENCE", "bus isolation over — other node token back (live view {live})");
+                if link == Some(false) {
+                    tracing::info!(kind = "diag", spec = "SV-RULE-BUS-PRESENCE", "bus isolation over — a router session heard again (live view {live})");
                 }
                 for r in s.dropped_rooms {
                     let why = if s.released.contains(&r) { "held room released — not redeclared after isolation" } else { "room token delete settled" };
@@ -641,8 +646,19 @@ impl Bus {
         self.view.lock().map(|v| v.live_nodes()).unwrap_or_default()
     }
 
+    pub fn candidates(&self) -> Vec<String> {
+        self.view.lock().map(|v| v.candidates(common::now_ms())).unwrap_or_default()
+    }
+
     pub fn known_nodes(&self) -> Vec<(String, bool)> {
         self.view.lock().map(|v| v.known_nodes()).unwrap_or_default()
+    }
+
+    async fn linked(&self) -> bool {
+        match self.session.info().await {
+            Ok(info) => info.sessions.iter().any(|s| s.router && s.idle_ms < self.link_idle_ms),
+            Err(_) => false,
+        }
     }
 
     pub async fn peers(&self) -> Vec<(String, String, Vec<String>)> {

@@ -350,7 +350,7 @@ async_forms!(space_list_and_view_answer_as_the_store_stands [memory = Memory, sq
     let (list, _) = call(&chat, "b", Op::SpaceList, serde_json::json!({})).await.expect("list");
     let entry = |sp: &str| list["spaces"].as_array().and_then(|v| v.iter().find(|e| e["space_id"] == sp).cloned()).expect("entry");
     assert!(entry("S").get("last_t").is_some_and(|t| t.is_u64()), "positive control — a space with a post carries last_t");
-    assert!(entry("E").get("last_t").is_none(), "CP-OP-SPACE-LIST③ a space without messages has no last_t {}", entry("E"));
+    assert_eq!(entry("E").get("last_t").and_then(|t| t.as_u64()), Some(1), "CP-OP-SPACE-LIST③ 정:IMPL-CHAT-MEMBERSHIP — a space with no post still has its member change messages: last_t is the last of them {}", entry("E"));
     let (v1, _) = call(&chat, "b", Op::SpaceView, serde_json::json!({ "space_id": "S" })).await.expect("view");
     let (v2, _) = call(&chat, "b", Op::SpaceView, serde_json::json!({ "space_id": "S" })).await.expect("view again");
     assert_eq!((v1["read"].as_u64(), v2["read"].as_u64()), (Some(1), Some(1)), "CP-OP-SPACE-VIEW③ sending it again gives the same read");
@@ -501,7 +501,7 @@ all_forms!(unread_is_total_minus_read |db| {
     join(&s, "S", "c", 20);
     let e = s.list("b").expect("list").remove(0);
     assert_eq!((e.total, e.read), (2, 0), "연:RULE-CHAT-UNREAD — member change messages are not counted");
-    assert_eq!(e.last_t, Some(10));
+    assert_eq!(e.last_t, Some(20), "정:IMPL-CHAT-MEMBERSHIP — the join after the posts is the last message");
     assert_eq!(s.view("b", "S").expect("view"), 2);
     let e = s.list("b").expect("list").remove(0);
     assert_eq!(e.total - e.read, 0, "after view nothing is unread");
@@ -1782,3 +1782,14 @@ fn a_full_ext_ack_lane_does_not_drop_member_acks() {
     assert_eq!(lanes.push(Lane::Member, ("u".into(), vec!["m4".into()])), Push::Closed);
     assert!(lanes.next().is_none(), "형상 — 닫히고 비면 끝");
 }
+
+all_forms!(a_member_change_moves_the_space_last_t |db| {
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1000);
+    assert_eq!(s.list("a").expect("list")[0].last_t, Some(1000), "CP-OP-SPACE-LIST③ 정:IMPL-CHAT-MEMBERSHIP — a member change message is the space's last message even with no post");
+    fresh_t(s.send("a", "S", ID_A, "x", Some(2000)));
+    join(&s, "S", "b", 3000);
+    assert_eq!(s.list("a").expect("list")[0].last_t, Some(3000), "정:IMPL-CHAT-MEMBERSHIP — a join after the post moves last_t to it");
+    s.leave("S", "b", None, Some(4000)).expect("leave");
+    assert_eq!(s.list("a").expect("list")[0].last_t, Some(4000), "정:IMPL-CHAT-MEMBERSHIP — a leave moves it too");
+});

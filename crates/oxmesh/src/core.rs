@@ -269,7 +269,7 @@ impl Core {
 
     fn on_tick(&mut self) {
         let gap = self.clock.tick();
-        if gap > self.fence_ms {
+        if gap >= self.fence_ms {
             self.fence(gap);
             return;
         }
@@ -277,7 +277,7 @@ impl Core {
         let expired: Vec<u64> = self
             .sessions
             .iter()
-            .filter(|(_, s)| now.saturating_sub(s.last_rx.load(Ordering::Acquire)) > self.lease_ms)
+            .filter(|(_, s)| now.saturating_sub(s.last_rx.load(Ordering::Acquire)) >= self.lease_ms)
             .map(|(u, _)| *u)
             .collect();
         for u in expired {
@@ -388,12 +388,12 @@ impl Core {
     async fn on_ev(&mut self, e: Ev) {
         match e {
             Ev::Accepted { mut stream, hello, addr } => {
-                let mine = self.my_hello(hello.sno);
-                if session::send_direct(&mut stream, &Msg::Hello(mine)).await.is_err() {
-                    return;
-                }
                 if let Some(r) = self.accept_verdict(&hello) {
                     let _ = session::send_direct(&mut stream, &Msg::Close(r)).await;
+                    return;
+                }
+                let mine = self.my_hello(hello.sno);
+                if session::send_direct(&mut stream, &Msg::Hello(mine)).await.is_err() {
                     return;
                 }
                 if let Some(&u) = self.by_peer.get(&hello.node) {
@@ -537,8 +537,7 @@ impl Core {
         }
         s.stop.store(true, Ordering::Release);
         s.reader.abort();
-        let say = matches!(reason, CloseReason::Shutdown | CloseReason::Replaced | CloseReason::Refused | CloseReason::Duplicate | CloseReason::Protocol);
-        s.ob.close(say.then_some(reason));
+        s.ob.close(Some(reason));
         tracing::info!(kind = "diag", spec = "SV-RULE-MESH-SESSION", me = %self.node, peer = %s.peer, dialer = %s.dialer, sno = s.sno, reason = reason.name(), "mesh session down");
         let mut deleted = false;
         for ((k, cid), e) in &s.decls {
@@ -773,6 +772,7 @@ impl Core {
                 dropped: s.ob.dropped.load(Ordering::Relaxed),
                 full: s.ob.full.load(Ordering::Relaxed),
                 age_ms: now.saturating_sub(s.since),
+                idle_ms: now.saturating_sub(s.last_rx.load(Ordering::Acquire)),
             })
             .collect();
         sessions.sort_by(|a, b| a.peer.cmp(&b.peer));

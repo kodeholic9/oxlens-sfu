@@ -441,7 +441,7 @@ impl Pg {
             insert_msg(&tx, &msg).await?;
             record(&tx, &msg, "").await?;
             let _ = ext_record(&tx, &subs, &msg, None).await?;
-            exec(&tx, "UPDATE spaces SET ver = ver + 1 WHERE space_id = $1", &[&space]).await?;
+            exec(&tx, "UPDATE spaces SET ver = ver + 1, last_t = GREATEST(COALESCE(last_t, $2), $2) WHERE space_id = $1", &[&space, &tn]).await?;
             pg(tx.commit().await)?;
             Ok(Some((msg, u(ver) + 1)))
         })
@@ -466,7 +466,7 @@ impl Pg {
             insert_msg(&tx, &msg).await?;
             record(&tx, &msg, "").await?;
             let _ = ext_record(&tx, &subs, &msg, None).await?;
-            exec(&tx, "UPDATE spaces SET ver = ver + 1 WHERE space_id = $1", &[&space]).await?;
+            exec(&tx, "UPDATE spaces SET ver = ver + 1, last_t = GREATEST(COALESCE(last_t, $2), $2) WHERE space_id = $1", &[&space, &tn]).await?;
             pg(tx.commit().await)?;
             Ok((msg, u(ver) + 1))
         })

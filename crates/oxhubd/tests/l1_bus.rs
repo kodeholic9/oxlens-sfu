@@ -46,8 +46,9 @@ fn delete_batch_is_judged_after_settle() {
     v.on_token(TokenEv::RoomDel { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 100);
     v.on_token(TokenEv::NodeDel { node: "b".into(), inst: "hb".into() }, 150);
     assert!(v.settle(900).dropped_rooms.is_empty(), "S-sym-RULE-BUS-EVENTS-7 — 가라앉기 전에는 판정하지 않는다");
+    assert_eq!(v.on_link(false, 1_000), Some(true), "S-sym-RULE-BUS-EVENTS-7 — 남을 본 적이 있는데 router 세션이 모두 조용하면 고립");
     let s = v.settle(1_200);
-    assert!(s.isolated_now && s.dropped_rooms.is_empty(), "S-sym-RULE-BUS-EVENTS-7 — 본 적 있는 남의 토큰 일괄 소멸은 고립 · 방을 쥔다");
+    assert!(s.dropped_rooms.is_empty() && v.held.contains("rb"), "S-sym-RULE-BUS-EVENTS-7 — 고립이면 남의 방을 쥔다");
 }
 
 fn sess(put: bool, user: &str, node: &str, sid: &str) -> TokenEv {
@@ -91,4 +92,61 @@ fn fanout_scope_is_every_node_when_the_roster_fails() {
     assert_eq!(early.fanout_scope(Some(Ok(vec!["u".into()]))), None, "정:IMPL-CHAT-FANOUT — 표의 history 를 다 받기 전에는 아는 node 전부");
     let off = View::new("node-a", "ha", 30_000);
     assert_eq!(off.fanout_scope(None), None, "정:IMPL-CHAT-FANOUT — follow_sessions 를 끄면 아는 node 전부");
+}
+
+#[test]
+fn a_delete_is_judged_a_settle_after_it_came_however_the_events_keep_coming() {
+    let mut v = View::new("a", "ha", 30_000);
+    v.on_token(TokenEv::NodePut { node: "b".into(), inst: "hb".into() }, 0);
+    v.on_token(TokenEv::NodePut { node: "c".into(), inst: "hc".into() }, 0);
+    v.on_token(TokenEv::RoomPut { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 0);
+    v.on_token(TokenEv::RoomDel { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 1_000);
+    v.on_token(TokenEv::NodeDel { node: "b".into(), inst: "hb".into() }, 1_000);
+    let mut dropped = Vec::new();
+    let mut t = 1_000;
+    while t < 3_000 {
+        t += 200;
+        if t % 600 == 0 {
+            v.on_token(TokenEv::RoomPut { room: format!("rc{t}"), node: "c".into(), inst: "ec".into() }, t);
+        }
+        dropped.extend(v.settle(t).dropped_rooms);
+    }
+    assert_eq!(dropped, vec!["rb".to_string()], "S-sym-RULE-BUS-EVENTS-11① 정:RULE-BUS-EVENTS — 가라앉기는 그 Delete 를 받은 때부터 잰다 · 0.6 s 마다 이어지는 방 생성이 판정을 밀지 않는다");
+    assert!(!v.node_live("b"), "S-sym-RULE-BUS-EVENTS-11② 정:RULE-BUS-REQUEST — 죽은 node 가 생존 선판정을 통과하지 않는다");
+    assert!(!v.candidates(1_000 + 30_000 + 1_001).contains(&"b".to_string()), "S-sym-RULE-BUS-EVENTS-11② 정:RULE-BUS-PLACEMENT — grace 가 Delete 가라앉기 뒤에 시작해 끝난다");
+}
+
+#[test]
+fn an_isolated_hub_holds_other_rooms_however_far_apart_the_sessions_close() {
+    for skew in [400u64, 1_300, 2_400] {
+        let mut v = View::new("a", "ha", 30_000);
+        v.on_token(TokenEv::NodePut { node: "b".into(), inst: "hb".into() }, 0);
+        v.on_token(TokenEv::NodePut { node: "c".into(), inst: "hc".into() }, 0);
+        v.on_token(TokenEv::RoomPut { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 0);
+        v.on_token(TokenEv::RoomPut { room: "rc".into(), node: "c".into(), inst: "ec".into() }, 0);
+        let t0 = 100_000;
+        v.on_token(TokenEv::RoomDel { room: "rb".into(), node: "b".into(), inst: "eb".into() }, t0);
+        v.on_token(TokenEv::NodeDel { node: "b".into(), inst: "hb".into() }, t0);
+        let mut dropped = Vec::new();
+        let mut t = t0;
+        while t < t0 + 6_000 {
+            t += 200;
+            if t - 200 < t0 + skew && t >= t0 + skew {
+                v.on_token(TokenEv::RoomDel { room: "rc".into(), node: "c".into(), inst: "ec".into() }, t0 + skew);
+                v.on_token(TokenEv::NodeDel { node: "c".into(), inst: "hc".into() }, t0 + skew);
+            }
+            v.on_link(false, t);
+            dropped.extend(v.settle(t).dropped_rooms);
+        }
+        assert!(dropped.is_empty(), "S-sym-RULE-BUS-EVENTS-10① 정:PROP-BUS-NO-DROP-ON-ISOLATION — router 세션이 모두 조용한 hub 는 세션 닫힘 시차({skew} ms)와 상관없이 남의 방을 거두지 않는다 {dropped:?}");
+        assert_eq!(v.held.len(), 2, "정:RULE-BUS-EVENTS — 둘 다 쥔다 (시차 {skew} ms)");
+    }
+    let mut c = View::new("a", "ha", 30_000);
+    c.on_token(TokenEv::NodePut { node: "b".into(), inst: "hb".into() }, 0);
+    c.on_token(TokenEv::NodePut { node: "c".into(), inst: "hc".into() }, 0);
+    c.on_token(TokenEv::RoomPut { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 0);
+    c.on_token(TokenEv::RoomDel { room: "rb".into(), node: "b".into(), inst: "eb".into() }, 10);
+    c.on_token(TokenEv::NodeDel { node: "b".into(), inst: "hb".into() }, 10);
+    assert_eq!(c.on_link(true, 500), None, "stand check — a router session still heard is not isolation");
+    assert_eq!(c.settle(1_010).dropped_rooms, vec!["rb".to_string()], "S-sym-RULE-BUS-EVENTS-10② — 들리는 router 세션이 있으면 사라진 node 의 방은 거둔다");
 }

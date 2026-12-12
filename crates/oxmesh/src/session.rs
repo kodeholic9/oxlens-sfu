@@ -17,7 +17,6 @@ use crate::wire::{Assembled, CloseReason, FRAME_MAX, LANES, Lane, Msg, Reassembl
 
 pub const DATA_CAP: usize = 8192;
 pub const REQ_CAP: usize = 4096;
-const WRITE_BATCH: usize = 64 * 1024;
 
 pub struct Clock {
     start: Instant,
@@ -135,12 +134,16 @@ impl Outbox {
             return Pop::Close(c);
         }
         let mut out = Vec::new();
-        'fill: while out.len() < WRITE_BATCH {
+        'fill: loop {
             for q in g.q.iter_mut() {
+                let Some(len) = q.front().map(Vec::len) else { continue };
+                if !out.is_empty() && out.len() + len > FRAME_MAX {
+                    break 'fill;
+                }
                 if let Some(f) = q.pop_front() {
                     out.extend_from_slice(&f);
-                    continue 'fill;
                 }
+                continue 'fill;
             }
             break;
         }
@@ -219,7 +222,7 @@ pub async fn read_loop(r: OwnedReadHalf, cx: ReadCtx) {
         if cx.stop.load(Ordering::Acquire) {
             return;
         }
-        if cx.clock.gap_ms() > cx.fence_ms {
+        if cx.clock.gap_ms() >= cx.fence_ms {
             let _ = cx.tx.send(SessEv::Paused);
             return;
         }
@@ -299,5 +302,16 @@ mod tests {
         }
         let core = include_str!("core.rs");
         assert!(!core.contains("Push::Dropped") && !core.contains("Push::Full =>"), "S-sym-RULE-BUS-EVENTS-5① no caller turns a dropped put into closing the session");
+    }
+
+    #[test]
+    fn one_write_holds_at_most_one_frame_of_bytes() {
+        let ob = Outbox::new(Arc::new(AtomicU64::new(0)));
+        let put = Msg::Put { key: "ox/t/int/ev/room/r1".into(), payload: vec![0; 10 * 1024] };
+        for _ in 0..4 {
+            assert_eq!(ob.push(&put), Push::Queued);
+        }
+        let Pop::Frames(f) = ob.pop() else { panic!("stand check — frames are waiting") };
+        assert!(!f.is_empty() && f.len() <= FRAME_MAX, "정:RULE-MESH-LANE — 한 번 쓰는 양이 프레임 하나(16 KiB)를 넘지 않는다 · 꺼낸 뒤 들어온 keepalive · 토큰이 프레임 하나 넘게 기다리지 않는다 ({} bytes)", f.len());
     }
 }

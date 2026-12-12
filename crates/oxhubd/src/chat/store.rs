@@ -691,7 +691,7 @@ impl Store {
             insert_msg(&tx, &msg)?;
             record(&tx, &msg, "")?;
             let _ = ext_record(&tx, &self.subs, &msg, None)?;
-            db(tx.execute("UPDATE spaces SET ver = ver + 1 WHERE space_id = ?1", params![space]))?;
+            db(tx.execute("UPDATE spaces SET ver = ver + 1, last_t = MAX(COALESCE(last_t, ?2), ?2) WHERE space_id = ?1", params![space, n(t)]))?;
             db(tx.commit())?;
             Ok(Some((msg, ver + 1)))
         })
@@ -716,7 +716,7 @@ impl Store {
             insert_msg(&tx, &msg)?;
             record(&tx, &msg, "")?;
             let _ = ext_record(&tx, &self.subs, &msg, None)?;
-            db(tx.execute("UPDATE spaces SET ver = ver + 1 WHERE space_id = ?1", params![space]))?;
+            db(tx.execute("UPDATE spaces SET ver = ver + 1, last_t = MAX(COALESCE(last_t, ?2), ?2) WHERE space_id = ?1", params![space, n(t)]))?;
             db(tx.commit())?;
             Ok((msg, ver + 1))
         })

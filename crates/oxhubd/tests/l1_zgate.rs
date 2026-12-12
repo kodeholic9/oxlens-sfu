@@ -1347,9 +1347,8 @@ async fn open_keys_answer_one_response_each() {
     let r = rig().await;
     let s = open(&r, "acme").await;
     assert!(wait(3_000, || r.gate.conns().len() == 1).await, "형상 — 붙었다");
-    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect("list ok");
-    let l: oxsig::msg::ListRoomsRes = serde_json::from_slice(&list).expect("LIST_ROOMS body");
-    assert_eq!(l.total, 0, "HK-KEY-PUB-V1-Q-ROOMS② — q/rooms 에 방 목록 Response 하나(몸은 LIST_ROOMS)");
+    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect_err("no media server on this node");
+    assert_eq!(failure_code(&list), oxsig::Code::SfuUnavailable.num(), "HK-KEY-PUB-V1-Q-ROOMS② S-rule-RULE-HOOK-STATUS-1① — q/rooms 에 답 하나 · 제 node 의 미디어 서버에 못 닿으면 부분 목록(0 건) 대신 실패");
     let none = get_one(&s, format!("ox/{NS}/pub/v1/q/room/nowhere"), None).await.expect("one reply").expect_err("no room");
     assert_eq!(failure_code(&none), oxsig::Code::RoomNotFound.num(), "S-rule-RULE-HOOK-STATUS-5② — 없는 방은 reply_err 하나 · 몸 Failure ROOM_NOT_FOUND");
     let ctl = format!("ox/{NS}/pub/v1/ctl/room/nowhere/permission");
@@ -1454,8 +1453,8 @@ async fn only_mtls_opens_the_gate_and_only_pub_v1_behind_it() {
     plain.insert_json5("id", &format!("\"{zid}\"")).expect("id");
     assert!(refused_open(plain).await && counted(&r, refused1).await, "S-rule-RULE-HOOK-DIRECT-1① — 같은 노드 식별자로 평문 TCP(mTLS 없음)도 거절 · ext_refused +1");
     assert_eq!(r.gate.conns().len(), 1, "형상 — 거절된 것은 연결표에 들지 않는다");
-    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect("list ok");
-    assert!(serde_json::from_slice::<oxsig::msg::ListRoomsRes>(&list).is_ok(), "S-rule-RULE-HOOK-DIRECT-1② — mTLS 면 pub/v1/** 가 열린다(현황 조회가 답한다)");
+    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect_err("no media server in this rig");
+    assert!(serde_json::from_slice::<oxsig::Failure>(&list).is_ok(), "S-rule-RULE-HOOK-DIRECT-1② — mTLS 면 pub/v1/** 가 열린다(현황 조회가 답한다 — 유닛 없는 장치라 답은 Failure 하나)");
     let (inner, took) = replies_of(&s, format!("ox/{NS}/int/**"), None).await;
     let tokens_got = s.liveliness().get(format!("ox/{NS}/int/**")).await.expect("liveliness get");
     let mut seen_tokens = 0;
@@ -1491,8 +1490,8 @@ async fn a_3rd_cert_reaches_no_operations_key_and_the_server_stays() {
     assert!(matches!(got, Ok(Some(oxhubd::bus::BusEvent::Query(ref q))) if q.key_expr().ends_with("/cut")), "positive control — 버스 안쪽의 같은 질의는 운영 queryable 에 닿는다");
     probe.abort();
     assert_eq!(r.gate.conns().len(), 1, "형상 — 3rd 세션도 산다");
-    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect("list ok");
-    assert!(serde_json::from_slice::<oxsig::msg::ListRoomsRes>(&list).is_ok(), "S-sym-RULE-HOOK-NO-ROOM-TOKEN-1① — 서버가 꺼지지 않는다(그 뒤에도 현황 조회가 답한다)");
+    let list = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect_err("no media server in this rig");
+    assert!(serde_json::from_slice::<oxsig::Failure>(&list).is_ok(), "S-sym-RULE-HOOK-NO-ROOM-TOKEN-1① — 서버가 꺼지지 않는다(그 뒤에도 현황 조회가 답한다 — 유닛 없는 장치라 답은 Failure 하나)");
     drop(s);
 }
 
@@ -1703,6 +1702,36 @@ async fn one_connection_declares_chat_and_facts_and_gets_both() {
     drop(s);
 }
 
+struct ListUnit;
+
+#[tonic::async_trait]
+impl common::envelope::handle::handle_server::Handle for ListUnit {
+    async fn hello(&self, _r: tonic::Request<common::envelope::handle::HelloReq>) -> Result<tonic::Response<common::envelope::handle::HelloRes>, tonic::Status> {
+        Ok(tonic::Response::new(common::envelope::handle::HelloRes { epoch: "e1".into(), build: "t".into() }))
+    }
+
+    async fn call(&self, _r: tonic::Request<common::envelope::handle::CallReq>) -> Result<tonic::Response<common::envelope::handle::CallRes>, tonic::Status> {
+        let reply = common::envelope::Reply::Ok { body: serde_json::json!({ "rooms": [], "total": 0 }) };
+        Ok(tonic::Response::new(common::envelope::handle::CallRes { reply: reply.encode() }))
+    }
+}
+
+async fn list_unit(bus: &Bus) {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let addr = probe.local_addr().expect("addr");
+    drop(probe);
+    tokio::spawn(tonic::transport::Server::builder().add_service(common::envelope::handle::handle_server::HandleServer::new(ListUnit)).serve(addr));
+    let mut client = None;
+    for _ in 0..50 {
+        if let Ok(c) = common::envelope::handle::handle_client::HandleClient::connect(format!("http://{addr}")).await {
+            client = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bus.set_local(Some(oxhubd::bus::Local { client: client.expect("unit listens"), epoch: "e1".into(), unit: "sfu".into() }));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_room_list_body_is_list_rooms_alone() {
     let r = rig().await;
@@ -1713,9 +1742,11 @@ async fn the_room_list_body_is_list_rooms_alone() {
         k.sort();
         k
     };
+    list_unit(&r.bus).await;
     let ok = get_one(&s, format!("ox/{NS}/pub/v1/q/rooms"), None).await.expect("one reply").expect("list ok");
     let ext: serde_json::Value = serde_json::from_slice(&ok).expect("json");
     let client = serde_json::to_value(oxhubd::room::list(&r.bus).await.expect("client list")).expect("json");
+    r.bus.set_local(None);
     assert!(
         keys(&ext) == keys(&client) && keys(&ext) == vec!["rooms".to_string(), "total".to_string()],
         "S-rule-RULE-HOOK-STATUS-1② — 대외 목록 몸은 LIST_ROOMS 하나(클라 목록과 같은 칸 · 덧붙인 칸 0) {ext}"
@@ -1778,4 +1809,80 @@ async fn a_token_has_no_slot_in_ctl() {
         "S-rule-RULE-HOOK-CREDENTIAL-5① · S-rule-RULE-HOOK-CREDENTIAL-4① — 토큰만 실은 ctl 은 요청으로 읽히지 않는다(필수 칸 user_id · permission 이 없다 — MISSING_FIELD · 연:RULE-ERR-ONE-NUMBER-ONE-MEANING)"
     );
     drop(s);
+}
+
+async fn raw_query_rid(raw: &mut Raw) -> zenoh_protocol::network::RequestId {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        let Ok(Ok(b)) = tokio::time::timeout(Duration::from_secs(5), link::read_batch(&mut raw.rd)).await else { break };
+        for m in wire::decode_batch(&b).unwrap_or_default() {
+            if let TransportBody::Frame(f) = m.body
+                && let Some(id) = f.payload.iter().find_map(|n| match &n.body {
+                    NetworkBody::Request(q) => Some(q.id),
+                    _ => None,
+                })
+            {
+                return id;
+            }
+        }
+    }
+    panic!("no query from the gate");
+}
+
+async fn raw_reply(raw: &mut Raw, sn: u32, rid: zenoh_protocol::network::RequestId, key: &str) {
+    let payload = oxhubd::hook::zgate::session::Session::answer(rid, key, Ok(b"ok".to_vec()));
+    raw.send(TransportMessage::from(Frame { reliability: Reliability::Reliable, sn, ext_qos: frame::ext::QoSType::DEFAULT, payload })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gate_itself_takes_a_reply_on_another_key_as_no_ack() {
+    let r = rig().await;
+    let mut raw = Raw::connect(&r, "acme").await;
+    raw.open(Duration::from_secs(10)).await;
+    raw.declare(&sub_key("acme")).await;
+    assert!(wait(5_000, || r.gate.conns().iter().any(|c| c.open)).await, "stand check — the lane is open");
+    let cid = r.gate.conns()[0].cid.clone();
+    let g = r.gate.clone();
+    let c = cid.clone();
+    let asked = tokio::spawn(async move { g.query(&c, Lane::Chat, b"x".to_vec()).expect("query").answer().await });
+    let rid = raw_query_rid(&mut raw).await;
+    raw_reply(&mut raw, 1, rid, &format!("ox/{NS}/elsewhere")).await;
+    let a = tokio::time::timeout(Duration::from_secs(10), asked).await.expect("answer in time").expect("join");
+    assert_eq!(a, Answer::NoReply, "정:RULE-HOOK-CHAT-SUB ACK — hub 도 답의 키를 본다 · 그 query 의 키가 아닌 reply 는 ACK 가 아니다(표준 클라이언트가 아닌 3rd)");
+    let g = r.gate.clone();
+    let asked = tokio::spawn(async move { g.query(&cid, Lane::Chat, b"y".to_vec()).expect("query").answer().await });
+    let rid = raw_query_rid(&mut raw).await;
+    raw_reply(&mut raw, 2, rid, &sub_key("acme")).await;
+    let a = tokio::time::timeout(Duration::from_secs(10), asked).await.expect("answer in time").expect("join");
+    assert_eq!(a, Answer::Ack, "positive control — a reply on the query key is the ACK");
+}
+
+#[test]
+fn a_wildcard_over_the_subscription_keys_is_another_key() {
+    use oxhubd::hook::zgate::judge::{DeclareVerdict, judge_declare};
+    let p = format!("ox/{NS}/pub/v1/");
+    for k in [format!("{p}chat/**"), format!("{p}*/sub/acme"), format!("{p}**"), format!("ox/{NS}/**"), format!("{p}facts/*/acme")] {
+        assert_eq!(judge_declare(&k, &p, "acme"), DeclareVerdict::OtherAccount(k.clone()), "정:RULE-HOOK-CHAT-SUB 키 — 구독 키 위 자리를 와일드카드로 덮은 선언도 다른 키로 보고 세션을 닫는다 · {k}");
+    }
+    for k in [format!("{p}q/**"), format!("{p}chat/sub"), format!("ox/{NS}/int/**")] {
+        assert_eq!(judge_declare(&k, &p, "acme"), DeclareVerdict::Outside(k.clone()), "control — a key that meets no subscription key stays outside · {k}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_stops_reading_is_closed_within_its_lease_however_big_the_backlog() {
+    let r = rig_with(TestKnobs { cap: 1 << 30, ..knobs() }).await;
+    let mut raw = Raw::connect(&r, "acme").await;
+    raw.open(Duration::from_secs(1)).await;
+    raw.declare(&sub_key("acme")).await;
+    assert!(wait(5_000, || r.gate.conns().iter().any(|c| c.open)).await, "stand check — the lane is open");
+    let cid = r.gate.conns()[0].cid.clone();
+    for i in 0..4 {
+        let m = oxsig::msg::ChatMessage { space_id: "S".into(), msg_id: format!("m{i}"), user_id: "u1".into(), t: 1, content: "x".repeat(1 << 20), kind: None, r#ref: None, keys: None, ext: None, target: None, talk: None };
+        assert!(r.gate.deliver(&cid, false, vec![m], None).expect("deliver").accepted(), "stand check — 1 MiB bundle {i} queued");
+    }
+    assert!(wait(8_000, || r.gate.conns().is_empty()).await, "정:RULE-CHAT-EXT-SUB 3 — 읽기를 멈춘 3rd 에 쓰기가 lease 안에 안 끝나면 그 세션을 닫는다 · 쓰는 동안에도 lease 가 돈다");
+    let t = wait_tokens(&r, 0, 3_000).await;
+    assert!(t.is_empty(), "정:RULE-CHAT-EXT-SUB 3 — 닫히면 토큰이 걷힌다 {t:?}");
+    drop(raw);
 }

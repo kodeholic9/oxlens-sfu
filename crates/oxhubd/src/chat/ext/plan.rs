@@ -98,7 +98,7 @@ impl<P, W> Outbox<P, W> {
         if self.backlog {
             return Offer::RefusedBacklog;
         }
-        if self.queued() + item.bytes > self.knobs.cap {
+        if !self.queue.is_empty() && self.queued() + item.bytes > self.knobs.cap {
             self.backlog = true;
             return Offer::RefusedFull;
         }

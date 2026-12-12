@@ -303,8 +303,9 @@ impl Gate {
             g.insert(cid.clone(), Handle { key: key.clone(), cmd: cmd_tx, lanes });
         }
         tracing::info!(kind = "diag", spec = "SV-RULE-CHAT-EXT-SUB", key = %key, cid = %cid, peer = %peer, "ext conn open");
+        let lease = est.lease;
         let (why, refused) = self.run(&cid, est, rd, &mut wr, cmd_rx).await;
-        let _ = wr.shutdown().await;
+        let _ = tokio::time::timeout(lease, wr.shutdown()).await;
         self.bus.undeclare_ext(&cid);
         self.bus.undeclare_facts(&cid);
         if let Ok(mut g) = self.conns.lock() {
@@ -513,8 +514,10 @@ impl Gate {
                 }
                 _ = tokio::time::sleep_until(last_rx + lease) => ending = Some(("lease expired", None, Some(close::reason::EXPIRED))),
                 _ = tokio::time::sleep_until(last_tx + KEEPALIVE) => {
-                    if send_msgs(wr, &[TransportMessage::from(KeepAlive)]).await.is_err() {
-                        ending = Some(("link closed", None, None));
+                    match tokio::time::timeout(lease, send_msgs(wr, &[TransportMessage::from(KeepAlive)])).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => ending = Some(("link closed", None, None)),
+                        Err(_) => ending = Some(("write stalled past the lease", None, None)),
                     }
                     last_tx = Instant::now();
                 }
@@ -563,14 +566,18 @@ impl Gate {
             }
             let parts = applied.parts;
             if !parts.is_empty() {
-                if link::write_batches(wr, &wire::pack(parts, session.batch)).await.is_err() && ending.is_none() {
-                    ending = Some(("link closed", None, None));
+                let wrote = tokio::time::timeout(lease, link::write_batches(wr, &wire::pack(parts, session.batch))).await;
+                match wrote {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) if ending.is_none() => ending = Some(("link closed", None, None)),
+                    Err(_) if ending.is_none() => ending = Some(("write stalled past the lease", None, None)),
+                    _ => {}
                 }
                 last_tx = Instant::now();
             }
             if let Some((why, refused, say)) = ending {
                 if let Some(reason) = say {
-                    let _ = send_msgs(wr, &[close_msg(reason)]).await;
+                    let _ = tokio::time::timeout(lease, send_msgs(wr, &[close_msg(reason)])).await;
                 }
                 break (why, refused);
             }

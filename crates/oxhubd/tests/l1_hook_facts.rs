@@ -190,3 +190,20 @@ fn facts_have_no_room_scope() {
         );
     }
 }
+
+#[test]
+fn the_status_detail_asks_the_media_server_for_tracks() {
+    let env = oxhubd::hook::query::detail_env("r1");
+    assert_eq!(env.body["tracks"], json!(true), "정:RULE-HOOK-STATUS — 3rd 의 방 상세는 트랙을 싣는다(명단 · 트랙 · 발언권 · 판번호) · 트랙 사실을 놓친 3rd 가 되맞춘다");
+    assert!(env.floor, "stand check — the third-party detail asks for the floor too");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_strict_list_fails_before_its_own_node_is_declared() {
+    let (b, _rx) = Bus::open("n9", "e9", 1_000, BusCfg { listen: vec!["127.0.0.1:0".into()], advertise: vec![], connect: vec![], namespace: "hookt9".into() })
+        .await
+        .expect("bus");
+    let strict = oxhubd::hook::query::rooms(&b).await;
+    assert_eq!(strict.map(|l| l.total).map_err(|f| f.code), Err(Code::SfuUnavailable.num()), "S-rule-RULE-HOOK-STATUS-1① — 제 node 가 아직 못 닿으면(토큰 선언 전 · 유닛 없음) 0 건 성공이 아니라 실패");
+    b.close().await;
+}

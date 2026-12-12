@@ -174,11 +174,26 @@ pub enum DeclareVerdict {
     Outside(String),
 }
 
+fn meet(a: &[&str], b: &[&str]) -> bool {
+    match (a.split_first(), b.split_first()) {
+        (None, _) | (_, None) => a.iter().chain(b).all(|c| *c == "**"),
+        (Some((&"**", ra)), _) => meet(ra, b) || meet(a, &b[1..]),
+        (_, Some((&"**", rb))) => meet(a, rb) || meet(&a[1..], b),
+        (Some((x, ra)), Some((y, rb))) => (x == y || *x == "*" || *y == "*") && meet(ra, rb),
+    }
+}
+
 pub fn judge_declare(key: &str, prefix: &str, cn: &str) -> DeclareVerdict {
-    let Some(tail) = key.strip_prefix(prefix) else { return DeclareVerdict::Outside(key.to_string()) };
+    let over = |k: &str| {
+        let a: Vec<&str> = k.split('/').collect();
+        k.contains('*') && [Lane::Chat, Lane::Facts].iter().any(|l| meet(&a, &format!("{prefix}{}/sub/*", l.as_str()).split('/').collect::<Vec<_>>()))
+    };
+    let Some(tail) = key.strip_prefix(prefix) else {
+        return if over(key) { DeclareVerdict::OtherAccount(key.to_string()) } else { DeclareVerdict::Outside(key.to_string()) };
+    };
     let p: Vec<&str> = tail.split('/').collect();
     let Some(lane) = p.first().and_then(|l| Lane::of(l)).filter(|_| p.len() >= 3 && p[1] == "sub") else {
-        return DeclareVerdict::Outside(key.to_string());
+        return if over(key) { DeclareVerdict::OtherAccount(key.to_string()) } else { DeclareVerdict::Outside(key.to_string()) };
     };
     if p.len() == 3 && p[2] == cn { DeclareVerdict::Own(lane) } else { DeclareVerdict::OtherAccount(key.to_string()) }
 }

@@ -104,11 +104,10 @@ pub struct View {
     pub seen_other: bool,
     pub isolated: Option<u64>,
     pub held: BTreeSet<String>,
-    pending: Vec<TokenEv>,
-    last_token_at: u64,
+    pending: Vec<(u64, TokenEv)>,
+    rearmed: BTreeSet<String>,
     pub last_event: Option<LastEvent>,
     pub duplicates: u64,
-    pub recovered: bool,
     pub sess: Option<SessTable>,
     pub ext: Option<ExtTable>,
     pub facts: Option<ExtTable>,
@@ -118,7 +117,6 @@ pub struct View {
 pub struct Settled {
     pub dropped_rooms: Vec<String>,
     pub released: Vec<String>,
-    pub isolated_now: bool,
 }
 
 impl View {
@@ -134,10 +132,9 @@ impl View {
             isolated: None,
             held: BTreeSet::new(),
             pending: Vec::new(),
-            last_token_at: 0,
+            rearmed: BTreeSet::new(),
             last_event: None,
             duplicates: 0,
-            recovered: false,
             sess: None,
             ext: None,
             facts: None,
@@ -222,7 +219,6 @@ impl View {
             }
             ev => ev,
         };
-        self.last_token_at = now;
         let (kind, key) = match &ev {
             TokenEv::NodePut { node, inst } => ("put", format!("node/{node}/{inst}")),
             TokenEv::NodeDel { node, inst } => ("delete", format!("node/{node}/{inst}")),
@@ -238,20 +234,17 @@ impl View {
         self.last_event = Some(LastEvent { at_ms: now, kind, key });
         match ev {
             TokenEv::NodePut { node, inst } => {
-                self.pending.retain(|p| !matches!(p, TokenEv::NodeDel { node: n, inst: i } if *n == node && *i == inst));
+                self.pending.retain(|(_, p)| !matches!(p, TokenEv::NodeDel { node: n, inst: i } if *n == node && *i == inst));
                 if node != self.self_node {
                     self.seen_other = true;
-                    if self.isolated.is_some() {
-                        self.isolated = None;
-                        self.recovered = true;
-                    }
                 }
                 self.nodes.insert(node, NodeSeen { inst, live: true, gone_at: None });
             }
             TokenEv::RoomPut { room, node, inst } => {
                 self.pending.retain(
-                    |p| !matches!(p, TokenEv::RoomDel { room: r, node: n, inst: i } if *r == room && *n == node && *i == inst),
+                    |(_, p)| !matches!(p, TokenEv::RoomDel { room: r, node: n, inst: i } if *r == room && *n == node && *i == inst),
                 );
+                self.rearmed.remove(&room);
                 if let Some(old) = self.routing.get(&room)
                     && old.node != node
                 {
@@ -260,77 +253,65 @@ impl View {
                 self.held.remove(&room);
                 self.routing.insert(room, Loc { node, inst });
             }
-            del => self.pending.push(del),
+            del => self.pending.push((now, del)),
         }
     }
 
+    pub fn on_link(&mut self, linked: bool, now: u64) -> Option<bool> {
+        let isolated = self.seen_other && !linked;
+        if isolated == self.isolated.is_some() {
+            return None;
+        }
+        if isolated {
+            self.isolated = Some(now);
+            return Some(true);
+        }
+        self.isolated = None;
+        for room in std::mem::take(&mut self.held) {
+            if let Some(l) = self.routing.get(&room) {
+                self.pending.push((now, TokenEv::RoomDel { room: room.clone(), node: l.node.clone(), inst: l.inst.clone() }));
+                self.rearmed.insert(room);
+            }
+        }
+        Some(false)
+    }
+
     pub fn settle_due(&self, now: u64) -> bool {
-        !self.pending.is_empty() && now >= self.last_token_at + SETTLE_MS
+        self.pending.iter().any(|(at, _)| now >= at + SETTLE_MS)
     }
 
     pub fn settle(&mut self, now: u64) -> Settled {
         let mut out = Settled::default();
-        if self.pending.is_empty() && self.isolated.is_none() && !self.held.is_empty() {
-            if now < self.last_token_at + SETTLE_MS {
-                return out;
-            }
-            out.dropped_rooms = self.release_held();
-            out.released = out.dropped_rooms.clone();
-            return out;
-        }
-        if !self.settle_due(now) {
-            return out;
-        }
-        let batch = std::mem::take(&mut self.pending);
-        let mut other_node_del = false;
-        for ev in &batch {
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|(at, _)| now >= at + SETTLE_MS);
+        self.pending = keep;
+        for (_, ev) in &due {
             if let TokenEv::NodeDel { node, inst } = ev
                 && let Some(n) = self.nodes.get_mut(node)
                 && &n.inst == inst
             {
                 n.live = false;
                 n.gone_at = Some(now);
-                if node != &self.self_node {
-                    other_node_del = true;
-                }
             }
         }
-        let others_live = self.nodes.iter().any(|(k, n)| k != &self.self_node && n.live);
-        if self.seen_other && other_node_del && !others_live && self.isolated.is_none() {
-            self.isolated = Some(now);
-            out.isolated_now = true;
-        }
-        for ev in &batch {
+        for (_, ev) in due {
             if let TokenEv::RoomDel { room, node, inst } = ev {
-                let matches = self.routing.get(room).map(|l| &l.node == node && &l.inst == inst).unwrap_or(false);
+                let rearmed = self.rearmed.remove(&room);
+                let matches = self.routing.get(&room).map(|l| l.node == node && l.inst == inst).unwrap_or(false);
                 if !matches {
                     continue;
                 }
-                if self.isolated.is_some() && node != &self.self_node {
-                    self.held.insert(room.clone());
+                if self.isolated.is_some() && node != self.self_node {
+                    self.held.insert(room);
                     continue;
                 }
-                self.routing.remove(room);
-                out.dropped_rooms.push(room.clone());
+                self.routing.remove(&room);
+                if rearmed {
+                    out.released.push(room.clone());
+                }
+                out.dropped_rooms.push(room);
             }
-        }
-        if self.isolated.is_none() {
-            let r = self.release_held();
-            out.released.extend(r.iter().cloned());
-            out.dropped_rooms.extend(r);
         }
         out
-    }
-
-    fn release_held(&mut self) -> Vec<String> {
-        let held = std::mem::take(&mut self.held);
-        let mut dropped = Vec::new();
-        for room in held {
-            if self.routing.remove(&room).is_some() {
-                dropped.push(room);
-            }
-        }
-        dropped
     }
 
     pub fn candidates(&self, now: u64) -> Vec<String> {
@@ -419,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_of_other_deletes_is_isolation_and_holds_rooms() {
+    fn silent_router_sessions_are_isolation_and_hold_rooms() {
         let mut v = View::new("a", "ai", 30_000);
         v.on_token(np("b"), 0);
         v.on_token(np("c"), 0);
@@ -429,8 +410,8 @@ mod tests {
         v.on_token(nd("b"), 20);
         v.on_token(nd("c"), 25);
         v.on_token(rd("ra", "a"), 30);
+        assert_eq!(v.on_link(false, 40), Some(true));
         let s = v.settle(2_000);
-        assert!(s.isolated_now);
         assert_eq!(s.dropped_rooms, vec!["ra".to_string()]);
         assert!(v.held.contains("rb"));
         assert!(v.candidates(2_000).contains(&"b".to_string()));
@@ -446,11 +427,13 @@ mod tests {
         v.on_token(rd("rb", "b"), 10);
         v.on_token(nd("a"), 20);
         v.on_token(nd("b"), 25);
-        assert!(v.settle(2_000).isolated_now);
+        assert_eq!(v.on_link(false, 30), Some(true));
+        assert!(v.settle(2_000).dropped_rooms.is_empty());
         assert!(v.held.contains("rb"));
         v.on_token(np("a"), 5_000);
+        assert_eq!(v.on_link(true, 5_000), Some(false));
         assert!(v.settle(5_200).dropped_rooms.is_empty());
-        assert!(v.held.contains("rb"));
+        assert!(v.room_node("rb").is_some());
         v.on_token(np("b"), 5_400);
         v.on_token(rp("rb", "b"), 5_400);
         assert!(v.settle(7_000).dropped_rooms.is_empty());
@@ -467,10 +450,14 @@ mod tests {
         v.on_token(rd("rb", "b"), 10);
         v.on_token(nd("a"), 20);
         v.on_token(nd("b"), 25);
-        assert!(v.settle(2_000).isolated_now);
+        assert_eq!(v.on_link(false, 30), Some(true));
+        assert!(v.settle(2_000).dropped_rooms.is_empty());
         v.on_token(np("a"), 5_000);
+        assert_eq!(v.on_link(true, 5_000), Some(false));
         assert!(v.settle(5_500).dropped_rooms.is_empty());
-        assert_eq!(v.settle(6_100).dropped_rooms, vec!["rb".to_string()]);
+        let s = v.settle(6_000);
+        assert_eq!(s.dropped_rooms, vec!["rb".to_string()]);
+        assert_eq!(s.released, vec!["rb".to_string()]);
         assert!(v.room_node("rb").is_none());
     }
 
@@ -485,9 +472,11 @@ mod tests {
         v.on_token(rd("rb2", "b"), 10);
         v.on_token(nd("a"), 20);
         v.on_token(nd("b"), 25);
-        assert!(v.settle(2_000).isolated_now);
+        assert_eq!(v.on_link(false, 30), Some(true));
+        assert!(v.settle(2_000).dropped_rooms.is_empty());
         v.on_token(np("a"), 5_000);
         v.on_token(np("b"), 5_000);
+        assert_eq!(v.on_link(true, 5_000), Some(false));
         v.on_token(rp("rb2", "b"), 5_000);
         assert_eq!(v.settle(6_100).dropped_rooms, vec!["rb".to_string()]);
         assert!(v.room_node("rb").is_none());
@@ -499,8 +488,8 @@ mod tests {
         let mut v = View::new("a", "ai", 30_000);
         v.on_token(rp("ra", "a"), 0);
         v.on_token(rd("ra", "a"), 10);
+        assert_eq!(v.on_link(false, 15), None, "S-sym-RULE-BUS-PRESENCE-5③ a node that never saw another is not isolated");
         let s = v.settle(2_000);
-        assert!(!s.isolated_now, "S-sym-RULE-BUS-PRESENCE-5③ a node that never saw another is not isolated");
         assert_eq!(s.dropped_rooms, vec!["ra".to_string()]);
     }
 }

@@ -293,8 +293,12 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
 
 pub async fn bus_all(hub: &Hub, user: Option<&str>) -> Value {
     let mut rows = vec![json!({ "node": hub.node, "bus": bus_view(hub, user).await })];
-    for (n, _) in hub.bus.live_nodes() {
+    for (n, live) in hub.bus.known_nodes() {
         if n == hub.node {
+            continue;
+        }
+        if !live {
+            rows.push(json!({ "node": n, "error": Code::SfuUnavailable.num() }));
             continue;
         }
         match hub.bus.query(&n, "bus", user.unwrap_or_default().as_bytes().to_vec()).await {

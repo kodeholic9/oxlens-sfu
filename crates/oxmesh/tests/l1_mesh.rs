@@ -291,3 +291,62 @@ async fn advertised_address_is_the_one_others_dial() {
     assert!(hits.load(std::sync::atomic::Ordering::Relaxed) >= 1, "S-sym-RULE-MESH-SHAPE-4① the dial went through the advertised front");
     drop(z);
 }
+
+async fn raw_send(s: &mut tokio::net::TcpStream, m: &oxmesh::wire::Msg) {
+    use tokio::io::AsyncWriteExt;
+    s.write_all(&m.frames().1.concat()).await.expect("raw send");
+}
+
+async fn raw_recv(s: &mut tokio::net::TcpStream) -> Option<oxmesh::wire::Msg> {
+    use tokio::io::AsyncReadExt;
+    let mut acc = Vec::new();
+    loop {
+        let mut head = [0u8; 4];
+        s.read_exact(&mut head).await.ok()?;
+        let mut body = vec![0u8; u32::from_be_bytes(head) as usize];
+        s.read_exact(&mut body).await.ok()?;
+        acc.extend_from_slice(&body[2..]);
+        if body[1] & 1 == 0 {
+            return oxmesh::wire::Msg::decode(&acc);
+        }
+    }
+}
+
+fn raw_hello(node: &str) -> oxmesh::wire::Msg {
+    oxmesh::wire::Msg::Hello(oxmesh::wire::Hello { proto: oxmesh::wire::PROTO, role: oxmesh::wire::Role::Router, node: node.into(), boot: 1, sno: 1, lease_ms: 400, listen: Vec::new(), peers: Vec::new() })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_dial_gets_close_and_no_hello() {
+    let a = router("ra", &[]).await;
+    let mut s = tokio::net::TcpStream::connect(a.bound()[0]).await.expect("tcp");
+    raw_send(&mut s, &raw_hello("ra")).await;
+    let first = timeout(Duration::from_secs(3), raw_recv(&mut s)).await.ok().flatten();
+    assert_eq!(first, Some(oxmesh::wire::Msg::Close(oxmesh::wire::CloseReason::Protocol)), "정:RULE-MESH-WIRE 핸드셰이크 — 받은 쪽이 판정하고 Hello 로 답하거나 Close 로 닫는다 · 거절이면 Hello 를 먼저 보내지 않는다");
+    a.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_session_tells_the_peer_why() {
+    let mut c = Config::router("rx");
+    c.listen = vec!["127.0.0.1:0".into()];
+    c.lease = Duration::from_millis(400);
+    let a = Mesh::open(c).await.expect("open router");
+    let mut s = tokio::net::TcpStream::connect(a.bound()[0]).await.expect("tcp");
+    raw_send(&mut s, &raw_hello("rz")).await;
+    assert!(matches!(timeout(Duration::from_secs(3), raw_recv(&mut s)).await.ok().flatten(), Some(oxmesh::wire::Msg::Hello(_))), "stand check — the session is accepted");
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut why = None;
+    while Instant::now() < until {
+        match timeout(Duration::from_secs(3), raw_recv(&mut s)).await.ok().flatten() {
+            Some(oxmesh::wire::Msg::Close(r)) => {
+                why = Some(r);
+                break;
+            }
+            Some(_) => continue,
+            None => break,
+        }
+    }
+    assert_eq!(why, Some(oxmesh::wire::CloseReason::Expired), "정:RULE-MESH-SESSION 닫는 까닭 — 닫는 쪽이 Close 에 까닭(expired)을 실어 보낸다");
+    a.close().await;
+}

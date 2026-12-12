@@ -85,7 +85,11 @@ impl Bus {
                     let back = match b.nodes.lock() {
                         Ok(mut g) => {
                             if node != b.node && put && let Ok(mut so) = b.seen_other.lock() {
-                                let _ = std::mem::replace(&mut *so, true);
+                                let saw = std::mem::replace(&mut *so, true);
+                                if saw && !g.values().any(|(n, live, _)| n != &b.node && *live) {
+                                    let now = common::now_ms();
+                                    g.values_mut().filter(|e| !e.1).for_each(|e| e.2 = now);
+                                }
                             }
                             let key = format!("{node}/{inst}");
                             let was = g.get(&key).map(|(_, l, _)| *l).unwrap_or(false);

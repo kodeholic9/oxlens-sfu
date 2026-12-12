@@ -44,6 +44,7 @@ pub enum End {
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     ticket: u64,
+    lane: Lane,
     decided: bool,
 }
 
@@ -188,7 +189,9 @@ impl Session {
                 }
             }
             NetworkBody::Response(r) => {
-                if let Some(a) = self.asked.get_mut(&r.rid)
+                let on_key = self.asked.get(&r.rid).is_some_and(|a| self.resolve(&r.wire_expr) == Some(self.own_key(a.lane)));
+                if on_key
+                    && let Some(a) = self.asked.get_mut(&r.rid)
                     && !a.decided
                 {
                     a.decided = true;
@@ -279,7 +282,7 @@ impl Session {
     pub fn query(&mut self, lane: Lane, ticket: u64, body: Vec<u8>) -> NetworkMessage {
         let rid = self.next_rid & self.rid_mask;
         self.next_rid = self.next_rid.wrapping_add(1) & self.rid_mask;
-        self.asked.insert(rid, Asked { ticket, decided: false });
+        self.asked.insert(rid, Asked { ticket, lane, decided: false });
         net(NetworkBody::Request(Request {
             id: rid,
             wire_expr: WireExpr::from(self.own_key(lane)),

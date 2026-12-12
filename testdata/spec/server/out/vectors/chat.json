@@ -1154,6 +1154,89 @@
      "streak": 1
     }
    ]
+  },
+  {
+   "name": "빈 줄에는 상한보다 큰 한 건도 혼자 선다 · 그 뒤 것은 줄 넘침",
+   "knobs": {
+    "window": 1,
+    "cap": 250,
+    "live_max": 1000,
+    "close_at": 3
+   },
+   "steps": [
+    {
+     "step": [
+      "offer",
+      false,
+      [
+       "a"
+      ],
+      900
+     ],
+     "got": "queued",
+     "inflight": 0,
+     "queued": 900,
+     "backlog": false,
+     "streak": 0
+    },
+    {
+     "step": [
+      "offer",
+      false,
+      [
+       "b"
+      ],
+      10
+     ],
+     "got": "refused_full",
+     "inflight": 0,
+     "queued": 900,
+     "backlog": true,
+     "streak": 0
+    },
+    {
+     "step": [
+      "take"
+     ],
+     "got": {
+      "live": false,
+      "ids": [
+       "a"
+      ],
+      "bytes": 900
+     },
+     "inflight": 1,
+     "queued": 0,
+     "backlog": true,
+     "streak": 0
+    },
+    {
+     "step": [
+      "done",
+      "ack"
+     ],
+     "got": "released",
+     "inflight": 0,
+     "queued": 0,
+     "backlog": false,
+     "streak": 0
+    },
+    {
+     "step": [
+      "offer",
+      false,
+      [
+       "c"
+      ],
+      10
+     ],
+     "got": "queued",
+     "inflight": 0,
+     "queued": 10,
+     "backlog": false,
+     "streak": 0
+    }
+   ]
   }
  ],
  "ext_drain_pick": [

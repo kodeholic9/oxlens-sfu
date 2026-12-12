@@ -1236,11 +1236,53 @@
    "tail": "facts/**",
    "cn": "k1",
    "verdict": {
-    "kind": "outside"
+    "kind": "other_account"
    }
   },
   {
    "tail": "chat/**",
+   "cn": "k1",
+   "verdict": {
+    "kind": "other_account"
+   }
+  },
+  {
+   "tail": "**",
+   "cn": "k1",
+   "verdict": {
+    "kind": "other_account"
+   }
+  },
+  {
+   "tail": "*/sub/k1",
+   "cn": "k1",
+   "verdict": {
+    "kind": "other_account"
+   }
+  },
+  {
+   "tail": "chat/*/k1",
+   "cn": "k1",
+   "verdict": {
+    "kind": "other_account"
+   }
+  },
+  {
+   "tail": "*/*/*",
+   "cn": "k1",
+   "verdict": {
+    "kind": "other_account"
+   }
+  },
+  {
+   "tail": "q/**",
+   "cn": "k1",
+   "verdict": {
+    "kind": "outside"
+   }
+  },
+  {
+   "tail": "*/rooms",
    "cn": "k1",
    "verdict": {
     "kind": "outside"

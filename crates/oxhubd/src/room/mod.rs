@@ -219,7 +219,7 @@ pub async fn list_strict(bus: &Bus) -> Result<ListRoomsRes, Failure> {
 
 async fn gather(bus: &Bus, strict: bool) -> Result<ListRoomsRes, Failure> {
     let mut rooms: Vec<RoomSummary> = Vec::new();
-    for (node, _) in bus.live_nodes() {
+    for node in bus.candidates() {
         let env = Envelope::new(CallKind::ListRooms);
         match unwrap(bus.call(&node, &env).await) {
             Ok(v) => match serde_json::from_value::<ListRoomsRes>(v) {

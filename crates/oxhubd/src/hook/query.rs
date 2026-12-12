@@ -24,7 +24,7 @@ pub async fn rooms(bus: &Bus) -> Result<ListRoomsRes, Failure> {
 
 pub fn detail_env(room: &str) -> Envelope {
     let mut env = Envelope::new(CallKind::GetRoom);
-    env.body = serde_json::json!({ "room_id": room, "tracks": false, "me": false });
+    env.body = serde_json::json!({ "room_id": room, "tracks": true, "me": false });
     env.floor = true;
     env
 }

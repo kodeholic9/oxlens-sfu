@@ -88,6 +88,7 @@ pub struct SessInfo {
     pub dropped: u64,
     pub full: u64,
     pub age_ms: u64,
+    pub idle_ms: u64,
 }
 
 #[derive(Debug, Clone)]
