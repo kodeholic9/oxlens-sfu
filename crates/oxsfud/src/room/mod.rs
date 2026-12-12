@@ -454,6 +454,20 @@ impl Room {
         self.active_at.fetch_max(now, Ordering::AcqRel);
     }
 
+    pub fn created_again(&self, now: u64) {
+        let Ok(mut s) = self.st.lock() else { return };
+        if s.closed || s.members.values().any(|m| self.purpose.keeps_alive(m.participant_type)) {
+            return;
+        }
+        if s.ever_joined {
+            s.empty_since = 0;
+            s.empty_ticks = 0;
+            s.empty_seen = false;
+        } else {
+            s.empty_since = now;
+        }
+    }
+
     pub fn ttl_due(&self, now: u64, period_ms: u64) -> bool {
         self.expiry(now, period_ms).is_some()
     }
