@@ -36,6 +36,7 @@ pub struct SesState {
     pub epochs: BTreeMap<String, String>,
     pub touched: BTreeSet<String>,
     pub catchup: Option<tokio::task::AbortHandle>,
+    pub joining: BTreeMap<String, Vec<Notice>>,
 }
 
 pub struct Session {
@@ -597,6 +598,10 @@ pub async fn handle_request(ctx: &Arc<Ctx>, s: &Arc<Session>, conn: &Conn, r: Re
         }
     };
     let arev = body.get("arev").and_then(|v| v.as_u64());
+    let joining = if r.op == Op::RoomJoin { room_of(&body).ok() } else { None };
+    if let Some(room) = &joining {
+        hold_room(s, room);
+    }
     let (res, catchup) = if crate::chat::is_chat(r.op) {
         match chat_op(ctx, s, r.op, body, r.body.len()).await {
             Ok((v, c)) => (Ok(v), c),
@@ -623,6 +628,9 @@ pub async fn handle_request(ctx: &Arc<Ctx>, s: &Arc<Session>, conn: &Conn, r: Re
             code_line(&f, r.op.name(), Some(s), None);
             conn.reply_fail(r.op_num, r.pid, r.flags, &f);
         }
+    }
+    if let Some(room) = joining {
+        release_room(ctx, s, &room);
     }
 }
 
@@ -767,10 +775,35 @@ pub fn deliver_room(ctx: &Ctx, room: &str, n: &Notice) {
         return;
     }
     for s in ctx.sessions() {
-        if !s.in_room(room) || n.exclude.iter().any(|u| u == &s.user_id) {
+        if n.exclude.iter().any(|u| u == &s.user_id) {
             continue;
         }
-        push_notice(ctx, &s, n);
+        let Ok(mut st) = s.st.lock() else { continue };
+        if let Some(held) = st.joining.get_mut(room) {
+            held.push(n.clone());
+            continue;
+        }
+        if !st.servers.values().any(|rs| rs.contains(room)) {
+            continue;
+        }
+        send_notice(ctx, st.conn.as_ref(), n);
+    }
+}
+
+fn hold_room(s: &Session, room: &str) {
+    if let Ok(mut st) = s.st.lock() {
+        st.joining.entry(room.to_string()).or_default();
+    }
+}
+
+fn release_room(ctx: &Ctx, s: &Session, room: &str) {
+    let Ok(mut st) = s.st.lock() else { return };
+    let held = st.joining.remove(room).unwrap_or_default();
+    if !st.servers.values().any(|rs| rs.contains(room)) {
+        return;
+    }
+    for n in &held {
+        send_notice(ctx, st.conn.as_ref(), n);
     }
 }
 
@@ -962,11 +995,15 @@ async fn deliver_chat_local(ctx: &Ctx, chat: &crate::chat::Chat, d: &crate::chat
 }
 
 fn push_notice(ctx: &Ctx, s: &Session, n: &Notice) {
+    send_notice(ctx, s.conn().as_ref(), n);
+}
+
+fn send_notice(ctx: &Ctx, conn: Option<&Conn>, n: &Notice) {
     let Some(op) = Op::from_u16(n.op) else {
         ctx.bus.count_malformed();
         return;
     };
-    match s.conn() {
+    match conn {
         Some(c) => {
             let _ = c.send(Out::Notice { op, body: serde_json::to_vec(&n.body).unwrap_or_default(), receipt: None });
         }
