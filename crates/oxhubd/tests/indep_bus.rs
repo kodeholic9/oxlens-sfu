@@ -235,7 +235,6 @@ fn key_layout_is_the_spec_layout() {
     assert_eq!(k.sess_token("u5", "n1", "sid2"), "ox/prod/int/sess/u5/n1/sid2", "S-sym-RULE-BUS-KEYSPACE-3 session token under int/");
     assert_eq!(k.ev_room("R9"), "ox/prod/int/ev/room/R9", "S-sym-RULE-BUS-KEYSPACE-3 room event under int/");
     assert_eq!(k.ev_user("u5"), "ox/prod/int/ev/user/u5", "S-sym-RULE-BUS-KEYSPACE-3 user event under int/");
-    assert_eq!(k.ev_node("n1"), "ox/prod/int/ev/node/n1", "S-sym-RULE-BUS-KEYSPACE-3 node event under int/");
     assert!(k.q_node("n1", "x").starts_with("ox/prod/int/q/node/n1/"), "S-sym-RULE-BUS-KEYSPACE-3 node query under int/q/node/{{node}}/");
 }
 

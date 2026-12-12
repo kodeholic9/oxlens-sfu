@@ -154,10 +154,6 @@ impl Keys {
         format!("{}/ev/user/*", self.base())
     }
 
-    pub fn ev_node(&self, node: &str) -> String {
-        format!("{}/ev/node/{node}", self.base())
-    }
-
     pub fn q_node(&self, node: &str, rest: &str) -> String {
         format!("{}/q/node/{node}/{rest}", self.base())
     }
