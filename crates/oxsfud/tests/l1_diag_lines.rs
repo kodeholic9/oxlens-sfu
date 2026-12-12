@@ -7,8 +7,11 @@ mod support;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Mutex, OnceLock};
 
+use common::envelope::Claims;
 use oxsfud::gc::Why;
 use oxsfud::room::Expiry;
+use oxsig::floor as mbcp;
+use oxsig::msg::{Duplex, Kind, Permission};
 use serde_json::json;
 
 use support::*;
@@ -69,6 +72,44 @@ fn affiliation_lines_name_the_moved_select_and_the_left_non_pub_room() {
         gc.as_deref().is_some_and(|l| l.contains("in.why=leave") && !l.contains("left via")),
         "운영:RULE-LOG-SPEC 판단에 쓴 값은 in.<이름> — the reason of the leave is a field, not prose: {gc:?}"
     );
+}
+
+#[test]
+fn an_implicit_select_refused_on_join_writes_the_listen_line() {
+    let _g = serial();
+    log();
+    let home = room(&tag("dl-jh"));
+    let u = subscriber(&tag("dl-ju"));
+    enter(&u.p, &home);
+    let (v, _) = published(&u.p, &home.id, Kind::Video, Duplex::Full);
+    list(&v, true);
+    oxsfud::ops::media::move_pub(&u.p, Some(&home), None).expect("stand check — the home room is the speaking room");
+    let mut c = ctx_of(&u.p);
+    c.claims = Some(Claims { participant_type: 0, hidden: false, metadata: None, permission: Some(Permission { publish_video: false, ..Permission::ALL }) });
+    let bits = room(&tag("dl-jb"));
+    let res = oxsfud::ops::rooms::join(&c, &json!({ "room_id": bits.id, "select": true }));
+    assert!(res.is_ok() && bits.has(&u.p.user), "stand check — the join succeeds while the room's bits block the video: {res:?}");
+    let user = u.p.user.clone();
+    let line = seen(|l| l.contains("AFF.S.") && l.contains(&user) && l.contains("ROOM_JOIN"));
+    assert!(
+        line.as_deref().is_some_and(|l| l.contains("spec=AFF.S.join_listen")),
+        "연:AFF.S.join_listen — a join whose implicit pub_select is refused keeps the affiliation and is the listen case, not AFF.S.reject (that is AFFILIATION's refusal): {line:?}"
+    );
+}
+
+#[test]
+fn a_floor_priority_tlv_of_a_wrong_length_leaves_a_diag_line() {
+    let _g = serial();
+    log();
+    let r = room(&tag("dl-prio"));
+    let u = subscriber(&tag("dl-pu"));
+    enter(&u.p, &r);
+    let req = mbcp::Msg { msg_type: mbcp::REQUEST, ack: false, tlvs: vec![(mbcp::tlv::PRIORITY, vec![9]), (mbcp::tlv::ROOM, r.id.as_bytes().to_vec())] };
+    let frame = oxsig::dc::encode(oxsig::dc::SVC_FLOOR, &mbcp::encode(&req).expect("mbcp")).expect("dc");
+    oxsfud::ops::floor::dc_in(&u.p.publish, &frame);
+    let user = u.p.user.clone();
+    let line = seen(|l| l.contains("floor priority TLV of a wrong length") && l.contains(&user));
+    assert!(line.is_some(), "운영:RULE-LOG-KIND 정:RULE-OPS-OBSERVE — a priority TLV of a wrong length is read as 0 and says so (not silently): {line:?}");
 }
 
 #[test]
