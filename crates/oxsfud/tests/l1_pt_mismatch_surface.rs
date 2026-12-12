@@ -95,7 +95,7 @@ fn feed(t: &PubTrack, pt: u8, n: u16) {
         raw.extend_from_slice(&t.ssrc.to_be_bytes());
         raw.extend_from_slice(&[0u8; 20]);
         let rtp = Rtp { raw: &raw, pt, marker: false, seq, ts, ssrc: t.ssrc, hlen: 12, ext: None };
-        t.on_ingress(&rtp, 1_000 + i as u64 * 33, 0, &ExtIds::default());
+        t.on_ingress(&rtp, &bytes::Bytes::copy_from_slice(&raw), 1_000 + i as u64 * 33, 0, &ExtIds::default());
     }
 }
 

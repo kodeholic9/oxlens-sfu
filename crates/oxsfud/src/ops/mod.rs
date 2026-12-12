@@ -129,9 +129,12 @@ pub fn auto_layer_on() -> bool {
     crate::sim::mode() != crate::sim::Mode::Off
 }
 
+static DROP_INDEX: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
+
 pub fn drop_count(name: &str) {
     let Some(s) = SFU.get() else { return };
-    if let Some(i) = DROP_NAMES.iter().position(|n| *n == name) {
+    let index = DROP_INDEX.get_or_init(|| DROP_NAMES.iter().enumerate().map(|(i, n)| (*n, i)).collect());
+    if let Some(&i) = index.get(name) {
         s.drops[i].fetch_add(1, Ordering::Relaxed);
     }
 }

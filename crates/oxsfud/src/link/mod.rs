@@ -88,6 +88,7 @@ pub struct Transport {
     pub creds: Mutex<Creds>,
     pub path: ArcSwapOption<PathKey>,
     pub path_set: tokio::sync::Notify,
+    pub path_ms: AtomicU64,
     pub pairs: Mutex<Vec<Pair>>,
     state: AtomicU8,
     pub suspect_since: AtomicU64,
@@ -142,6 +143,7 @@ impl Transport {
             creds: Mutex::new(Creds::new()),
             path: ArcSwapOption::empty(),
             path_set: tokio::sync::Notify::new(),
+            path_ms: AtomicU64::new(0),
             pairs: Mutex::new(Vec::new()),
             state: AtomicU8::new(0),
             suspect_since: AtomicU64::new(0),
@@ -198,6 +200,8 @@ impl Transport {
 
     pub fn set_path(&self, key: PathKey) -> bool {
         let changed = self.path.load_full().map(|p| *p != key).unwrap_or(true);
+        let seen = self.pairs.lock().ok().and_then(|p| p.iter().find(|x| x.key == key).map(|x| x.last_ms)).unwrap_or(0);
+        self.path_ms.store(seen, Ordering::Release);
         self.path.store(Some(Arc::new(key)));
         self.path_set.notify_one();
         changed
@@ -210,17 +214,16 @@ impl Transport {
                 None => p.push(Pair { key, last_ms: now }),
             }
         }
+        if self.path.load().as_deref() == Some(&key) {
+            self.path_ms.store(now, Ordering::Release);
+        }
     }
 
     pub fn path_alive(&self, now: u64, tcp_open: impl Fn(u64) -> bool) -> bool {
         let Some(path) = self.path.load_full() else { return true };
         match *path {
             PathKey::Tcp(id) => tcp_open(id),
-            PathKey::Udp(_) => self
-                .pairs
-                .lock()
-                .map(|p| p.iter().find(|x| x.key == *path).map(|x| now.saturating_sub(x.last_ms) <= UDP_PAIR_EXPIRE_MS).unwrap_or(false))
-                .unwrap_or(false),
+            PathKey::Udp(_) => now.saturating_sub(self.path_ms.load(Ordering::Acquire)) <= UDP_PAIR_EXPIRE_MS,
         }
     }
 

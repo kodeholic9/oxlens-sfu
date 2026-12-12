@@ -4,6 +4,37 @@
 
 pub const DTI_SWITCH: u8 = 2;
 pub const DD_MAX_TEMPLATES: usize = 64;
+pub const DD_MAX_DTS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dtis {
+    n: u8,
+    v: [u8; DD_MAX_DTS],
+}
+
+impl Dtis {
+    fn of(it: impl Iterator<Item = u8>) -> Dtis {
+        let mut d = Dtis { n: 0, v: [0; DD_MAX_DTS] };
+        for x in it.take(DD_MAX_DTS) {
+            d.v[d.n as usize] = x;
+            d.n += 1;
+        }
+        d
+    }
+}
+
+impl std::ops::Deref for Dtis {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.v[..self.n as usize]
+    }
+}
+
+impl serde::Serialize for Dtis {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&**self, s)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DdTemplate {
@@ -27,7 +58,7 @@ pub struct DdFrame {
     pub frame: u16,
     pub sid: u8,
     pub tid: u8,
-    pub dtis: Vec<u8>,
+    pub dtis: Dtis,
 }
 
 struct Bits<'a> {
@@ -159,7 +190,7 @@ pub fn dd_read(raw: &[u8], held: Option<&DdStructure>) -> (Option<DdFrame>, Opti
     }
     let idx = (tid6 + DD_MAX_TEMPLATES - st.offset as usize) % DD_MAX_TEMPLATES;
     let Some(tpl) = st.templates.get(idx) else { return (None, attached) };
-    let dtis = if custom_dtis { (0..st.dts).map(|_| r.read(2) as u8).collect() } else { tpl.dtis.clone() };
+    let dtis = if custom_dtis { Dtis::of((0..st.dts).map(|_| r.read(2) as u8)) } else { Dtis::of(tpl.dtis.iter().copied()) };
     if custom_fdiffs {
         loop {
             let n = r.read(2) as usize;

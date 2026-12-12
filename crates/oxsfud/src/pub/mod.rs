@@ -371,7 +371,7 @@ impl PubTrack {
         ssrc != self.ssrc
     }
 
-    pub fn on_ingress(&self, rtp: &Rtp<'_>, now_ms: u64, _at_us: u64, ids: &ExtIds) -> Option<u64> {
+    pub fn on_ingress(&self, rtp: &Rtp<'_>, plain: &Bytes, now_ms: u64, _at_us: u64, ids: &ExtIds) -> Option<u64> {
         if let Ok(mut r) = self.recv.lock() {
             r.update(rtp.seq, rtp.ts, now_ms, rtp.raw.len());
         }
@@ -382,7 +382,7 @@ impl PubTrack {
             self.pli_want.fetch_or(crate::rtcp::PLI_JUMP, Ordering::AcqRel);
         }
         if let Ok(mut c) = self.cache.lock() {
-            c.put(rtp.seq, Bytes::copy_from_slice(rtp.raw));
+            c.put(rtp.seq, plain.clone());
         }
         if let Ok(mut r) = self.rate.lock() {
             r.add(now_ms, rtp.raw.len() as u64);

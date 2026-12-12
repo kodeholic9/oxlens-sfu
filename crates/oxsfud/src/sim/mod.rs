@@ -268,7 +268,10 @@ pub fn admit(row: &DownRow, t: &Arc<PubTrack>, keyframe: bool, now: u64) -> bool
                 crate::rtcp::request_pli(&ts, crate::rtcp::PLI_RETRY);
             }
         }
-        Pli::Here => crate::rtcp::request_pli(t, crate::rtcp::PLI_HERE),
+        Pli::Here => {
+            row.pending_pli_at.store(now, Ordering::Relaxed);
+            crate::rtcp::request_pli(t, crate::rtcp::PLI_HERE);
+        }
         Pli::None => {}
     }
     st.fwd
@@ -756,27 +759,26 @@ pub fn on_twcc(tr: &Arc<Transport>, _t: &crate::sub::Table, body: &[u8]) {
     }
     let now_us = mono_us() as i64;
     let now_ms = common::now_ms();
-    let sent: Vec<crate::rtcp::Sent> = match tr.rtc.sent.lock() {
-        Ok(g) => g.iter().copied().collect(),
-        Err(_) => return,
-    };
-    let by_seq: HashMap<u16, crate::rtcp::Sent> = sent.into_iter().map(|x| (x.seq, x)).collect();
     let (sim, fixed) = video_rows(tr);
     let Ok(mut s) = tr.rtc.sim.lock() else { return };
     if s.congestion.is_none() {
         return;
     }
+    let Ok(sent) = tr.rtc.sent.lock() else { return };
+    let front = sent.front().map(|x| x.seq).unwrap_or(0);
     let mut fed: Vec<Fed> = Vec::with_capacity(arrivals.len());
     let mut base_us: Option<i64> = None;
     for (k, a) in arrivals.iter().enumerate() {
         let seq = base.wrapping_add(k as u16);
-        let Some(x) = by_seq.get(&seq) else { continue };
+        let Ok(i) = sent.binary_search_by_key(&seq.wrapping_sub(front), |x| x.seq.wrapping_sub(front)) else { continue };
+        let x = &sent[i];
         if let Some(at) = a {
             base_us = Some(base_us.map(|b| b.min(*at)).unwrap_or(*at));
         }
         let tag = if x.cluster != 0 { s.tags.iter().find(|t| t.id == x.cluster as i64).copied() } else { None };
         fed.push(Fed { seq: seq as i64, send_us: x.at_us as i64, size: x.size as i64 + PATH_OVERHEAD, recv_us: *a, tag });
     }
+    drop(sent);
     if fed.is_empty() {
         return;
     }

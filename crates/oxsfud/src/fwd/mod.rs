@@ -17,6 +17,14 @@ use crate::sub::ext::{ExtInput, ExtTable};
 use core::Rewriter;
 use rt::{Item, Worker, media, mono_us};
 
+type Targets = Vec<(Arc<DownRow>, u64)>;
+
+thread_local! {
+    static EGRESS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TARGETS: std::cell::Cell<Targets> = const { std::cell::Cell::new(Vec::new()) };
+    static BUCKETS: std::cell::Cell<Vec<Targets>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
 pub const LAYER_PAUSE: u8 = 255;
 pub const LAYER_TOP: u8 = 2;
 pub const BLOCKED_NOTIFY_US: u64 = 500_000;
@@ -417,7 +425,11 @@ pub fn worker_loop(w: &Arc<Worker>) {
     loop {
         let mut did = w.rows.drain();
         for ring in &w.inbox {
-            while let Some(item) = ring.pop() {
+            let mut taken = 0;
+            while taken < rt::RING_BURST
+                && let Some(item) = ring.pop()
+            {
+                taken += 1;
                 let n = match &item {
                     Item::In { .. } => 1,
                     Item::Out(e) => e.targets.len().max(1),
@@ -549,7 +561,7 @@ pub fn on_rtp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: Bytes, at_us: u64) {
         return;
     }
     let now_ms = common::now_ms();
-    if let Some(prev) = track.on_ingress(&rtp, now_ms, at_us, &ids) {
+    if let Some(prev) = track.on_ingress(&rtp, &plain, now_ms, at_us, &ids) {
         voice(w, &track, prev, now_ms);
     }
     forward(w, tr, &track, &rtp, plain.clone(), at_us);
@@ -657,7 +669,7 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     {
         w.add(now_ms, pkt.data.len() as u64);
     }
-    let mut targets: Vec<(Arc<DownRow>, u64)> = Vec::new();
+    let mut targets = TARGETS.take();
     let mut slot: Option<(Arc<SlotFan>, u64)> = None;
     if stream.is_half() {
         let (room, fan) = match half_slot(tr, stream.kind) {
@@ -712,29 +724,34 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         }
     }
     if targets.is_empty() {
+        TARGETS.set(targets);
         return;
     }
     let m = match media() {
         Some(m) => m,
         None => return,
     };
-    let mut by_worker: Vec<Vec<(Arc<DownRow>, u64)>> = vec![Vec::new(); m.workers.len()];
-    for t in targets {
+    let mut by_worker = BUCKETS.take();
+    by_worker.resize_with(m.workers.len(), Vec::new);
+    for t in targets.drain(..) {
         let i = t.0.conn.worker.min(m.workers.len() - 1);
         by_worker[i].push(t);
     }
-    for (i, rows) in by_worker.into_iter().enumerate() {
+    TARGETS.set(targets);
+    for (i, rows) in by_worker.iter_mut().enumerate() {
         if rows.is_empty() {
             continue;
         }
         if i == w.id {
-            for (r, rev) in &rows {
+            for (r, rev) in rows.iter() {
                 deliver(w, r, *rev, &pkt);
             }
-        } else if !m.workers[i].push(w.id + 1, Item::Out(Egress { pkt: pkt.clone(), targets: rows, slot: slot.clone() })) {
+            rows.clear();
+        } else if !m.workers[i].push(w.id + 1, Item::Out(Egress { pkt: pkt.clone(), targets: std::mem::take(rows), slot: slot.clone() })) {
             crate::ops::drop_count("egress_queue_full");
         }
     }
+    BUCKETS.set(by_worker);
 }
 
 pub fn deliver(w: &Worker, row: &DownRow, rev: u64, pkt: &Pkt) {
@@ -745,11 +762,11 @@ pub fn deliver(w: &Worker, row: &DownRow, rev: u64, pkt: &Pkt) {
     send_down(w, row, pkt);
 }
 
-pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64) -> (u16, Vec<u8>) {
+pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64, out: &mut Vec<u8>) -> u16 {
     let conn = &row.conn;
     let twcc = conn.twcc_seq.fetch_add(1, Ordering::AcqRel);
     let table = row.ext.load();
-    let mut out = Vec::with_capacity(pkt.data.len() + 32);
+    out.clear();
     let b0 = pkt.data[0] & 0x20;
     let csrc = if conn.source_tag { pkt.track.as_ref().map(|t| t.stream.csrc) } else { None };
     out.push(0x80 | b0 | u8::from(csrc.is_some()));
@@ -761,7 +778,7 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64) ->
         out.extend_from_slice(&c.to_be_bytes());
     }
     let inp = ExtInput { mid: row.mid.as_bytes(), audio_level: pkt.audio_level, t_us, twcc_seq: Some(twcc) };
-    let n = crate::sub::ext::build(&table, &inp, &mut out);
+    let n = crate::sub::ext::build(&table, &inp, out);
     if n > 0 {
         out[0] |= 0x10;
     }
@@ -770,7 +787,7 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64) ->
     if let Some(d) = &pkt.pic {
         core::vp8_write(&mut out[body..], d, mapped.pid, mapped.tl0);
     }
-    (twcc, out)
+    twcc
 }
 
 pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
@@ -824,23 +841,20 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     {
         row.src_track.store(Some(t.clone()));
     }
-    let (twcc, out) = egress_rtp(row, pkt, &mapped, mono_us());
+    let sealed = EGRESS.with_borrow_mut(|out| {
+        let twcc = egress_rtp(row, pkt, &mapped, mono_us(), out);
+        let enc = conn.srtp_tx.lock().ok()?.as_mut()?.encrypt_rtp(out).ok()?;
+        Some((twcc, enc))
+    });
+    let Some((twcc, enc)) = sealed else { return };
+    if !m.send_on(&w.sock, path, &enc) {
+        crate::ops::drop_count("send_fail");
+        return;
+    }
     if pkt.keyframe
         && let Ok(mut l) = row.nack.lock()
     {
         l.on_key_sent();
-    }
-    let enc = match conn.srtp_tx.lock() {
-        Ok(mut g) => match g.as_mut() {
-            Some(ctx) => ctx.encrypt_rtp(&out),
-            None => return,
-        },
-        Err(_) => return,
-    };
-    let Ok(enc) = enc else { return };
-    if !m.send_on(&w.sock, path, &enc) {
-        crate::ops::drop_count("send_fail");
-        return;
     }
     crate::rtcp::sent_twcc(conn, twcc, enc.len(), mono_us(), 0);
     row.sent.fetch_add(1, Ordering::Relaxed);

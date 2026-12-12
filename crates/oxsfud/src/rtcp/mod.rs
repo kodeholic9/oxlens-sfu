@@ -292,24 +292,25 @@ fn post(tr: &Transport, from: Option<usize>, c: Ctl) {
     }
 }
 
-pub fn send_rtcp(w: &Worker, tr: &Transport, data: &[u8]) {
-    let Some(m) = media() else { return };
+pub fn send_rtcp(w: &Worker, tr: &Transport, data: &[u8]) -> bool {
+    let Some(m) = media() else { return false };
     if tr.closed.load(Ordering::Acquire) || !tr.ready.load(Ordering::Acquire) {
-        return;
+        return false;
     }
-    let Some(path) = tr.send_ok(common::now_ms(), |id| m.tcp_open(id)) else { return };
+    let Some(path) = tr.send_ok(common::now_ms(), |id| m.tcp_open(id)) else { return false };
     let enc = match tr.srtp_tx.lock() {
         Ok(mut g) => match g.as_mut() {
             Some(c) => c.encrypt_rtcp(data),
-            None => return,
+            None => return false,
         },
-        Err(_) => return,
+        Err(_) => return false,
     };
-    if let Ok(e) = enc
-        && !m.send_on(&w.sock, path, &e)
-    {
+    let Ok(e) = enc else { return false };
+    if !m.send_on(&w.sock, path, &e) {
         crate::ops::drop_count("send_fail");
+        return false;
     }
+    true
 }
 
 fn throttle_ms(t: &PubTrack) -> u64 {
@@ -430,10 +431,17 @@ fn pli_tick(w: &Worker, tr: &Transport, t: &PubTrack, now: u64) {
         return;
     }
     let held = p.held_since;
+    let before = (p.last_ms, p.held_since, p.sent);
     let last_key = t.last_keyframe_ms.load(Ordering::Acquire);
     let margin = crate::ops::policy().media.pli_reopen_margin_ms as u64;
     let go = pli_decide(&mut p, want, pli_bound(tr, t), now, throttle_ms(t), last_key, margin);
     let fresh_hold = go == PliGo::Hold && held.is_none();
+    if go == PliGo::Send && !send_rtcp(w, tr, &build_pli(t.ssrc)) {
+        (p.last_ms, p.held_since, p.sent) = before;
+        drop(p);
+        t.pli_want.fetch_or(want, Ordering::AcqRel);
+        return;
+    }
     drop(p);
     if pli_logged(go, fresh_hold) {
         tracing::info!(
@@ -444,9 +452,7 @@ fn pli_tick(w: &Worker, tr: &Transport, t: &PubTrack, now: u64) {
             "pli decided"
         );
     }
-    if go == PliGo::Send {
-        send_rtcp(w, tr, &build_pli(t.ssrc));
-    } else if let Some(d) = pli_drop(go) {
+    if let Some(d) = pli_drop(go) {
         crate::ops::drop_count(d);
     }
 }
@@ -494,11 +500,14 @@ pub fn twcc_in(tr: &Transport, seq: u16, at_us: i64, stream_ssrc: u32) {
 
 pub fn sent_twcc(conn: &Transport, seq: u16, size: usize, now_us: u64, cluster: u32) {
     let cluster = crate::sim::on_sent(conn, size, now_us, cluster);
+    if crate::sim::mode() != crate::sim::Mode::V2 {
+        return;
+    }
     if let Ok(mut g) = conn.rtc.sent.lock() {
-        g.push_back(Sent { seq, at_us: now_us, size, cluster });
-        while g.len() > SENT_KEEP {
+        while g.len() >= SENT_KEEP {
             g.pop_front();
         }
+        g.push_back(Sent { seq, at_us: now_us, size, cluster });
     }
 }
 
@@ -564,7 +573,7 @@ fn keepalive(tr: &Transport) {
         .map(|p| p.iter().filter_map(|x| if let PathKey::Tcp(id) = x.key { Some(id) } else { None }).collect())
         .unwrap_or_default();
     for id in ids {
-        let t = m.tcp.lock().ok().and_then(|g| g.get(&id).cloned());
+        let t = m.tcp.load().get(&id).cloned();
         if let Some(t) = t
             && !t.send(&[])
         {

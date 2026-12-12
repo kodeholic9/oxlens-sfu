@@ -18,6 +18,7 @@ use crate::link::{PathKey, PeerState, Transport, stun, tcp};
 pub const RECV_RING: usize = 4_096;
 pub const WORKER_RING: usize = 1_024;
 pub const CTL_RING: usize = 4_096;
+pub const RING_BURST: usize = 64;
 pub const DEFAULT_QUEUE_PACKETS: usize = 6_000;
 pub const MAX_DATAGRAM: usize = 2_048;
 pub const VOICE_RING: usize = 256;
@@ -174,7 +175,7 @@ pub struct Media {
     pub local: SocketAddr,
     pub tcp_port: Option<u16>,
     pub queue_limit: usize,
-    pub tcp: Mutex<HashMap<u64, Arc<TcpOut>>>,
+    pub tcp: arc_swap::ArcSwap<HashMap<u64, Arc<TcpOut>>>,
 }
 
 impl Media {
@@ -210,7 +211,7 @@ impl Media {
     }
 
     pub fn tcp_open(&self, id: u64) -> bool {
-        self.tcp.lock().ok().and_then(|g| g.get(&id).map(|t| t.open.load(Ordering::Acquire))).unwrap_or(false)
+        self.tcp.load().get(&id).map(|t| t.open.load(Ordering::Acquire)).unwrap_or(false)
     }
 
     pub fn send_on(&self, sock: &UdpSocket, path: PathKey, data: &[u8]) -> bool {
@@ -226,8 +227,7 @@ impl Media {
                 false
             }
             PathKey::Tcp(id) => {
-                let t = self.tcp.lock().ok().and_then(|g| g.get(&id).cloned());
-                t.map(|t| t.send(data)).unwrap_or(false)
+                self.tcp.load().get(&id).map(|t| t.send(data)).unwrap_or(false)
             }
         }
     }
@@ -307,7 +307,7 @@ pub fn start(c: StartCfg) -> Result<Arc<Media>, String> {
         local: c.advertised,
         tcp_port: c.tcp_port,
         queue_limit: c.queue_limit.max(1),
-        tcp: Mutex::new(HashMap::new()),
+        tcp: arc_swap::ArcSwap::from_pointee(HashMap::new()),
     });
     MEDIA.set(m.clone()).map_err(|_| "media already started".to_string())?;
     if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -408,9 +408,9 @@ fn recv_loop(m: Arc<Media>, mut poll: Poll, recv: Arc<UdpSocket>, listener: Opti
                             if poll.registry().register(&mut rs, tok, Interest::READABLE).is_err() {
                                 continue;
                             }
-                            if let Ok(mut g) = m.tcp.lock() {
-                                g.insert(id, Arc::new(TcpOut { stream: Mutex::new(ws), pending: Mutex::new(Vec::new()), open: AtomicBool::new(true) }));
-                            }
+                            let mut g = HashMap::clone(&m.tcp.load());
+                            g.insert(id, Arc::new(TcpOut { stream: Mutex::new(ws), pending: Mutex::new(Vec::new()), open: AtomicBool::new(true) }));
+                            m.tcp.store(Arc::new(g));
                             conns.insert(tok, TcpIn { stream: rs, de: tcp::Deframer::default(), id, opened: Instant::now(), tr: None, peer });
                         }
                     }
@@ -490,10 +490,10 @@ fn tcp_split(s: TcpStream) -> Option<(TcpStream, std::net::TcpStream)> {
 }
 
 fn tcp_closed(m: &Media, st: &mut RecvState, id: u64) {
-    if let Ok(mut g) = m.tcp.lock()
-        && let Some(t) = g.remove(&id)
-    {
+    let mut g = HashMap::clone(&m.tcp.load());
+    if let Some(t) = g.remove(&id) {
         t.open.store(false, Ordering::Release);
+        m.tcp.store(Arc::new(g));
     }
     st.by_addr.remove(&PathKey::Tcp(id));
 }

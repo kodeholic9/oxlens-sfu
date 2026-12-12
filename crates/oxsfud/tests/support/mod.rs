@@ -386,7 +386,9 @@ pub fn publisher_rtp() -> oxsfud::fwd::Pkt {
 
 pub fn egress_of(row: &DownRow) -> (u16, Vec<u8>) {
     let mapped = oxsfud::fwd::core::Mapped { seq: 500, ts: 9_000, switched: false, pid: None, tl0: None };
-    oxsfud::fwd::egress_rtp(row, &publisher_rtp(), &mapped, 0)
+    let mut out = Vec::new();
+    let twcc = oxsfud::fwd::egress_rtp(row, &publisher_rtp(), &mapped, 0, &mut out);
+    (twcc, out)
 }
 
 pub fn rtp_ext(out: &[u8], id: u8) -> Option<Vec<u8>> {
