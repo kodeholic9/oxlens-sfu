@@ -85,7 +85,11 @@ async fn run(cfg: HubCfg) -> i32 {
             let dir = dir.clone().unwrap_or_else(|| std::path::PathBuf::from("."));
             let lc = ops::logger::LoggerCfg { socket: sock.clone(), dir: dir.clone(), policy: cfg.policy.logging.clone() };
             let s2 = sender.clone();
-            sup.start_logger(move || ops::logger::start(lc.clone(), &s2));
+            let sup2 = sup.clone();
+            sup.start_logger(move || {
+                let s = sup2.clone();
+                ops::logger::start(lc.clone(), &s2, move |why| s.mark_state(Role::Log, UnitState::Down, &why))
+            });
             Some(dir)
         }
         (None, _) => {

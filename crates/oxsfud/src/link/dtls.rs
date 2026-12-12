@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use sctp_proto::{
     Association, AssociationHandle, DatagramEvent, Endpoint, EndpointConfig, Event, Payload, PayloadProtocolIdentifier,
-    ReliabilityType, ServerConfig, StreamEvent, StreamId,
+    ReliabilityType, ServerConfig, StreamId,
 };
 use tokio::sync::{Mutex as AMutex, mpsc};
 
@@ -193,7 +193,19 @@ impl Sctp {
     fn events(&mut self, tr: &Arc<Transport>) {
         let Some((_, a)) = self.assoc.as_mut() else { return };
         while let Some(ev) = a.poll() {
-            if let Event::Stream(StreamEvent::Opened { .. }) | Event::Stream(StreamEvent::Readable { .. }) = ev {}
+            match ev {
+                Event::HandshakeFailed { reason } => {
+                    tracing::info!(kind = "diag", spec = "SV-RULE-LINK-TRANSPORT", session = %tr.session, user = %tr.user, "sctp handshake failed: {reason}");
+                }
+                Event::AssociationLost { reason, id } => {
+                    if self.dc == Some(id) {
+                        self.dc = None;
+                        tr.dc_open.store(false, Ordering::Release);
+                    }
+                    tracing::info!(kind = "diag", spec = "SV-RULE-LINK-TRANSPORT", session = %tr.session, user = %tr.user, "in.stream" = id, "sctp association lost: {reason}");
+                }
+                _ => {}
+            }
         }
         while let Some(mut s) = a.accept_stream() {
             let _ = s.set_reliability_params(true, ReliabilityType::Rexmit, 0);
@@ -298,7 +310,11 @@ async fn sctp_loop(tr: Arc<Transport>, conn: Arc<dtls::conn::DTLSConn>, mut stop
                 None => break,
             },
             m = dc_rx.recv() => match m {
-                Some(m) => { sc.send_dc(&m); }
+                Some(m) => {
+                    if !sc.send_dc(&m) {
+                        crate::ops::drop_count("dc_send_fail");
+                    }
+                }
                 None => break,
             },
             _ = tokio::time::sleep(wake) => sc.on_timeout(),
@@ -306,7 +322,9 @@ async fn sctp_loop(tr: Arc<Transport>, conn: Arc<dtls::conn::DTLSConn>, mut stop
         }
         sc.events(&tr);
         for p in sc.transmits() {
-            let _ = conn.write(&p, None).await;
+            if conn.write(&p, None).await.is_err() {
+                crate::ops::drop_count("dc_send_fail");
+            }
         }
     }
     rtask.abort();

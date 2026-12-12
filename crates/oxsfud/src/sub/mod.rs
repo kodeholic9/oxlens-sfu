@@ -705,6 +705,7 @@ impl Table {
         }
         let live: BTreeSet<String> = cands.iter().map(|c| c.track_id.clone()).collect();
         s.waiting.retain(|k, _| live.contains(k));
+        s.prefs.retain(|k, _| live.contains(k));
         let placed: BTreeSet<(String, String)> =
             s.rows.iter().filter(|r| r.class == Class::Full && r.kind == Kind::Audio).filter_map(|r| r.track.clone()).collect();
         let unplaced: BTreeSet<String> = cands

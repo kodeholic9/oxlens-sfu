@@ -14,6 +14,7 @@ const BEAT_MS: u64 = 500;
 const HANG_MS: u64 = 10_000;
 const EXIT_DRAIN_MS: u64 = 500;
 const BUS_WATCH_MS: u64 = 100;
+const BUS_FIRST_MS: u64 = 10_000;
 const EXIT_HUB_GONE: i32 = 69;
 
 fn main() {
@@ -66,6 +67,7 @@ fn parent_watch() {
 fn bus_watch(bus: Arc<oxsfud::bus::Bus>) {
     tokio::spawn(async move {
         let mut held: Option<(String, u64)> = None;
+        let since = std::time::Instant::now();
         loop {
             let now = bus.router_session().await;
             let why = match (&held, &now) {
@@ -73,6 +75,7 @@ fn bus_watch(bus: Arc<oxsfud::bus::Bus>) {
                     held = Some(s.clone());
                     None
                 }
+                (None, None) if since.elapsed() >= Duration::from_millis(BUS_FIRST_MS) => Some("bus_never_up"),
                 (None, None) => None,
                 (Some(h), Some(s)) if h == s => None,
                 (Some(_), Some(_)) => Some("bus_peer_changed"),

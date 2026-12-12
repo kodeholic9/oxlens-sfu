@@ -18,7 +18,7 @@ pub struct LoggerCfg {
     pub policy: Logging,
 }
 
-pub fn start(cfg: LoggerCfg, sender: &Arc<Sender>) -> Result<(), String> {
+pub fn start(cfg: LoggerCfg, sender: &Arc<Sender>, on_end: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
     std::fs::create_dir_all(&cfg.dir).map_err(|e| format!("log_dir {}: {e}", cfg.dir.display()))?;
     if cfg.socket.exists() {
         let _ = std::fs::remove_file(&cfg.socket);
@@ -32,16 +32,24 @@ pub fn start(cfg: LoggerCfg, sender: &Arc<Sender>) -> Result<(), String> {
     let mut w = FileWriter::open(&cfg.dir, cfg.policy.rotate_max_bytes, cfg.policy.retention_days)?;
     let (tx, rx): (SyncSender<String>, Receiver<String>) = sync_channel(cfg.policy.queue_max_lines.max(256) as usize);
     let tx2 = tx.clone();
+    let counters = sender.clone();
     std::thread::Builder::new()
         .name("log-recv".into())
         .spawn(move || {
             let mut buf = vec![0u8; 4096];
-            while let Ok(n) = sock.recv(&mut buf) {
-                let line = String::from_utf8_lossy(&buf[..n]).trim_end_matches('\n').to_string();
-                if tx2.try_send(line).is_err() {
-                    continue;
+            let why = loop {
+                match sock.recv(&mut buf) {
+                    Ok(n) => {
+                        let line = String::from_utf8_lossy(&buf[..n]).trim_end_matches('\n').to_string();
+                        if tx2.try_send(line).is_err() {
+                            counters.counters.queue_full.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    Err(e) => break e.to_string(),
                 }
-            }
+            };
+            tracing::warn!(kind = "diag", spec = "SV-RULE-OPS-LOGGER", "log socket receive ended: {why}");
+            on_end(why);
         })
         .map_err(|e| e.to_string())?;
     std::thread::Builder::new()

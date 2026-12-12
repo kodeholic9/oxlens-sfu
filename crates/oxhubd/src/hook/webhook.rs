@@ -128,11 +128,9 @@ impl Webhook {
 pub fn tls() -> TlsConnector {
     let mut roots = RootCertStore::empty();
     let loaded = rustls_native_certs::load_native_certs();
-    for c in loaded.certs {
-        let _ = roots.add(c);
-    }
-    if !loaded.errors.is_empty() {
-        tracing::warn!(kind = "diag", spec = "SV-RULE-HOOK-WEBHOOK", errors = loaded.errors.len(), "system trust store — some roots were not read");
+    let refused = loaded.certs.into_iter().filter_map(|c| roots.add(c).err()).count();
+    if !loaded.errors.is_empty() || refused > 0 {
+        tracing::warn!(kind = "diag", spec = "SV-RULE-HOOK-WEBHOOK", errors = loaded.errors.len(), refused, "system trust store — some roots were not read");
     }
     TlsConnector::from(Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()))
 }

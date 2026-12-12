@@ -230,6 +230,10 @@ fn fail_bind(ctx: &Ctx, conn: &Conn, (op, pid, flags): (u16, u32, u8), f: Failur
 }
 
 pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, body: &[u8]) -> Option<Arc<Session>> {
+    if ctx.shutting_down.load(Ordering::Relaxed) {
+        conn.leave(Code::ServerShutdown, None);
+        return None;
+    }
     let req: BindReq = match oxsig::frame::parse_body(body) {
         Ok(r) => r,
         Err(_) => {
@@ -282,7 +286,13 @@ pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, bod
     };
     if ctx.policy.quota.max_sessions > 0 {
         let local = ctx.by_sid.lock().map(|g| g.values().filter(|s| s.user_id != id.user_id).count()).unwrap_or(0) as u32;
-        let deploy = ctx.bus.session_users().await.into_iter().filter(|u| u != &id.user_id).count() as u32;
+        let deploy = match ctx.bus.session_users().await {
+            Ok(us) => us.into_iter().filter(|u| u != &id.user_id).count() as u32,
+            Err(e) => {
+                tracing::warn!(kind = "diag", spec = "SV-IMPL-SES-ADMISSION", user = %id.user_id, "deployment session count failed: {e} — this hub's count only");
+                0
+            }
+        };
         let n = local.max(deploy);
         ctx.full.store(n >= ctx.policy.quota.max_sessions, Ordering::Relaxed);
         if ctx.full_flag() {
@@ -296,7 +306,11 @@ pub async fn bind(ctx: &Arc<Ctx>, conn: &Conn, op: u16, pid: u32, flags: u8, bod
         }
         dispose(ctx, &old, "SES.S.bind_new", "evict").await;
     }
-    for (node, sid) in ctx.bus.sessions_of_user(user).await {
+    let others = ctx.bus.sessions_of_user(user).await.unwrap_or_else(|e| {
+        end_fail(ctx, "evict", "-", &e);
+        Vec::new()
+    });
+    for (node, sid) in others {
         if node != ctx.home.node
             && let Err(c) = ctx.bus.query(&node, "evict", serde_json::to_vec(&serde_json::json!({ "sid": sid })).unwrap_or_default()).await
         {
@@ -352,7 +366,13 @@ async fn resume_session(ctx: &Arc<Ctx>, sid: &str) -> Option<Arc<Session>> {
     if let Some(s) = ctx.session(sid) {
         return Some(s);
     }
-    let (_, node) = ctx.bus.find_sess(crate::bus::key_piece("session_id", sid)?).await?;
+    let (_, node) = match ctx.bus.find_sess(crate::bus::key_piece("session_id", sid)?).await {
+        Ok(found) => found?,
+        Err(e) => {
+            end_fail(ctx, "sess", "-", &e);
+            return None;
+        }
+    };
     if node == ctx.home.node {
         return None;
     }
@@ -742,6 +762,10 @@ async fn resume(ctx: &Arc<Ctx>, s: &Arc<Session>) -> Result<serde_json::Value, F
 }
 
 pub fn deliver_room(ctx: &Ctx, room: &str, n: &Notice) {
+    if Op::from_u16(n.op).is_none() {
+        ctx.bus.count_malformed();
+        return;
+    }
     for s in ctx.sessions() {
         if !s.in_room(room) || n.exclude.iter().any(|u| u == &s.user_id) {
             continue;

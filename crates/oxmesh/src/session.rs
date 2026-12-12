@@ -88,9 +88,9 @@ impl Outbox {
             return Push::Closed;
         }
         let q = &mut g.q[lane as usize];
-        let cap = match lane {
-            Lane::Data => Some(DATA_CAP),
-            Lane::Request => Some(REQ_CAP),
+        let cap = match (lane, m) {
+            (Lane::Data, _) => Some(DATA_CAP),
+            (Lane::Request, Msg::Request { .. }) => Some(REQ_CAP),
             _ => None,
         };
         if let Some(c) = cap
@@ -302,6 +302,19 @@ mod tests {
         }
         let core = include_str!("core.rs");
         assert!(!core.contains("Push::Dropped") && !core.contains("Push::Full =>"), "S-sym-RULE-BUS-EVENTS-5① no caller turns a dropped put into closing the session");
+    }
+
+    #[test]
+    fn a_full_request_lane_still_takes_replies_and_finals() {
+        let ob = Outbox::new(Arc::new(AtomicU64::new(0)));
+        let req = Msg::Request { qid: 1, expr: "ox/t/int/q/node/n1/call".into(), payload: Vec::new(), timeout_ms: 10 };
+        for _ in 0..REQ_CAP {
+            assert_eq!(ob.push(&req), Push::Queued);
+        }
+        assert_eq!(ob.push(&req), Push::Full, "stand check — the request lane is full for requests");
+        let reply = Msg::Reply { qid: 7, key: "ox/t/int/q/node/n2/call".into(), ok: true, payload: vec![1] };
+        assert_eq!(ob.push(&reply), Push::Queued, "정:RULE-MESH-LANE 「혼잡 — 요청 · 버리지 않는다」 — an answer is not dropped on a full lane (the caller would wait to its deadline)");
+        assert_eq!(ob.push(&Msg::Final { qid: 7 }), Push::Queued, "정:RULE-MESH-LANE — the end of the answers is not dropped either");
     }
 
     #[test]

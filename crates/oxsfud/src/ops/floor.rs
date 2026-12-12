@@ -216,8 +216,8 @@ fn t2_ms() -> u64 {
     super::policy().floor.t2_stop_talking_secs as u64 * 1000
 }
 
-fn duration(name: &str) -> u64 {
-    match name {
+fn duration(name: &str) -> Option<u64> {
+    Some(match name {
         "T1" => T1_MS,
         "T2" => t2_ms(),
         "T3" => T3_MS,
@@ -226,8 +226,8 @@ fn duration(name: &str) -> u64 {
         "T9" => T9_MS,
         "T20" => T20_MS,
         "T21" => T21_MS,
-        _ => 1_000,
-    }
+        _ => return None,
+    })
 }
 
 pub enum Exec {
@@ -414,7 +414,11 @@ fn rearm(fl: &Floor, ck: &mut Clock, now: u64, started: &[(&'static str, Option<
             "T2" => ck.first_rtp_at.unwrap_or(now),
             _ => now,
         };
-        let at = base + duration(k.0);
+        let Some(d) = duration(k.0) else {
+            tracing::warn!(kind = "diag", spec = "SV-RULE-FLR-SERVER-SCOPE", timer = k.0, "floor timer without a value — not armed");
+            continue;
+        };
+        let at = base + d;
         if started.iter().any(|(n, u)| *n == k.0 && *u == k.1) {
             ck.timers.insert(k, at);
         } else {
@@ -512,8 +516,10 @@ pub fn from_mbcp(m: &mbcp::Msg) -> Option<Msg> {
 }
 
 pub fn send(user: &str, m: &mbcp::Msg) {
-    let Some(b) = mbcp::encode(m) else { return };
-    let Some(frame) = oxsig::dc::encode(oxsig::dc::SVC_FLOOR, &b) else { return };
+    let Some(frame) = mbcp::encode(m).and_then(|b| oxsig::dc::encode(oxsig::dc::SVC_FLOOR, &b)) else {
+        super::drop_count("dc_send_fail");
+        return;
+    };
     let Some(s) = super::sfu() else { return };
     if let Some(p) = s.peer(user) {
         crate::aux::dc_send(&p, frame);
@@ -558,7 +564,13 @@ pub fn dc_in(tr: &Arc<Transport>, buf: &[u8]) {
     if m.msg_type == mbcp::RELEASE {
         tr.release_rx_us.store(tr.dtls_rx_us.load(Ordering::Acquire), Ordering::Release);
     }
-    let Some(cm) = from_mbcp(&m) else { return };
+    let Some(cm) = from_mbcp(&m) else {
+        super::drop_count("dc_floor_type");
+        return;
+    };
+    if m.msg_type == mbcp::REQUEST && m.get(mbcp::tlv::PRIORITY).is_some() && m.priority().is_none() {
+        tracing::info!(kind = "diag", spec = "SV-RULE-FLR-SERVER-SCOPE", session = %tr.session, user = %tr.user, room = %room.id, "floor priority TLV of a wrong length — read as 0");
+    }
     let user = tr.user.clone();
     let half = super::media::has_half(&user);
     run(&room, Entry::of("server_rx", &user), |f, t2| Some(f.server_rx(&user, &cm, half, t2)));

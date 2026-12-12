@@ -159,7 +159,7 @@ pub async fn probe(hub: &crate::ops::Hub, room: &str, caller: &str, bot_signed: 
         tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-BOT-PROBE", room = %room, user = %caller, target = %target, code = f.code, why = ?r, "bot probe refused");
         return Err((f, r.status()));
     }
-    let sessions = crate::ops::admin::probe_sessions(hub, target_id, params).await;
+    let sessions = crate::ops::admin::probe_sessions(hub, target_id, params).await.map_err(plain)?;
     Ok(BotProbeRes { user_id: target.to_string(), sessions })
 }
 

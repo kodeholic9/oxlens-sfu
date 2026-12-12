@@ -72,9 +72,9 @@ fn fact_envelope_and_id_order() {
     assert!(f.fact_id < g.fact_id && g.fact_id < back.fact_id, "정:RULE-BUS-PUBLIC 사실 id — 받은 차례로 커진다(같은 ms · 벽시계 역행)");
     assert!(f.fact_id.ends_with("hubA"), "정:RULE-BUS-PUBLIC 사실 id — 짓는 hub 의 기동 신원");
     let m = Material::FloorGranted(FloorTaken { speaker: "u1".into(), sources: None, seq: 5, room: "r1".into(), talk: Some("t9".into()) });
-    let fm = h.of_material("r1", &m, 1);
+    let fm = h.of_material("r1", &m, 1).expect("fact");
     assert_eq!((fm.kind.as_str(), fm.body["speaker"].as_str(), fm.body["talk"].as_str()), ("floor_granted", Some("u1"), Some("t9")), "S-rule-RULE-HOOK-FACTS-1④ — 발언권은 MBCP 필드 이름 그대로 JSON");
-    let fi = h.of_material("r1", &Material::FloorReleased(FloorIdle { prev: Some("u1".into()), seq: 6, room: "r1".into() }), 2);
+    let fi = h.of_material("r1", &Material::FloorReleased(FloorIdle { prev: Some("u1".into()), seq: 6, room: "r1".into() }), 2).expect("fact");
     assert!(fi.body.get("talk").is_none(), "정:RULE-HOOK-FACTS — 비움 사실에 발언 id 없음");
 }
 

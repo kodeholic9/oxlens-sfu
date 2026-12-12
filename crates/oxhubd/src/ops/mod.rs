@@ -71,7 +71,9 @@ fn room_notice(hub: &Hub, room: &str, notice: &common::envelope::Notice) {
             }
         }
         Route::Build(m) => {
-            hub.hook.offer(hub.hook.of_material(room, &m, common::now_ms()));
+            if let Some(f) = hub.hook.of_material(room, &m, common::now_ms()) {
+                hub.hook.offer(f);
+            }
         }
         Route::NotOwner => {}
         Route::Malformed => hub.bus.count_malformed(),
@@ -111,7 +113,7 @@ async fn answer(hub: &Arc<Hub>, q: Query) {
         }
         "probe" => match serde_json::from_slice::<admin::ProbeAsk>(&payload) {
             Ok(ask) => serde_json::to_vec(&admin::probe_local(hub, &ask.user, ask.params).await).unwrap_or_default(),
-            Err(_) => b"[]".to_vec(),
+            Err(_) => Reply::fail(Code::InvalidPayload).encode(),
         },
         "bot" => match Envelope::decode(&payload) {
             Ok(env) => crate::room::bot::local_unit(&hub.sup, &env).await.encode(),

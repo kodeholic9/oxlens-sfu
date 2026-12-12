@@ -227,8 +227,7 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                 super::media::aff_line(&c.user, label, old_pub.as_deref(), Some(&room.id), "ROOM_JOIN");
             }
             Err(f) => {
-                let label = if f.code == Code::NotAuthorized.num() { "AFF.S.reject_perm" } else { "AFF.S.reject" };
-                super::media::aff_line(&c.user, label, old_pub.as_deref(), old_pub.as_deref(), "ROOM_JOIN");
+                super::media::aff_line(&c.user, "AFF.S.join_listen", old_pub.as_deref(), old_pub.as_deref(), "ROOM_JOIN");
                 tracing::info!(kind = "diag", spec = "SV-IMPL-AFF-PUB-MOVE", session = %c.session, user = %c.user, room = %room.id, "implicit pub_select refused ({})", f.name);
             }
         }
@@ -451,12 +450,18 @@ pub fn send_out(room: &Arc<Room>) -> u32 {
 }
 
 pub async fn expire_room(room: &Arc<Room>, why: Expiry) {
+    let ever = room.st.lock().map(|s| s.ever_joined).unwrap_or(false);
+    let spec = match (why, ever) {
+        (Expiry::Idle, _) => "PL-KEY-HUB-ROOM-BOT-IDLE-TTL-SECS",
+        (Expiry::Ttl, true) => "PL-KEY-HUB-ROOM-DEPARTURE-TTL-SECS",
+        (Expiry::Ttl, false) => "PL-KEY-HUB-ROOM-UNUSED-TTL-SECS",
+    };
     let left = room.users().len();
     if left > 0 {
         let sent = send_out(room);
-        tracing::info!(kind = "diag", spec = "SV-IMPL-ROOM-LIFE", room = %room.id, left, sent, "in.why" = why.why(), "room expired with members left — sent out");
+        tracing::info!(kind = "diag", spec = spec, room = %room.id, left, sent, "in.why" = why.why(), "room expired with members left — sent out");
     }
-    destroy_room(room, "SV-IMPL-ROOM-LIFE", why.why()).await;
+    destroy_room(room, spec, why.why()).await;
 }
 
 async fn take_down(room: &Arc<Room>) -> bool {
@@ -480,7 +485,7 @@ pub async fn destroy_room(room: &Arc<Room>, spec: &str, why: &str) {
     }
     crate::bus::room_material(&room.id, &Material::RoomClosed(room.summary()));
     room.drop_token();
-    tracing::info!(kind = "diag", spec = spec, room = %room.id, "room removed ({why})");
+    tracing::info!(kind = "diag", spec = spec, room = %room.id, "in.why" = why, "room removed");
 }
 
 pub async fn redeclare() {

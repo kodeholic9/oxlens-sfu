@@ -112,11 +112,14 @@ async fn send_one(hook: Arc<Hook>, bus: Arc<Bus>, conn: Conn, key: String, b: Fa
         return Try::Refused;
     }
     let d = ExtDeliver::Facts { key, cid, bundle: b };
-    match bus.query_for(&node, WHAT, serde_json::to_vec(&d).unwrap_or_default(), facts_query_timeout(reply_timeout)).await {
+    let limit = facts_query_timeout(reply_timeout);
+    let t0 = tokio::time::Instant::now();
+    match bus.query_for(&node, WHAT, serde_json::to_vec(&d).unwrap_or_default(), limit).await {
         Ok(bytes) => match Reply::decode(&bytes) {
             Ok(Reply::Ok { body }) => serde_json::from_value::<Ended>(body).map_or(Try::Refused, |e| Try::Ended(e.end)),
             _ => Try::Refused,
         },
+        Err(_) if t0.elapsed() < limit => Try::Refused,
         Err(_) => Try::Ended(End::Timeout),
     }
 }

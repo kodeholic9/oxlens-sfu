@@ -74,11 +74,15 @@ pub async fn users(hub: &Hub) -> Value {
     let mut rows = Vec::new();
     for s in hub.ses.sessions() {
         let mut links = Vec::new();
-        for (node, _) in s.epochs() {
-            if let Ok(v) = sfu_admin(hub, &node, "GET", &format!("/admin/users/{}/links", s.user_id), Value::Null).await
-                && let Some(a) = v.get("links").and_then(|x| x.as_array())
-            {
-                links.extend(a.iter().cloned());
+        for (node, epoch) in s.epochs() {
+            match sfu_admin(hub, &node, "GET", &format!("/admin/users/{}/links", s.user_id), Value::Null).await {
+                Ok(v) => {
+                    if let Some(a) = v.get("links").and_then(|x| x.as_array()) {
+                        links.extend(a.iter().cloned());
+                    }
+                }
+                Err(f) if f.code == Code::PeerNotFound.num() => {}
+                Err(f) => links.push(json!({ "sfu_id": epoch, "error": f.code })),
             }
         }
         rows.push(json!({
@@ -257,6 +261,7 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
         }
         o
     });
+    let mut ext_error = None;
     let ext = match hub.ses.chat.get() {
         Some(chat) if !chat.store.subs().is_empty() => match chat.ext_pending_counts().await {
             Ok(rows) => {
@@ -270,12 +275,13 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
             }
             Err(c) => {
                 tracing::warn!(kind = "diag", spec = "SV-RULE-CHAT-EXT-SUB", code = c.num(), "ext pending count failed — bus view ext left null");
+                ext_error = Some(c.num());
                 Value::Null
             }
         },
         _ => Value::Null,
     };
-    json!({
+    let mut out = json!({
         "node": hub.node,
         "inst": hub.inst,
         "namespace": hub.namespace,
@@ -288,7 +294,12 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
         "last_event": last,
         "sess": sess,
         "ext": ext,
-    })
+        "duplicates": v.duplicates,
+    });
+    if let Some(e) = ext_error {
+        out["ext_error"] = json!(e);
+    }
+    out
 }
 
 pub async fn bus_all(hub: &Hub, user: Option<&str>) -> Value {
@@ -404,7 +415,7 @@ pub fn pick_diag_lines(text: &str, since: Option<u64>, until: Option<u64>, max: 
         .filter(|l| !l.trim().is_empty())
         .filter(|l| match (since, until) {
             (None, None) => true,
-            _ => ts_of(l).is_some_and(|t| since.is_none_or(|a| t >= a) && until.is_none_or(|b| t <= b)),
+            _ => ts_of(l).is_none_or(|t| since.is_none_or(|a| t >= a) && until.is_none_or(|b| t <= b)),
         })
         .map(str::to_string)
         .collect();
@@ -427,8 +438,8 @@ pub async fn bot_diag(hub: &Hub, room: &str, since: Option<u64>, until: Option<u
         names.sort();
         for name in names {
             let Some(node) = common::botdiag::node_of(&name) else { continue };
-            if let Ok(text) = std::fs::read_to_string(dir.join(&name)) {
-                let (lines, truncated) = pick_diag_lines(&text, since, until, max);
+            if let Ok(raw) = std::fs::read(dir.join(&name)) {
+                let (lines, truncated) = pick_diag_lines(&String::from_utf8_lossy(&raw), since, until, max);
                 out.push(json!({ "node": node, "lines": lines, "truncated": truncated }));
             }
         }
@@ -473,27 +484,25 @@ pub async fn probe_local(hub: &Hub, user: &str, params: ProbeParams) -> Vec<Prob
     }
 }
 
-pub async fn probe_sessions(hub: &Hub, user: Piece<'_>, params: ProbeParams) -> Vec<ProbeSession> {
+pub async fn probe_sessions(hub: &Hub, user: Piece<'_>, params: ProbeParams) -> Result<Vec<ProbeSession>, Failure> {
+    let others = hub.bus.sessions_of_user(user).await.map_err(|e| Code::SfuError.failure().with_message(e))?;
     let mut rows = probe_local(hub, user.as_str(), params).await;
     let ask = serde_json::to_vec(&ProbeAsk { user: user.to_string(), params }).unwrap_or_default();
-    for (node, _) in hub.bus.sessions_of_user(user).await {
+    for (node, _) in others {
         if node == hub.node {
             continue;
         }
-        if let Ok(b) = hub.bus.query(&node, "probe", ask.clone()).await
-            && let Ok(v) = serde_json::from_slice::<Vec<ProbeSession>>(&b)
-        {
-            rows.extend(v);
-        }
+        let b = hub.bus.query(&node, "probe", ask.clone()).await.map_err(|c| c.failure().with_message(node.clone()))?;
+        rows.extend(serde_json::from_slice::<Vec<ProbeSession>>(&b).map_err(|_| Code::SfuError.failure().with_message(node))?);
     }
-    rows
+    Ok(rows)
 }
 
 pub async fn probe(hub: &Arc<Hub>, user: &str) -> AdminResult {
     let Some(u) = crate::bus::key_piece("user_id", user) else {
         return Err(Code::SessionNotFound.failure());
     };
-    let rows = probe_sessions(hub, u, ProbeParams::default()).await;
+    let rows = probe_sessions(hub, u, ProbeParams::default()).await?;
     if rows.is_empty() {
         return Err(Code::SessionNotFound.failure());
     }
@@ -594,16 +603,14 @@ pub async fn cut(hub: &Arc<Hub>, user: &str) -> AdminResult {
     let Some(u) = crate::bus::key_piece("user_id", user) else {
         return Err(Code::SessionNotFound.failure());
     };
+    let others = hub.bus.sessions_of_user(u).await.map_err(|e| Code::SfuError.failure().with_message(e))?;
     let mut cut = ses::cut(&hub.ses, user).await;
-    for (node, _) in hub.bus.sessions_of_user(u).await {
+    for (node, _) in others {
         if node == hub.node {
             continue;
         }
-        if let Ok(b) = hub.bus.query(&node, "cut", user.as_bytes().to_vec()).await
-            && let Ok(v) = serde_json::from_slice::<Vec<String>>(&b)
-        {
-            cut.extend(v);
-        }
+        let b = hub.bus.query(&node, "cut", user.as_bytes().to_vec()).await.map_err(|c| c.failure().with_message(node.clone()))?;
+        cut.extend(serde_json::from_slice::<Vec<String>>(&b).map_err(|_| Code::SfuError.failure().with_message(node))?);
     }
     if cut.is_empty() {
         return Err(Code::SessionNotFound.failure());

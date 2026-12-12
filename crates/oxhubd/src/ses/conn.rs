@@ -288,10 +288,14 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             let ev = tokio::select! {
-                _ = over.notified() => Some(Out::Leave { code: Code::FlowOverflow, details: None }),
+                _ = over.notified() => {
+                    own_leave(&wctx, id, Code::FlowOverflow);
+                    Some(Out::Leave { code: Code::FlowOverflow, details: None })
+                }
                 o = rx.recv() => o,
                 _ = tick.tick() => {
                     if w.expired() {
+                        own_leave(&wctx, id, Code::FlowTimeout);
                         Some(Out::Leave { code: Code::FlowTimeout, details: None })
                     } else {
                         continue;
@@ -309,6 +313,8 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                 Out::Notice { op, body, receipt } => {
                     if let Err(code) = w.push(op, body, receipt) {
                         rx.close();
+                        own_leave(&wctx, id, code);
+                        wctx.counters.code(code.num());
                         let _ = send_leave(&mut sink, &mut w, code, None).await;
                         if let Ok(mut g) = lc.lock() {
                             g.replace(code);
@@ -328,6 +334,7 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
                 }
                 Out::Leave { code, details } => {
                     rx.close();
+                    wctx.counters.code(code.num());
                     let _ = send_leave(&mut sink, &mut w, code, details).await;
                     if let Ok(mut g) = lc.lock() {
                         g.get_or_insert(code);
@@ -499,6 +506,11 @@ pub async fn serve(ws: WebSocket, ctx: Arc<Ctx>) {
     if let Some(s) = session {
         super::socket_dropped(&ctx, &s, conn.id, code).await;
     }
+}
+
+fn own_leave(ctx: &super::Ctx, id: u64, code: Code) {
+    let s = ctx.sessions().into_iter().find(|s| s.conn().is_some_and(|c| c.id == id));
+    super::code_line(&code.failure(), "LEAVE", s.as_deref(), None);
 }
 
 pub fn serves(s: &Session, c: &Conn) -> bool {

@@ -100,7 +100,7 @@ pub struct Bus {
     user_subs: SubMap,
     local: Mutex<Option<Local>>,
     keep: Mutex<Vec<Forward>>,
-    pub ev_drop: AtomicU64,
+    interest_turn: tokio::sync::Mutex<()>,
     pub malformed: Arc<AtomicU64>,
     pub facts_changed: tokio::sync::Notify,
 }
@@ -112,7 +112,7 @@ enum Ev {
 
 impl Bus {
     pub fn ev_dropped(&self) -> u64 {
-        self.ev_drop.load(Ordering::Relaxed) + self.session.dropped()
+        self.session.dropped()
     }
 
     pub fn count_malformed(&self) {
@@ -151,7 +151,7 @@ impl Bus {
             user_subs: Mutex::new(HashMap::new()),
             local: Mutex::new(None),
             keep: Mutex::new(Vec::new()),
-            ev_drop: AtomicU64::new(0),
+            interest_turn: tokio::sync::Mutex::new(()),
             malformed: Arc::new(AtomicU64::new(0)),
             facts_changed: tokio::sync::Notify::new(),
         });
@@ -432,37 +432,40 @@ impl Bus {
         Ok(out)
     }
 
-    pub async fn find_sess(&self, sid: Piece<'_>) -> Option<(String, String)> {
+    pub async fn find_sess(&self, sid: Piece<'_>) -> Result<Option<(String, String)>, String> {
         let sel = self.keys.sess_of_sid(sid);
-        let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.ok()?;
-        keys.iter().find_map(|k| match self.keys.parse(k) {
+        let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.map_err(|e| format!("sess tokens: {e}"))?;
+        Ok(keys.iter().find_map(|k| match self.keys.parse(k) {
             Some(Parsed::Sess { user, node, .. }) => Some((user, node)),
             _ => None,
-        })
+        }))
     }
 
-    pub async fn session_users(&self) -> Vec<String> {
-        let keys = self.session.tokens(&self.keys.sess_all(), SESS_GET_TIMEOUT).await.unwrap_or_default();
-        keys.iter()
+    pub async fn session_users(&self) -> Result<Vec<String>, String> {
+        let keys = self.session.tokens(&self.keys.sess_all(), SESS_GET_TIMEOUT).await.map_err(|e| format!("sess tokens: {e}"))?;
+        Ok(keys
+            .iter()
             .filter_map(|k| match self.keys.parse(k) {
                 Some(Parsed::Sess { user, .. }) => Some(user),
                 _ => None,
             })
-            .collect()
+            .collect())
     }
 
-    pub async fn sessions_of_user(&self, user: Piece<'_>) -> Vec<(String, String)> {
+    pub async fn sessions_of_user(&self, user: Piece<'_>) -> Result<Vec<(String, String)>, String> {
         let sel = self.keys.sess_of_user(user);
-        let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.unwrap_or_default();
-        keys.iter()
+        let keys = self.session.tokens(&sel, SESS_GET_TIMEOUT).await.map_err(|e| format!("sess tokens: {e}"))?;
+        Ok(keys
+            .iter()
             .filter_map(|k| match self.keys.parse(k) {
                 Some(Parsed::Sess { node, sid, .. }) => Some((node, sid)),
                 _ => None,
             })
-            .collect()
+            .collect())
     }
 
     async fn interest(&self, which: Ev, delta: i32) {
+        let _turn = self.interest_turn.lock().await;
         let (map, name, key) = match &which {
             Ev::Room(r) => (&self.room_subs, r.clone(), self.keys.ev_room(r)),
             Ev::User(u) => (&self.user_subs, u.clone(), self.keys.ev_user(u)),
@@ -609,6 +612,9 @@ impl Bus {
     }
 
     pub async fn query_for(&self, node: &str, what: &str, payload: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, Code> {
+        if node != self.node && !self.view.lock().map(|v| v.node_live(node)).unwrap_or(false) {
+            return Err(Code::SfuUnavailable);
+        }
         let key = self.keys.q_node(node, what);
         let mut replies = self.session.get(&key, payload, timeout).map_err(|_| Code::SfuError)?;
         match replies.recv().await {

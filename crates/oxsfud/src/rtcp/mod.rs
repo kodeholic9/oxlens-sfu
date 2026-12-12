@@ -696,8 +696,9 @@ pub fn on_rtcp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: &[u8]) {
                         if let Ok(mut l) = row.nack.lock() {
                             l.on_key_request();
                         }
-                        if let Some(src) = row.src_track.load_full() {
-                            request_pli(&src, PLI_USER);
+                        match row.src_track.load_full() {
+                            Some(src) => request_pli(&src, PLI_USER),
+                            None => crate::ops::drop_count("pli_no_source"),
                         }
                     }
                     None => crate::ops::drop_count("rtcp_unresolved"),
@@ -768,6 +769,7 @@ fn on_rr(tr: &Transport, t: &crate::sub::Table, body: &[u8]) {
 
 pub fn on_nack(w: &Worker, row: &DownRow, seqs: &[u16]) {
     if row.rtx_ssrc.is_none() {
+        crate::ops::drop_count("nack_no_rtx");
         return;
     }
     let idle = match row.nack.lock() {
@@ -830,7 +832,10 @@ fn rtx_source(row: &DownRow, slot_ep: Option<u64>, out_seq: u16) -> Option<(u64,
         crate::ops::drop_count("rtx_cache_miss");
         return None;
     };
-    let (hlen, ts, marker) = parse_rtp(&orig).map(|r| (r.hlen, r.ts, r.marker))?;
+    let Some((hlen, ts, marker)) = parse_rtp(&orig).map(|r| (r.hlen, r.ts, r.marker)) else {
+        crate::ops::drop_count("rtp_malformed");
+        return None;
+    };
     let age_ms = rw_last.map(|l| l.ts.wrapping_sub(ts.wrapping_add(ts_off)) as u64 * 1000 / row.clock.max(1) as u64).unwrap_or(0);
     Some((age_ms, RtxSrc { track, orig, ts_off, hlen, ts, marker }))
 }

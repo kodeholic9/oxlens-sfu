@@ -319,12 +319,12 @@ async fn what_the_gate_does_not_take() {
     while tokens_got.recv_async().await.is_ok() {}
     assert!(started.elapsed() < Duration::from_secs(5), "정:RULE-CHAT-EXT-SUB 7 — 지금 Interest 에 DeclareFinal 로 답한다(liveliness get 이 시한 전에 끝) {:?}", started.elapsed());
     r.bus.declare_sess("u1", "s1").await;
-    assert_eq!(r.bus.find_sess(common::keyspace::Piece::new("s1").expect("sid piece")).await, Some(("u1".to_string(), "n1".to_string())), "양성 대조 — 안쪽 int/** 에는 세션 토큰이 서 있고 안쪽에서는 읽힌다");
+    assert_eq!(r.bus.find_sess(common::keyspace::Piece::new("s1").expect("sid piece")).await, Ok(Some(("u1".to_string(), "n1".to_string()))), "양성 대조 — 안쪽 int/** 에는 세션 토큰이 서 있고 안쪽에서는 읽힌다");
     let pushed0 = r.gate.drops.push_dropped.load(Ordering::Relaxed);
     let _forged = s.liveliness().declare_token(format!("ox/{NS}/int/sess/u9/n9/s9")).await.expect("forged token");
     s.put(format!("ox/{NS}/int/ev/room/r1"), b"v".to_vec()).await.expect("put int");
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert!(r.bus.find_sess(common::keyspace::Piece::new("s9").expect("sid piece")).await.is_none() && !r.bus.session_users().await.contains(&"u9".to_string()), "S-sym-RULE-BUS-PUBLIC-3① — 3rd 가 int/** 에 쓴 토큰은 안쪽에 서지 않는다");
+    assert!(r.bus.find_sess(common::keyspace::Piece::new("s9").expect("sid piece")).await == Ok(None) && !r.bus.session_users().await.expect("sess tokens").contains(&"u9".to_string()), "S-sym-RULE-BUS-PUBLIC-3① — 3rd 가 int/** 에 쓴 토큰은 안쪽에 서지 않는다");
     assert!(r.gate.drops.push_dropped.load(Ordering::Relaxed) > pushed0, "S-sym-RULE-BUS-PUBLIC-3① — 3rd 가 int/** 에 쓴 put 은 버리고 센다");
     _forged.undeclare().await.expect("undeclare forged");
     let started = Instant::now();

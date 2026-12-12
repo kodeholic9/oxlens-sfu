@@ -11,7 +11,7 @@ use tokio_rustls::rustls::{RootCertStore, ServerConfig, ServerConnection};
 
 fn pem_certs(path: &str) -> Result<Vec<tokio_rustls::rustls::pki_types::CertificateDer<'static>>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let v: Vec<_> = rustls_pemfile::certs(&mut std::io::BufReader::new(f)).filter_map(|c| c.ok()).collect();
+    let v: Vec<_> = rustls_pemfile::certs(&mut std::io::BufReader::new(f)).collect::<Result<_, _>>().map_err(|e| format!("{path}: {e}"))?;
     if v.is_empty() {
         return Err(format!("{path}: no certificate"));
     }

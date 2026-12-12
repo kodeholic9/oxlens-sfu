@@ -3,7 +3,7 @@
 //! 보조 — DC 송신(준비 전 통지는 버퍼 64 · 넘치면 오래된 것부터 버리고 센다 · 실패는 계수이지 종료 사유가 아니다).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::link::{Peer, Transport};
@@ -11,7 +11,6 @@ use crate::link::{Peer, Transport};
 pub const DC_BUFFER: usize = 64;
 
 static PENDING: OnceLock<Mutex<HashMap<String, VecDeque<Vec<u8>>>>> = OnceLock::new();
-pub static DC_SEND_FAIL: AtomicU64 = AtomicU64::new(0);
 
 fn pending() -> &'static Mutex<HashMap<String, VecDeque<Vec<u8>>>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
@@ -52,9 +51,7 @@ fn dc_put(t: &Transport, frame: Vec<u8>) {
     match t.dc_out.try_send(frame) {
         Ok(()) => {}
         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => crate::ops::drop_count("dc_out_full"),
-        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-            DC_SEND_FAIL.fetch_add(1, Ordering::Relaxed);
-        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => crate::ops::drop_count("dc_send_fail"),
     }
 }
 

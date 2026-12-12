@@ -54,7 +54,7 @@ impl Hook {
     }
 
     pub fn mint(&self, now: u64) -> String {
-        let (ms, c) = self.stamp.lock().map(|mut s| s.next(now)).unwrap_or((now, 0));
+        let (ms, c) = self.stamp.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next(now);
         facts::fact_id(ms, c, &self.inst)
     }
 
@@ -72,9 +72,15 @@ impl Hook {
         Fact { fact_id: self.mint(now), kind: kind.to_string(), t: now, room_id: room.to_string(), body }
     }
 
-    pub fn of_material(&self, room: &str, m: &Material, now: u64) -> Fact {
-        let v = serde_json::to_value(m).unwrap_or_default();
-        self.build(room, m.name(), v.get("body").cloned().unwrap_or_default(), now)
+    pub fn of_material(&self, room: &str, m: &Material, now: u64) -> Option<Fact> {
+        let v = match serde_json::to_value(m) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(kind = "diag", spec = "SV-RULE-BUS-PUBLIC", room = %room, "in.kind" = m.name(), "fact material not serialized: {e} — no fact");
+                return None;
+            }
+        };
+        Some(self.build(room, m.name(), v.get("body").cloned().unwrap_or_default(), now))
     }
 
     pub fn offer(&self, f: Fact) -> usize {

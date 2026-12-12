@@ -207,16 +207,26 @@ impl Transport {
         changed
     }
 
-    pub fn touch_pair(&self, key: PathKey, now: u64) {
+    pub fn touch_pair(&self, key: PathKey, now: u64) -> Vec<PathKey> {
+        let mut gone = Vec::new();
+        let path = self.path.load_full();
         if let Ok(mut p) = self.pairs.lock() {
             match p.iter_mut().find(|x| x.key == key) {
                 Some(x) => x.last_ms = now,
                 None => p.push(Pair { key, last_ms: now }),
             }
+            p.retain(|x| {
+                let expired = matches!(x.key, PathKey::Udp(_)) && now.saturating_sub(x.last_ms) > UDP_PAIR_EXPIRE_MS && path.as_deref() != Some(&x.key);
+                if expired {
+                    gone.push(x.key);
+                }
+                !expired
+            });
         }
-        if self.path.load().as_deref() == Some(&key) {
+        if path.as_deref() == Some(&key) {
             self.path_ms.store(now, Ordering::Release);
         }
+        gone
     }
 
     pub fn path_alive(&self, now: u64, tcp_open: impl Fn(u64) -> bool) -> bool {

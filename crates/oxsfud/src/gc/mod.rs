@@ -40,9 +40,12 @@ pub fn leave(peer: &Arc<Peer>, room_id: &str, why: Why, keep_roster: bool) -> bo
     };
     let user = peer.user.clone();
     crate::ops::floor::run(&room, crate::ops::floor::Entry::of("ws_leave", &user).because(why.as_str()), |f, _| Some(f.ws_leave(&user)));
-    if crate::aff::pub_room(peer).as_deref() == Some(room_id) {
+    let pr = crate::aff::pub_room(peer);
+    if pr.as_deref() == Some(room_id) {
         crate::aff::set_pub_room(peer, None);
         crate::ops::media::aff_line(&user, "AFF.S.left", Some(room_id), None, why.as_str());
+    } else {
+        crate::ops::media::aff_line(&user, "AFF.S.left_other", pr.as_deref(), pr.as_deref(), why.as_str());
     }
     let (hidden, listed) = if keep_roster {
         (room.member(&user).map(|m| m.hidden).unwrap_or(false), true)
@@ -57,6 +60,9 @@ pub fn leave(peer: &Arc<Peer>, room_id: &str, why: Why, keep_roster: bool) -> bo
     };
     if let Ok(mut g) = peer.rooms.lock() {
         g.remove(room_id);
+    }
+    if let Ok(mut owed) = peer.subscribe.ready_owed.lock() {
+        owed.retain(|r| r != room_id);
     }
     let last = peer.rooms().is_empty();
     crate::ops::media::resync_peer(peer, !last);
@@ -87,7 +93,7 @@ pub fn leave(peer: &Arc<Peer>, room_id: &str, why: Why, keep_roster: bool) -> bo
     if listed && !keep_roster && !hidden && why != Why::Destroy {
         room.announce_left(&user);
     }
-    tracing::info!(kind = "diag", spec = "SV-RULE-GC-EDGES", session = %peer.session, room = %room_id, user = %user, "gc: left via {} (state {})", why.as_str(), peer.publish.peer_state().as_str());
+    tracing::info!(kind = "diag", spec = "SV-RULE-GC-EDGES", session = %peer.session, room = %room_id, user = %user, "in.why" = why.as_str(), "in.state" = peer.publish.peer_state().as_str(), "gc: left");
     listed
 }
 

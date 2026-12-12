@@ -813,7 +813,7 @@ pub fn affiliation(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                 aff_line(&c.user, label, old.as_deref(), old.as_deref(), "AFFILIATION");
                 return Err(f);
             } else {
-                aff_line(&c.user, "AFF.S.select", old.as_deref(), Some(sel), "AFFILIATION");
+                aff_line(&c.user, if old.is_some() { "AFF.S.select_moved" } else { "AFF.S.select" }, old.as_deref(), Some(sel), "AFFILIATION");
             }
         }
     } else if let Some(de) = req.pub_deselect.as_deref()

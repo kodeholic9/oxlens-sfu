@@ -105,19 +105,20 @@ pub struct Worker {
 
 impl Worker {
     pub fn push(&self, from: usize, item: Item) -> bool {
-        let m = match media() {
-            Some(m) => m,
-            None => return false,
-        };
+        self.offer(from, item).is_none()
+    }
+
+    pub fn offer(&self, from: usize, item: Item) -> Option<Item> {
+        let Some(m) = media() else { return Some(item) };
         let n = item.packets();
         let prev = self.queued.fetch_add(n, Ordering::AcqRel);
         if prev + n > m.queue_limit {
             self.queued.fetch_sub(n, Ordering::AcqRel);
-            return false;
+            return Some(item);
         }
-        if self.inbox[from].push(item).is_err() {
+        if let Err(item) = self.inbox[from].push(item) {
             self.queued.fetch_sub(n, Ordering::AcqRel);
-            return false;
+            return Some(item);
         }
         std::sync::atomic::fence(Ordering::SeqCst);
         if self.sleeping.load(Ordering::SeqCst)
@@ -125,7 +126,7 @@ impl Worker {
         {
             t.unpark();
         }
-        true
+        None
     }
 }
 
@@ -495,7 +496,11 @@ fn tcp_closed(m: &Media, st: &mut RecvState, id: u64) {
         t.open.store(false, Ordering::Release);
         m.tcp.store(Arc::new(g));
     }
-    st.by_addr.remove(&PathKey::Tcp(id));
+    if let Some(t) = st.by_addr.remove(&PathKey::Tcp(id))
+        && let Ok(mut p) = t.pairs.lock()
+    {
+        p.retain(|x| x.key != PathKey::Tcp(id));
+    }
 }
 
 fn reply(m: &Media, key: PathKey, data: &[u8]) {
@@ -527,7 +532,11 @@ fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, from: Sock
                 return None;
             }
             let now = common::now_ms();
-            tr.touch_pair(key, now);
+            for k in tr.touch_pair(key, now) {
+                if st.by_addr.get(&k).is_some_and(|t| Arc::ptr_eq(t, &tr)) {
+                    st.by_addr.remove(&k);
+                }
+            }
             st.by_addr.insert(key, tr.clone());
             let promoted = tr.creds.lock().ok().map(|mut c| c.checked(&parsed.local_ufrag));
             let fresh = matches!(promoted, Some(crate::link::creds::Checked::Promoted { .. }));
@@ -560,8 +569,10 @@ fn datagram(m: &Media, st: &mut RecvState, data: &[u8], key: PathKey, from: Sock
             let tr = st.by_addr.get(&key).cloned().or_else(|| known.cloned());
             match tr {
                 Some(t) => {
-                    if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) = t.dtls_in.try_send((at_us, data.to_vec())) {
-                        crate::ops::drop_count("dtls_in_full");
+                    match t.dtls_in.try_send((at_us, data.to_vec())) {
+                        Ok(()) => {}
+                        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => crate::ops::drop_count("dtls_in_full"),
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => crate::ops::drop_count("dtls_in_closed"),
                     }
                     Some(t)
                 }

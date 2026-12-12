@@ -108,6 +108,7 @@ pub struct View {
     rearmed: BTreeSet<String>,
     pub last_event: Option<LastEvent>,
     pub duplicates: u64,
+    displaced: BTreeMap<String, Loc>,
     pub sess: Option<SessTable>,
     pub ext: Option<ExtTable>,
     pub facts: Option<ExtTable>,
@@ -135,6 +136,7 @@ impl View {
             rearmed: BTreeSet::new(),
             last_event: None,
             duplicates: 0,
+            displaced: BTreeMap::new(),
             sess: None,
             ext: None,
             facts: None,
@@ -249,6 +251,8 @@ impl View {
                     && old.node != node
                 {
                     self.duplicates += 1;
+                    tracing::warn!(kind = "diag", spec = "SV-RULE-BUS-PLACEMENT", room = %room, "in.held" = %old.node, "in.new" = %node, "in.duplicates" = self.duplicates, "room held by two nodes");
+                    self.displaced.insert(room.clone(), old.clone());
                 }
                 self.held.remove(&room);
                 self.routing.insert(room, Loc { node, inst });
@@ -298,10 +302,17 @@ impl View {
                 let rearmed = self.rearmed.remove(&room);
                 let matches = self.routing.get(&room).map(|l| l.node == node && l.inst == inst).unwrap_or(false);
                 if !matches {
+                    if self.displaced.get(&room).is_some_and(|l| l.node == node && l.inst == inst) {
+                        self.displaced.remove(&room);
+                    }
                     continue;
                 }
                 if self.isolated.is_some() && node != self.self_node {
                     self.held.insert(room);
+                    continue;
+                }
+                if let Some(l) = self.displaced.remove(&room) {
+                    self.routing.insert(room, l);
                     continue;
                 }
                 self.routing.remove(&room);

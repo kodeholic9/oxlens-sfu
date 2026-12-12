@@ -35,14 +35,31 @@ pub fn status_of(code: u16) -> StatusCode {
     StatusCode::from_u16(s).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+#[derive(Clone, Copy)]
+struct Failed(u16);
+
 fn fail(f: Failure) -> Response {
-    crate::ses::code_line(&f, "HTTP", None, None);
-    (status_of(f.code), axum::Json(f)).into_response()
+    let st = status_of(f.code);
+    fail_as(st, f)
 }
 
 fn fail_status(st: u16, f: Failure) -> Response {
+    fail_as(StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), f)
+}
+
+fn fail_as(st: StatusCode, f: Failure) -> Response {
     crate::ses::code_line(&f, "HTTP", None, None);
-    (StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), axum::Json(f)).into_response()
+    let code = f.code;
+    let mut r = (st, axum::Json(f)).into_response();
+    r.extensions_mut().insert(Failed(code));
+    r
+}
+
+async fn count_failed(State(hub): St, r: Response) -> Response {
+    if let Some(Failed(c)) = r.extensions().get::<Failed>() {
+        hub.ses.counters.code(*c);
+    }
+    r
 }
 
 fn ok(v: Value) -> Response {
@@ -87,7 +104,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/:room/probe/:user", any(bot_probe))
         .route("/rec/:space/:file", any(rec_file));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
-    r.with_state(hub)
+    r.layer(axum::middleware::map_response_with_state(hub.clone(), count_failed)).with_state(hub)
 }
 
 async fn live() -> Response {
@@ -162,10 +179,17 @@ async fn who(hub: &Hub, headers: &HeaderMap) -> Result<Who, Failure> {
         if let Some(s) = hub.ses.session(sid) {
             return Ok(Who::Session(s.user_id.clone()));
         }
-        if let Some(piece) = crate::bus::key_piece("session_id", sid)
-            && let Some((user, _node)) = hub.bus.find_sess(piece).await
-        {
-            return Ok(Who::Session(user));
+        if let Some(piece) = crate::bus::key_piece("session_id", sid) {
+            match hub.bus.find_sess(piece).await {
+                Ok(Some((user, _node))) => return Ok(Who::Session(user)),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(kind = "diag", spec = "SV-RULE-BUS-REQUEST", "session header lookup failed: {e}");
+                    if bearer.is_none() {
+                        return Err(Code::SfuError.failure());
+                    }
+                }
+            }
         }
         if bearer.is_none() {
             return Err(Code::SessionNotFound.failure());
@@ -475,14 +499,16 @@ async fn a_user_probe(State(hub): St, ConnectInfo(p): Peer, Path(user): Path<Str
     guard!(hub, p, h);
     match admin::probe(&hub, &user).await {
         Ok(v) => ok(v),
-        Err(f) => fail_status(404, f),
+        Err(f) if f.code == Code::SessionNotFound.num() => fail_status(404, f),
+        Err(f) => fail(f),
     }
 }
 async fn a_cut(State(hub): St, ConnectInfo(p): Peer, Path(user): Path<String>, h: HeaderMap) -> Response {
     guard!(hub, p, h);
     match admin::cut(&hub, &user).await {
         Ok(v) => ok(v),
-        Err(f) => fail_status(404, f),
+        Err(f) if f.code == Code::SessionNotFound.num() => fail_status(404, f),
+        Err(f) => fail(f),
     }
 }
 async fn a_reap(State(hub): St, ConnectInfo(p): Peer, Path((room, user)): Path<(String, String)>, h: HeaderMap) -> Response {

@@ -21,7 +21,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 const KINDS: [&str; 5] = ["node_token(", "room_token(", "sess_token(", "ext_token(", "facts_token("];
 
 #[test]
-fn bus_tokens_are_node_room_sess_ext_only() {
+fn bus_tokens_are_node_room_sess_ext_facts_only() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     for e in std::fs::read_dir(&crates).expect("crates dir").flatten() {

@@ -924,10 +924,15 @@ impl Core {
                 }
             }
         }
-        if let Some(u) = self.upstream()
-            && from.is_none()
-        {
-            u.ob.push(&Msg::Put { key: key.to_string(), payload: payload.to_vec() });
+        if from.is_none() && !self.router {
+            match self.upstream() {
+                Some(u) => {
+                    u.ob.push(&Msg::Put { key: key.to_string(), payload: payload.to_vec() });
+                }
+                None => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
     }
 

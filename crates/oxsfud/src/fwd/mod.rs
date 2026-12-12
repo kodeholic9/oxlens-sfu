@@ -593,7 +593,8 @@ pub fn on_pub_room(stream: &crate::r#pub::PubStream, pub_room: &str) -> bool {
 pub fn pub_gate(stream: &crate::r#pub::PubStream, pub_room: Option<&str>) -> Option<&'static str> {
     match pub_room {
         Some(r) if on_pub_room(stream, r) => None,
-        _ => Some("no_pub_room"),
+        Some(_) => Some("off_pub_room"),
+        None => Some("no_pub_room"),
     }
 }
 
@@ -747,8 +748,11 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
                 deliver(w, r, *rev, &pkt);
             }
             rows.clear();
-        } else if !m.workers[i].push(w.id + 1, Item::Out(Egress { pkt: pkt.clone(), targets: std::mem::take(rows), slot: slot.clone() })) {
-            crate::ops::drop_count("egress_queue_full");
+        } else if let Some(Item::Out(e)) = m.workers[i].offer(w.id + 1, Item::Out(Egress { pkt: pkt.clone(), targets: std::mem::take(rows), slot: slot.clone() })) {
+            for (r, _) in &e.targets {
+                r.drops.fetch_add(1, Ordering::Relaxed);
+                crate::ops::drop_count("egress_queue_full");
+            }
         }
     }
     BUCKETS.set(by_worker);
@@ -798,10 +802,14 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
         return;
     }
     if !conn.ready.load(Ordering::Acquire) {
+        crate::ops::drop_count("egress_unready");
         return;
     }
     let now_ms = common::now_ms();
-    let Some(path) = conn.send_ok(now_ms, |id| m.tcp_open(id)) else { return };
+    let Some(path) = conn.send_ok(now_ms, |id| m.tcp_open(id)) else {
+        crate::ops::drop_count("egress_unready");
+        return;
+    };
     if let Some(t) = &pkt.track
         && layered(row, &t.stream)
         && !crate::sim::admit(row, t, pkt.keyframe, now_ms)
@@ -825,13 +833,16 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
                 rw.skip(pkt.src_key, pkt.seq, pkt.pic.as_ref());
                 return;
             }
-            rw.map_pic(pkt.src_key, pkt.seq, pkt.ts, now_ms, pkt.covers, pkt.pic.as_ref())
+            rw.map_pic(pkt.src_key, pkt.seq, pkt.ts, now_ms, pkt.covers, pkt.pic.as_ref()).ok_or_else(|| if rw.skipped(pkt.seq) { "skipped_seq" } else { "pre_boundary" })
         }
         Err(_) => return,
     };
-    let Some(mapped) = mapped else {
-        crate::ops::drop_count("pre_boundary");
-        return;
+    let mapped = match mapped {
+        Ok(m) => m,
+        Err(why) => {
+            crate::ops::drop_count(why);
+            return;
+        }
     };
     if pkt.ep != 0 {
         row.last_ep.store(pkt.ep, Ordering::Release);
@@ -843,11 +854,19 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     }
     let sealed = EGRESS.with_borrow_mut(|out| {
         let twcc = egress_rtp(row, pkt, &mapped, mono_us(), out);
-        let enc = conn.srtp_tx.lock().ok()?.as_mut()?.encrypt_rtp(out).ok()?;
-        Some((twcc, enc))
+        let mut g = conn.srtp_tx.lock().map_err(|_| "egress_unready")?;
+        let enc = g.as_mut().ok_or("egress_unready")?.encrypt_rtp(out).map_err(|_| "srtp_protect_fail")?;
+        Ok((twcc, enc))
     });
-    let Some((twcc, enc)) = sealed else { return };
+    let (twcc, enc) = match sealed {
+        Ok(x) => x,
+        Err(why) => {
+            crate::ops::drop_count(why);
+            return;
+        }
+    };
     if !m.send_on(&w.sock, path, &enc) {
+        row.drops.fetch_add(1, Ordering::Relaxed);
         crate::ops::drop_count("send_fail");
         return;
     }
