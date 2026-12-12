@@ -891,10 +891,18 @@ pub struct Built<'a> {
 pub fn send_built(w: &Worker, m: &crate::fwd::rt::Media, row: &DownRow, b: Built<'_>) -> Option<usize> {
     let Built { pt, seq, ts, ssrc, csrc, marker, payload, padding, cluster } = b;
     let conn = &row.conn;
-    if conn.closed.load(Ordering::Acquire) || !conn.ready.load(Ordering::Acquire) {
+    if conn.closed.load(Ordering::Acquire) {
+        crate::ops::drop_count("transport_gone");
         return None;
     }
-    let path = conn.send_ok(common::now_ms(), |id| m.tcp_open(id))?;
+    if !conn.ready.load(Ordering::Acquire) {
+        crate::ops::drop_count("egress_unready");
+        return None;
+    }
+    let Some(path) = conn.send_ok(common::now_ms(), |id| m.tcp_open(id)) else {
+        crate::ops::drop_count("egress_unready");
+        return None;
+    };
     let twcc = conn.twcc_seq.fetch_add(1, Ordering::AcqRel);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.push((if padding { 0xa0 } else { 0x80 }) | u8::from(csrc.is_some()));
@@ -914,11 +922,20 @@ pub fn send_built(w: &Worker, m: &crate::fwd::rt::Media, row: &DownRow, b: Built
     let enc = match conn.srtp_tx.lock() {
         Ok(mut g) => match g.as_mut() {
             Some(c) => c.encrypt_rtp(&out),
-            None => return None,
+            None => {
+                crate::ops::drop_count("egress_unready");
+                return None;
+            }
         },
-        Err(_) => return None,
+        Err(_) => {
+            crate::ops::drop_count("egress_unready");
+            return None;
+        }
     };
-    let Ok(enc): Result<Bytes, _> = enc else { return None };
+    let Ok(enc): Result<Bytes, _> = enc else {
+        crate::ops::drop_count("srtp_protect_fail");
+        return None;
+    };
     if !m.send_on(&w.sock, path, &enc) {
         crate::ops::drop_count("send_fail");
         return None;

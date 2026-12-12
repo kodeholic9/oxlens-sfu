@@ -74,6 +74,31 @@ fn a_downlink_packet_without_a_way_out_is_counted() {
 }
 
 #[test]
+fn a_retransmission_or_probe_without_a_way_out_is_counted() {
+    let _g = serial();
+    sfu();
+    let m = media();
+    let w = m.workers[0].clone();
+    let (conn, row) = audio_row("drw-b", 5_454);
+    let built = || oxsfud::rtcp::Built { pt: 97, seq: 1, ts: 0, ssrc: 5_455, csrc: None, marker: false, payload: &[1, 2, 3], padding: false, cluster: 0 };
+    let (u0, g0) = (n("egress_unready"), n("transport_gone"));
+    assert!(oxsfud::rtcp::send_built(&w, m, &row, built()).is_none(), "stand check — nothing goes out before DTLS keys");
+    assert_eq!(n("egress_unready"), u0 + 1, "정:RULE-OPS-DROPS 조용한 drop 금지 — an RTX · probe packet on a subscriber transport that is not ready yet");
+    conn.ready.store(true, Ordering::Release);
+    assert!(oxsfud::rtcp::send_built(&w, m, &row, built()).is_none());
+    assert_eq!(n("egress_unready"), u0 + 2, "정:RULE-OPS-DROPS 조용한 drop 금지 — an RTX · probe packet with no nominated path");
+    live_path(&conn);
+    assert!(oxsfud::rtcp::send_built(&w, m, &row, built()).is_none());
+    assert_eq!(n("egress_unready"), u0 + 3, "정:RULE-OPS-DROPS 조용한 drop 금지 — an RTX · probe packet with no SRTP context to seal with");
+    conn.srtp_tx.lock().expect("srtp").replace(srtp());
+    assert!(oxsfud::rtcp::send_built(&w, m, &row, built()).is_some(), "positive control — with keys · path · context it goes out");
+    assert_eq!(n("egress_unready"), u0 + 3, "positive control — nothing more is counted");
+    conn.closed.store(true, Ordering::Release);
+    assert!(oxsfud::rtcp::send_built(&w, m, &row, built()).is_none());
+    assert_eq!(n("transport_gone"), g0 + 1, "정:RULE-OPS-DROPS 조용한 drop 금지 — an RTX · probe packet on a transport that was reclaimed");
+}
+
+#[test]
 fn a_repeat_of_a_skipped_number_is_not_a_late_packet() {
     let _g = serial();
     sfu();
