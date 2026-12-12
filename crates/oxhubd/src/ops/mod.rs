@@ -111,6 +111,10 @@ async fn answer(hub: &Arc<Hub>, q: Query) {
             let user = String::from_utf8_lossy(&payload).to_string();
             serde_json::to_vec(&ses::cut(&hub.ses, &user).await).unwrap_or_default()
         }
+        "media" => {
+            let user = String::from_utf8_lossy(&payload).to_string();
+            serde_json::to_vec(&admin::user_media_local(hub, &user).await).unwrap_or_default()
+        }
         "probe" => match serde_json::from_slice::<admin::ProbeAsk>(&payload) {
             Ok(ask) => serde_json::to_vec(&admin::probe_local(hub, &ask.user, ask.params).await).unwrap_or_default(),
             Err(_) => Reply::fail(Code::InvalidPayload).encode(),

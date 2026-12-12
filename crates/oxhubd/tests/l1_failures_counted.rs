@@ -188,6 +188,35 @@ async fn probe_and_cut_do_not_answer_not_connected_when_the_other_node_did_not_a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_media_follows_the_session_to_the_hub_it_is_on() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("port").local_addr().expect("addr").port();
+    let at = format!("tcp/127.0.0.1:{port}");
+    let b1 = bus_at("n1", "c8media", &at, Vec::new()).await;
+    let (b2, rx2) = Bus::open("n2", "n2-e", 30_000, BusCfg { listen: vec!["127.0.0.1:0".into()], advertise: vec![], connect: vec![at], namespace: "c8media".into() }).await.expect("bus");
+    b2.declare_self().await.expect("self");
+    let (h1, h2) = (hub_of(b1.clone(), None), hub_of(b2.clone(), None));
+    tokio::spawn(oxhubd::ops::dispatch(h2.clone(), rx2));
+    let (c, _rx) = conn(1);
+    let body = serde_json::to_vec(&json!({ "token": token("um-u") })).expect("body");
+    let s = bind(&h2.ses, &c, Op::Bind.as_u16(), 1, 0, &body).await.expect("stand check — a session on n2");
+    s.st.lock().expect("st").epochs.insert("n2".into(), "ep-n2".into());
+    let p = oxhubd::bus::key_piece("user_id", "um-u").expect("piece");
+    let seen = until(5_000, async || {
+        b1.view.lock().map(|v| v.node_live("n2")).unwrap_or(false) && b1.sessions_of_user(p).await.is_ok_and(|v| v.iter().any(|(n, _)| n == "n2"))
+    })
+    .await;
+    assert!(seen, "stand check — n1 sees n2 live and the user's session token on n2");
+    let got = oxhubd::ops::admin::user_media(&h1, "um-u").await;
+    assert_eq!(
+        got.as_ref().ok().map(|v| v["links"].clone()),
+        Some(json!([{ "sfu_id": "ep-n2", "error": Code::SfuUnavailable.num() }])),
+        "운영:RULE-READ-USER-MEDIA 「그 사용자가 붙은 미디어 서버마다」 · 정:RULE-BUS-REQUEST 세션 귀속 op — a hub without the session follows the sess token to the hub it is on (that hub's media server did not answer, so its place carries the error): {got:?}"
+    );
+    b2.close().await;
+    b1.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_media_server_that_did_not_answer_the_user_list_leaves_an_error_in_its_place() {
     let h = hub_of(bus("n1", "m2users", Vec::new()).await, None);
     let (c, _rx) = conn(1);

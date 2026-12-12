@@ -451,7 +451,27 @@ pub async fn bot_diag(hub: &Hub, room: &str, since: Option<u64>, until: Option<u
 }
 
 pub async fn user_media(hub: &Hub, user: &str) -> AdminResult {
-    let s = hub.ses.session_of_user(user).ok_or_else(|| Code::SessionNotFound.failure())?;
+    let Some(u) = crate::bus::key_piece("user_id", user) else {
+        return Err(Code::SessionNotFound.failure());
+    };
+    let others = hub.bus.sessions_of_user(u).await.map_err(|e| Code::SfuError.failure().with_message(e))?;
+    let mut links = user_media_local(hub, user).await;
+    for (node, _) in others {
+        if node == hub.node {
+            continue;
+        }
+        let b = hub.bus.query(&node, "media", user.as_bytes().to_vec()).await.map_err(|c| c.failure().with_message(node.clone()))?;
+        let got = serde_json::from_slice::<Option<Vec<Value>>>(&b).map_err(|_| Code::SfuError.failure().with_message(node))?;
+        if let Some(g) = got {
+            links.get_or_insert_with(Vec::new).extend(g);
+        }
+    }
+    let links = links.ok_or_else(|| Code::SessionNotFound.failure())?;
+    Ok(json!({ "user_id": user, "now": common::now_ms(), "links": links }))
+}
+
+pub async fn user_media_local(hub: &Hub, user: &str) -> Option<Vec<Value>> {
+    let s = hub.ses.session_of_user(user)?;
     let mut links = Vec::new();
     for (node, epoch) in s.epochs() {
         match sfu_admin(hub, &node, "GET", &format!("/admin/users/{user}/media"), Value::Null).await {
@@ -463,7 +483,7 @@ pub async fn user_media(hub: &Hub, user: &str) -> AdminResult {
             Err(f) => links.push(json!({ "sfu_id": epoch, "error": f.code })),
         }
     }
-    Ok(json!({ "user_id": user, "now": common::now_ms(), "links": links }))
+    Some(links)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
