@@ -43,8 +43,8 @@ fn a_parentless_sfud_whose_bus_never_comes_up_exits_69() {
     let took = started.elapsed();
     if status.is_none() {
         let _ = child.kill();
-        let _ = child.wait();
     }
+    let _ = child.wait();
     let lines: Vec<String> = rx.try_iter().collect();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
