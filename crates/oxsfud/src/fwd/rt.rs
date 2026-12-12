@@ -197,17 +197,23 @@ impl Media {
     }
 
     pub fn register(&self, ufrag: &str, tr: &Arc<Transport>) {
-        let _ = self.recv_cmds.push(RecvCmd::Register { ufrag: ufrag.to_string(), tr: tr.clone() });
+        if self.recv_cmds.push(RecvCmd::Register { ufrag: ufrag.to_string(), tr: tr.clone() }).is_err() {
+            crate::ops::drop_count("recv_cmd_full");
+        }
         let _ = self.waker.wake();
     }
 
     pub fn unregister(&self, tr: &Arc<Transport>) {
-        let _ = self.recv_cmds.push(RecvCmd::Unregister { tr: tr.clone() });
+        if self.recv_cmds.push(RecvCmd::Unregister { tr: tr.clone() }).is_err() {
+            crate::ops::drop_count("recv_cmd_full");
+        }
         let _ = self.waker.wake();
     }
 
     pub fn drop_ufrag(&self, ufrag: &str) {
-        let _ = self.recv_cmds.push(RecvCmd::DropUfrag { ufrag: ufrag.to_string() });
+        if self.recv_cmds.push(RecvCmd::DropUfrag { ufrag: ufrag.to_string() }).is_err() {
+            crate::ops::drop_count("recv_cmd_full");
+        }
         let _ = self.waker.wake();
     }
 
