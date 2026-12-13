@@ -1,0 +1,24 @@
+[package]
+name = "allocgate"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "1층 할당 게이트 — 패킷 길 할당 횟수를 시험 바이너리의 셈 할당기로 잰다. GlobalAlloc 은 unsafe trait 이라 unsafe_code 예외는 이 시험 전용 크레이트 하나뿐이고 제품 크레이트는 forbid 그대로다(PROJECT_MASTER 정적 게이트 · context 202612/20261210c E8)."
+
+[dependencies]
+oxsfud = { path = "../oxsfud" }
+oxsig = { workspace = true }
+common = { workspace = true }
+bytes = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints.rust]
+unsafe_code = "allow"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
