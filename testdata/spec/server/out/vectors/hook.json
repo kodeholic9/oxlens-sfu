@@ -1054,6 +1054,172 @@
      "dropped": 0
     }
    ]
+  },
+  {
+   "name": "★몸 전체를 센다 — 사실 넷의 합(788)이 상한과 같아도 봉투 · 쉼표를 더하면(803) 넘어 셋만",
+   "max": 5,
+   "steps": [
+    {
+     "step": [
+      "put",
+      "a",
+      197
+     ],
+     "got": "queued",
+     "queued": [
+      "a"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "put",
+      "b",
+      197
+     ],
+     "got": "queued",
+     "queued": [
+      "a",
+      "b"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "put",
+      "c",
+      197
+     ],
+     "got": "queued",
+     "queued": [
+      "a",
+      "b",
+      "c"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "put",
+      "d",
+      197
+     ],
+     "got": "queued",
+     "queued": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "take",
+      788
+     ],
+     "got": {
+      "ids": [
+       "a",
+       "b",
+       "c"
+      ],
+      "dropped": 0
+     },
+     "queued": [
+      "d"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "take",
+      788
+     ],
+     "got": {
+      "ids": [
+       "d"
+      ],
+      "dropped": 0
+     },
+     "queued": [],
+     "dropped": 0
+    }
+   ]
+  },
+  {
+   "name": "★버린 수 칸도 몸에 든다 — 봉투 12 + `,\"dropped\":1` 12 + 사실 100 + 쉼표 · 사실 100 = 225 > 224 라 하나",
+   "max": 2,
+   "steps": [
+    {
+     "step": [
+      "put",
+      "a",
+      100
+     ],
+     "got": "queued",
+     "queued": [
+      "a"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "put",
+      "b",
+      100
+     ],
+     "got": "queued",
+     "queued": [
+      "a",
+      "b"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "put",
+      "c",
+      100
+     ],
+     "got": "dropped_oldest",
+     "queued": [
+      "b",
+      "c"
+     ],
+     "dropped": 1
+    },
+    {
+     "step": [
+      "take",
+      224
+     ],
+     "got": {
+      "ids": [
+       "b"
+      ],
+      "dropped": 1
+     },
+     "queued": [
+      "c"
+     ],
+     "dropped": 0
+    },
+    {
+     "step": [
+      "take",
+      224
+     ],
+     "got": {
+      "ids": [
+       "c"
+      ],
+      "dropped": 0
+     },
+     "queued": [],
+     "dropped": 0
+    }
+   ]
   }
  ],
  "judge_request": [

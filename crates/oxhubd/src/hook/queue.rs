@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:RULE-BUS-PUBLIC · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-OPS-DROPS · model: claude-opus-5-5
-//! 계정 큐 — 방을 맡은 hub 가 3rd 계정마다 하나(원천 `server/areas/hook/behavior/facts.ts` `Queue` 의 거울 · 벡터 `hook.json`): 상한에 닿으면 가장 오래된 것을 버리고 버림 수에 더한다 · 묶음은 앞에서부터 바이트 상한까지(첫 것은 커도 혼자) · 줄이 비어도 버림 수가 있으면 빈 묶음 · 싣고 나면 버림 수 0 · 끝내 못 보낸 묶음은 그 사실 수와 실었던 버림 수를 되돌려 더한다.
+//! 계정 큐 — 방을 맡은 hub 가 3rd 계정마다 하나(원천 `server/areas/hook/behavior/facts.ts` `Queue` 의 거울 · 벡터 `hook.json`): 상한에 닿으면 가장 오래된 것을 버리고 버림 수에 더한다 · 묶음은 앞에서부터 바이트 상한까지(첫 것은 커도 혼자 · 바이트는 보내는 몸 전체 — 봉투 `{"facts":[]}` · 사실 사이 쉼표 · 버린 수가 있으면 `,"dropped":N`) · 줄이 비어도 버림 수가 있으면 빈 묶음 · 싣고 나면 버림 수 0 · 끝내 못 보낸 묶음은 그 사실 수와 실었던 버림 수를 되돌려 더한다.
 
 use std::collections::VecDeque;
 
@@ -44,12 +44,13 @@ impl<T> Queue<T> {
             return None;
         }
         let mut items = Vec::new();
-        let mut bytes = 0usize;
+        let mut bytes = r#"{"facts":[]}"#.len() + if self.dropped > 0 { format!(r#","dropped":{}"#, self.dropped).len() } else { 0 };
         while let Some((_, b)) = self.items.front() {
-            if !items.is_empty() && bytes + b > max_bytes {
+            let size = b + usize::from(!items.is_empty());
+            if !items.is_empty() && bytes + size > max_bytes {
                 break;
             }
-            bytes += b;
+            bytes += size;
             if let Some((it, _)) = self.items.pop_front() {
                 items.push(it);
             }
