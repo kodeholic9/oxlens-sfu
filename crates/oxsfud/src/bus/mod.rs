@@ -87,14 +87,14 @@ impl Bus {
                             if node != b.node && put && let Ok(mut so) = b.seen_other.lock() {
                                 let saw = std::mem::replace(&mut *so, true);
                                 if saw && !g.values().any(|(n, live, _)| n != &b.node && *live) {
-                                    let now = crate::fwd::rt::steady_ms();
+                                    let now = common::clock::steady_ms();
                                     g.values_mut().filter(|e| !e.1).for_each(|e| e.2 = now);
                                 }
                             }
                             let key = format!("{node}/{inst}");
                             let was = g.get(&key).map(|(_, l, _)| *l).unwrap_or(false);
                             let back = node == b.node && put && !was;
-                            g.insert(key, (node, put, crate::fwd::rt::steady_ms()));
+                            g.insert(key, (node, put, common::clock::steady_ms()));
                             back
                         }
                         Err(_) => false,

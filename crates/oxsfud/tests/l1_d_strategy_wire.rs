@@ -7,8 +7,8 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::clock::{mono_us, steady_ms};
 use common::policy::{MediaAutolayer, MediaLayerStrategy, Policy};
-use oxsfud::fwd::rt::{mono_us, steady_ms};
 use oxsfud::fwd::{DownRow, LAYER_PAUSE, LAYER_TOP, send_down};
 use oxsfud::link::{Role, Transport};
 use oxsfud::sim::strategy::{TL_SLOTS, layer_points, wait_temporal};

@@ -172,7 +172,7 @@ pub fn retire_table(p: &Peer, why: &str) {
 }
 
 fn settle(s: &super::Sfu, p: &Peer, t: &Table, cands: &[Cand], notify: bool, unload: &str) -> SyncOut {
-    let out = t.sync(cands, crate::fwd::rt::steady_ms());
+    let out = t.sync(cands, common::clock::steady_ms());
     apply_changes(&out.changes);
     for c in &out.changes {
         if c.old.as_ref().map(|o| &o.0) == c.new.as_ref().map(|n| &n.0) {
@@ -537,7 +537,7 @@ pub fn ready(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     let s = sfu()?;
     let (peer, room) = joined_as(c, &req.room_id, &req.join_id)?;
     if let Some(t) = s.table(&peer) {
-        let (first, became) = t.ready(&req.room_id, req.arev, crate::fwd::rt::steady_ms());
+        let (first, became) = t.ready(&req.room_id, req.arev, common::clock::steady_ms());
         for (tid, _) in became {
             super::transition("SUB", &tid, "SV-STATE-SUBSCRIBE-STATE", "Created", "Active", "ready", &[("user", &c.user)]);
         }

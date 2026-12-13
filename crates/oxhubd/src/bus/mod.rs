@@ -228,7 +228,7 @@ impl Bus {
                 let linked = b.linked().await;
                 let (s, link, live) = match b.view.lock() {
                     Ok(mut v) => {
-                        let now = common::now_ms();
+                        let now = common::clock::steady_ms();
                         let link = v.on_link(linked, now);
                         let s = v.settle(now);
                         let live: Vec<String> = v.nodes.iter().filter(|(_, n)| n.live).map(|(k, n)| format!("{k}/{}", n.inst)).collect();
@@ -277,7 +277,7 @@ impl Bus {
             }
         };
         if let Ok(mut v) = self.view.lock() {
-            v.on_token(ev, common::now_ms());
+            v.on_token(ev, common::clock::steady_ms());
         }
         if facts {
             self.facts_changed.notify_waiters();
@@ -642,7 +642,7 @@ impl Bus {
 
     pub fn place(&self, room: &str) -> Option<(String, bool)> {
         let v = self.view.lock().ok()?;
-        let c = v.candidates(common::now_ms());
+        let c = v.candidates(common::clock::steady_ms());
         let n = placement::pick(c.iter().map(|s| s.as_str()), room)?;
         let live = v.node_live(&n);
         Some((n, live))
@@ -653,7 +653,7 @@ impl Bus {
     }
 
     pub fn candidates(&self) -> Vec<String> {
-        self.view.lock().map(|v| v.candidates(common::now_ms())).unwrap_or_default()
+        self.view.lock().map(|v| v.candidates(common::clock::steady_ms())).unwrap_or_default()
     }
 
     pub fn known_nodes(&self) -> Vec<(String, bool)> {

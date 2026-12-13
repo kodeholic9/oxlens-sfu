@@ -108,7 +108,7 @@ impl ChatExt {
         let sweep_ms = u64::try_from(self.knobs.sweep.as_millis()).unwrap_or(u64::MAX);
         loop {
             tick.tick().await;
-            let now = common::now_ms();
+            let now = common::clock::steady_ms();
             for key in self.keys.clone() {
                 let mine = ChatExt::owner_here(&bus, &gate, &key);
                 let released = mine.as_deref().is_some_and(|c| gate.take_released(c, GateLane::Chat));
@@ -116,7 +116,10 @@ impl ChatExt {
                     let Ok(mut g) = self.drain_st.lock() else { continue };
                     let st = g.entry(key.clone()).or_default();
                     let was = st.owner.is_some() && st.owner == mine;
-                    let due = drain_due(mine.is_some(), was, released, now, st.last_sweep, sweep_ms);
+                    let due = match drain_due(mine.is_some(), was, released, now, st.last_sweep, sweep_ms) {
+                        Due::Older(b) => Due::Older(common::clock::wall_of(b)),
+                        d => d,
+                    };
                     st.owner = mine.clone();
                     match (due, mine, st.running) {
                         (Due::None, _, _) | (_, None, _) | (_, _, true) => None,

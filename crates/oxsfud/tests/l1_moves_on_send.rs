@@ -36,7 +36,7 @@ fn srtp() -> webrtc_srtp::context::Context {
 
 fn live_path(tr: &Transport) {
     let key = PathKey::Udp("127.0.0.1:9".parse().expect("addr"));
-    tr.touch_pair(key, oxsfud::fwd::rt::steady_ms());
+    tr.touch_pair(key, common::clock::steady_ms());
     tr.set_path(key);
 }
 

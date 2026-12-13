@@ -441,7 +441,7 @@ pub fn srtp_ctx() -> webrtc_srtp::context::Context {
 
 pub fn sending_to(tr: &Transport, to: std::net::SocketAddr) {
     let key = oxsfud::link::PathKey::Udp(to);
-    tr.touch_pair(key, oxsfud::fwd::rt::steady_ms());
+    tr.touch_pair(key, common::clock::steady_ms());
     tr.set_path(key);
     tr.srtp_tx.lock().expect("srtp").replace(srtp_ctx());
     tr.ready.store(true, Ordering::Release);
@@ -509,7 +509,7 @@ pub fn ingest(sp: &SimPub, rid: u8, tid: u8, key: bool, len: usize) -> bytes::By
     let w = media_up().workers[0].clone();
     let seq = sp.seq.fetch_add(1, Ordering::Relaxed) as u16;
     let plain = vp8_rtp(sp.layers[rid as usize].ssrc, seq, tid, key, len);
-    oxsfud::fwd::on_rtp(&w, &sp.p.p.publish, plain.clone(), oxsfud::fwd::rt::mono_us());
+    oxsfud::fwd::on_rtp(&w, &sp.p.p.publish, plain.clone(), common::clock::mono_us());
     plain
 }
 
@@ -526,7 +526,7 @@ pub fn pkt_of(t: &Arc<PubTrack>, plain: &bytes::Bytes) -> oxsfud::fwd::Pkt {
         audio_level: None,
         src_key: t.src_key,
         covers: 1,
-        at_us: oxsfud::fwd::rt::mono_us(),
+        at_us: common::clock::mono_us(),
         keyframe: oxsfud::trk::is_keyframe("VP8", payload),
         transit: false,
         track: Some(t.clone()),

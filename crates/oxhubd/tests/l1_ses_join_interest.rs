@@ -103,7 +103,7 @@ async fn session(ctx: &Arc<Ctx>, accounts: &Accounts, user: &str, id: u64) -> (A
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_last_member_leaving_while_a_join_is_in_flight_does_not_drop_the_room_interest() {
     let (bus, _events) = Bus::open("n1", "e1", 1_000, BusCfg { listen: vec!["127.0.0.1:0".into()], advertise: vec![], connect: vec![], namespace: "t591".into() }).await.expect("bus");
-    let now = common::now_ms();
+    let now = common::clock::steady_ms();
     if let Ok(mut v) = bus.view.lock() {
         v.on_token(TokenEv::NodePut { node: "n1".into(), inst: "e1".into() }, now);
         v.on_token(TokenEv::RoomPut { room: ROOM.into(), node: "n1".into(), inst: "e1".into() }, now);

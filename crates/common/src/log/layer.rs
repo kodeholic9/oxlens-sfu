@@ -117,7 +117,7 @@ where
         event.record(&mut c);
         if !c.kind_set || c.line.kind == Kind::Diag {
             c.line.kind = Kind::Diag;
-            let cur = self.sender.level(crate::now_ms());
+            let cur = self.sender.level(crate::clock::steady_ms());
             if rank < cur.rank() && !(cur == LoggingLevel::Trace) {
                 return;
             }

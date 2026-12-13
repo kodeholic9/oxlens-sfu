@@ -496,14 +496,14 @@ pub async fn socket_dropped(ctx: &Arc<Ctx>, s: &Arc<Session>, conn_id: u64, code
     if let Ok(mut st) = s.st.lock() {
         st.bound = false;
         st.conn = None;
-        st.dropped_at = Some(common::now_ms());
+        st.dropped_at = Some(common::clock::steady_ms());
     }
     let to = s.state_name(ctx.full_flag());
     transition(s, Some("SES.S.drop"), &from, Some(&to), "drop", &[("c", c.to_string())]);
 }
 
 pub async fn sweep(ctx: &Arc<Ctx>) {
-    let now = common::now_ms();
+    let now = common::clock::steady_ms();
     let win = ctx.policy.hub.resume_window_ms as u64;
     let due: Vec<Arc<Session>> = ctx
         .sessions()
@@ -574,7 +574,7 @@ fn admit(ctx: &Ctx) -> Result<Option<u64>, Failure> {
     if lim == 0 {
         return Ok(None);
     }
-    let sec = common::now_ms() / 1000;
+    let sec = common::clock::steady_ms() / 1000;
     let mut g = ctx.admit.lock().map_err(|_| Code::InternalError.failure())?;
     if g.0 != sec {
         g.0 = sec;

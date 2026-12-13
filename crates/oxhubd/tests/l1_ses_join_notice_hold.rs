@@ -99,7 +99,7 @@ fn drained(rx: &mut mpsc::Receiver<Out>) -> Vec<String> {
 
 async fn setup(joined: bool, ns: &str) -> (Arc<Bus>, Arc<Ctx>, Arc<Session>, Conn, mpsc::Receiver<Out>, Arc<Notify>, Arc<Notify>) {
     let (bus, _events) = Bus::open("n1", "e1", 1_000, BusCfg { listen: vec!["127.0.0.1:0".into()], advertise: vec![], connect: vec![], namespace: ns.into() }).await.expect("bus");
-    let now = common::now_ms();
+    let now = common::clock::steady_ms();
     if let Ok(mut v) = bus.view.lock() {
         v.on_token(TokenEv::NodePut { node: "n1".into(), inst: "e1".into() }, now);
         v.on_token(TokenEv::RoomPut { room: ROOM.into(), node: "n1".into(), inst: "e1".into() }, now);

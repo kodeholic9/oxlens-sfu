@@ -44,7 +44,11 @@ fn the_rec_unit_takes_the_log_level_override() {
         Reply::Ok { body } => assert_eq!((body["to"].as_str(), body["until"].as_u64()), (Some("debug"), Some(4_102_444_800_000)), "운영:RULE-CTL-LOG-LEVEL — 유닛이 LogLevel 을 받아 답한다(UNKNOWN_OP 가 아니다)"),
         other => panic!("운영:RULE-CTL-LOG-LEVEL — 녹음 유닛이 수준 덮기를 받아야 한다: {other:?}"),
     }
-    assert_eq!(sender.level_override(), Some((common::policy::LoggingLevel::Debug, 4_102_444_800_000)), "제 보내는 쪽 수준이 바뀐다(until 까지)");
+    assert_eq!(
+        sender.level_override().map(|(l, until)| (l, until.abs_diff(common::clock::steady_of(4_102_444_800_000)) <= 1_000)),
+        Some((common::policy::LoggingLevel::Debug, true)),
+        "제 보내는 쪽 수준이 바뀐다(until 까지 — 받은 벽시계 시각을 제 단조 시계로 옮겨 잰다)"
+    );
 }
 
 #[tokio::test]

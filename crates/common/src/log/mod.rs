@@ -47,8 +47,8 @@ pub fn apply_level(body: &serde_json::Value) -> Result<serde_json::Value, oxsig:
         .ok_or_else(|| oxsig::Code::InvalidPayload.failure().with_message("level"))?;
     let until = body.get("until").and_then(|v| v.as_u64());
     let l = global().ok_or_else(|| oxsig::Code::InternalError.failure())?;
-    let from = l.level(crate::now_ms());
-    l.set_level(lvl, until);
+    let from = l.level(crate::clock::steady_ms());
+    l.set_level(lvl, until.map(crate::clock::steady_of));
     Ok(serde_json::json!({ "from": from.as_str(), "to": lvl.as_str(), "until": until }))
 }
 

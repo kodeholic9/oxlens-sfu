@@ -15,7 +15,7 @@ use crate::flr::core::{Floor, Fx, G, Msg, Mt, Step};
 use crate::flr::talk::{self, End, Talk};
 use common::envelope::{FloorIdle, FloorRevoke, FloorTaken, Material, RoomFloor as FloorView};
 use common::talk::Report;
-use crate::fwd::rt::mono_us;
+use common::clock::mono_us;
 use crate::fwd::SlotFan;
 use crate::link::Transport;
 use crate::room::Room;
@@ -338,7 +338,7 @@ where
         let fact = fact_of((from, held.as_deref()), (fl.g, fl.holder().as_deref()))
             .map(|name| FactAt { name, speaker: fl.speaker.clone(), prev: fl.prev.clone(), seq: fl.seq, rcause: fl.rcause_g });
         if fact.is_some() {
-            room.touch(crate::fwd::rt::steady_ms());
+            room.touch(common::clock::steady_ms());
         }
         if !(step.out.is_empty() && effects.is_empty() && fact.is_none()) && rf.jobs.send(Job { step, sources, effects, talk, fact }).is_err() {
             super::drop_count("exec_order");

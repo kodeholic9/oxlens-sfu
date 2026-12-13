@@ -56,9 +56,9 @@ fn a_row_the_server_paused_by_itself_is_out_of_the_judgement_and_is_not_forwarde
     assert!(holds(&v.t, &st.track_id, &r.id), "stand check — the subscriber loads the simulcast video");
     let body = json!({ "room_id": r.id, "join_id": format!("j-{}", r.id), "arev": v.t.arev() });
     assert!(oxsfud::ops::media::ready(&ctx_of(&v.p), &body).is_ok(), "stand check — READY opens the subscriber's gate");
-    st.first_rtp_ms.store(oxsfud::fwd::rt::steady_ms(), Ordering::Release);
+    st.first_rtp_ms.store(common::clock::steady_ms(), Ordering::Release);
     let row = row_of(&v.t, Kind::Video, &st.track_id);
-    let now = oxsfud::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     row.lstate.store(LayerState { layer: 0, target: 0, since: now }.pack(), Ordering::Release);
     assert!(oxsfud::ops::timers::eligible_from(&r, &st.track_id, &row, &v.p.user, now).is_some(), "positive control — a flowing simulcast row is judged for stall");
     row.auto_cap.store(LAYER_PAUSE, Ordering::Release);

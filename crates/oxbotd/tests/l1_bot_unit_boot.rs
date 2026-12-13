@@ -29,5 +29,5 @@ fn the_bot_unit_takes_the_log_level_override() {
         Reply::Ok { body } => assert_eq!(body["to"], "error", "운영:RULE-CTL-LOG-LEVEL — 봇 유닛도 받는다"),
         other => panic!("운영:RULE-CTL-LOG-LEVEL — 봇 유닛이 수준 덮기를 받아야 한다: {other:?}"),
     }
-    assert_eq!((sender.level(common::now_ms()), sender.level_override()), (common::policy::LoggingLevel::Error, None), "until 이 없으면 재기동까지");
+    assert_eq!((sender.level(common::clock::steady_ms()), sender.level_override()), (common::policy::LoggingLevel::Error, None), "until 이 없으면 재기동까지");
 }

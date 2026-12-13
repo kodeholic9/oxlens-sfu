@@ -15,7 +15,8 @@ use std::sync::atomic::Ordering;
 
 use oxsig::msg::Kind;
 
-use crate::fwd::rt::{Worker, media, mono_us};
+use crate::fwd::rt::{Worker, media};
+use common::clock::mono_us;
 use crate::fwd::{DownRow, LAYER_PAUSE, LAYER_TOP};
 use crate::link::Transport;
 use crate::r#pub::PubTrack;
@@ -205,7 +206,7 @@ pub fn adopt(row: &DownRow, any: &PubTrack, now: u64) {
 }
 
 pub fn request(row: &DownRow, any: &PubTrack) {
-    let w = fit(want(row), live(any, crate::fwd::rt::steady_ms()));
+    let w = fit(want(row), live(any, common::clock::steady_ms()));
     if layer_state(row).target != w
         && let Some(t) = sibling(any, w)
     {
@@ -758,7 +759,7 @@ pub fn on_twcc(tr: &Arc<Transport>, _t: &crate::sub::Table, body: &[u8]) {
         return;
     }
     let now_us = mono_us() as i64;
-    let now_ms = crate::fwd::rt::steady_ms();
+    let now_ms = common::clock::steady_ms();
     let (sim, fixed) = video_rows(tr);
     let Ok(mut s) = tr.rtc.sim.lock() else { return };
     if s.congestion.is_none() {
@@ -836,7 +837,7 @@ pub fn subscribe_layer(row: &DownRow, any: &Arc<PubTrack>, spatial: Option<u8>, 
     if let Some(p) = paused {
         let was = row.paused.swap(p, Ordering::AcqRel);
         if was && !p {
-            if let Some(t) = sibling(any, fit(want(row), live(any, crate::fwd::rt::steady_ms()))).or_else(|| Some(any.clone())) {
+            if let Some(t) = sibling(any, fit(want(row), live(any, common::clock::steady_ms()))).or_else(|| Some(any.clone())) {
                 crate::rtcp::request_pli(&t, crate::rtcp::PLI_LAYER);
             }
             return;

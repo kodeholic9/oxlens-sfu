@@ -251,8 +251,8 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
         .filter(|(_, l)| l.node != hub.node)
         .map(|(r, l)| json!({ "room_id": r, "node": l.node, "inst": l.inst }))
         .collect();
-    let isolated = v.isolated.map(|since| json!({ "since_ms": since, "held_rooms": v.held.iter().collect::<Vec<_>>() }));
-    let last = v.last_event.as_ref().map(|e| json!({ "at_ms": e.at_ms, "kind": e.kind, "key": e.key }));
+    let isolated = v.isolated.map(|since| json!({ "since_ms": common::clock::wall_of(since), "held_rooms": v.held.iter().collect::<Vec<_>>() }));
+    let last = v.last_event.as_ref().map(|e| json!({ "at_ms": common::clock::wall_of(e.at_ms), "kind": e.kind, "key": e.key }));
     let sess = v.sess.as_ref().map(|t| {
         let mut o = json!({ "following": t.following });
         if let Some(u) = user {
@@ -685,9 +685,9 @@ pub fn level_env(lvl: LoggingLevel, until: Option<u64>) -> Envelope {
 
 pub async fn log_level(hub: &Hub, body: &Value) -> AdminResult {
     let (lvl, ttl) = log_level_ask(body)?;
-    let from = hub.sender.level(common::now_ms());
+    let from = hub.sender.level(common::clock::steady_ms());
     let until = ttl.map(|t| common::now_ms() + u64::from(t) * 1000);
-    hub.sender.set_level(lvl, until);
+    hub.sender.set_level(lvl, until.map(common::clock::steady_of));
     let mut units = vec!["hub".to_string()];
     for u in hub.sup.sfu_units() {
         if u.state() != UnitState::Running {

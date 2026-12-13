@@ -198,7 +198,7 @@ pub struct RoomInit {
 
 impl Room {
     pub fn new(i: RoomInit) -> Arc<Room> {
-        let now = crate::fwd::rt::steady_ms();
+        let now = common::clock::steady_ms();
         Arc::new(Room {
             id: i.id,
             name: i.name,
@@ -388,7 +388,7 @@ impl Room {
         s.tokens.insert(m.user.clone(), token_perm.unwrap_or_default());
         if self.purpose.keeps_alive(m.participant_type) {
             if !s.ever_joined {
-                self.touch(crate::fwd::rt::steady_ms());
+                self.touch(common::clock::steady_ms());
             }
             s.ever_joined = true;
             s.empty_since = 0;

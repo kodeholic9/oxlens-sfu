@@ -39,7 +39,7 @@ fn a_row_command_is_applied_while_the_receive_ring_never_empties() {
             let (w, tr, stop, refused) = (w.clone(), tr.clone(), stop.clone(), refused.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    if !w.push(0, Item::In { tr: tr.clone(), data: vec![0x80; 12], at_us: rt::mono_us() }) {
+                    if !w.push(0, Item::In { tr: tr.clone(), data: vec![0x80; 12], at_us: common::clock::mono_us() }) {
                         refused.fetch_add(1, Ordering::Relaxed);
                     }
                 }

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use common::clock::{mono_us, steady_ms};
 use crossbeam_queue::ArrayQueue;
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token, Waker};
@@ -23,26 +24,7 @@ pub const DEFAULT_QUEUE_PACKETS: usize = 6_000;
 pub const MAX_DATAGRAM: usize = 2_048;
 pub const VOICE_RING: usize = 256;
 
-static START: OnceLock<Instant> = OnceLock::new();
 static MEDIA: OnceLock<Arc<Media>> = OnceLock::new();
-
-pub fn mono_us() -> u64 {
-    START.get_or_init(Instant::now).elapsed().as_micros() as u64
-}
-
-static ANCHOR_MS: OnceLock<u64> = OnceLock::new();
-
-pub fn steady_ms() -> u64 {
-    let mono = mono_us() / 1000;
-    ANCHOR_MS.get_or_init(|| common::now_ms().saturating_sub(mono)).saturating_add(mono)
-}
-
-pub fn wall_of(steady: u64) -> u64 {
-    if steady == 0 {
-        return 0;
-    }
-    common::now_ms().saturating_sub(steady_ms().saturating_sub(steady))
-}
 
 pub fn media() -> Option<&'static Arc<Media>> {
     MEDIA.get()
@@ -286,7 +268,7 @@ pub struct StartCfg {
 }
 
 pub fn start(c: StartCfg) -> Result<Arc<Media>, String> {
-    let _ = START.get_or_init(Instant::now);
+    let _ = steady_ms();
     let n = c.workers.max(1);
     let per_worker_sock = cfg!(target_os = "macos");
     let mut wsocks = Vec::new();

@@ -48,7 +48,7 @@ fn fanout_allocs(k: usize) -> Vec<u64> {
             let conn = Transport::new(sfu().next_id(), &format!("fa-sub-{i}"), "ses-fa-sub", Role::Subscribe, 0, false);
             conn.ready.store(true, Ordering::Release);
             let key = PathKey::Udp("127.0.0.1:9".parse().expect("addr"));
-            conn.touch_pair(key, rt::steady_ms());
+            conn.touch_pair(key, common::clock::steady_ms());
             conn.set_path(key);
             let row = Arc::new(DownRow::create(conn, "0".into(), Kind::Audio, false, 5_000 + i as u32, None, Arc::new(AtomicU64::new(1))));
             row.since.store(1, Ordering::Release);
@@ -67,7 +67,7 @@ fn fanout_allocs(k: usize) -> Vec<u64> {
         let plain = Bytes::from(d);
         let shared = plain.clone();
         drop(plain);
-        let (_, count, _) = measure(|| on_rtp(&w, &pub_tr, shared.clone(), rt::mono_us()));
+        let (_, count, _) = measure(|| on_rtp(&w, &pub_tr, shared.clone(), common::clock::mono_us()));
         out.push(count);
     }
     let built: u64 = rows.iter().map(|r| r.conn.twcc_seq.load(Ordering::Acquire) as u64).sum();

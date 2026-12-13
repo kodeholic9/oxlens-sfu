@@ -61,7 +61,7 @@ fn stage(round: usize) -> Stage {
 
 fn churn(st: &Stage, seed: u64) {
     let mut rng = Rng(seed);
-    let now = oxsfud::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     for _ in 0..STEPS {
         match rng.next() % 6 {
             0 => {

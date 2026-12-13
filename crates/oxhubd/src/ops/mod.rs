@@ -146,9 +146,9 @@ pub async fn sweeper(hub: Arc<Hub>) {
         t.tick().await;
         ses::sweep(&hub.ses).await;
         if let Some((_, until)) = hub.sender.level_override()
-            && common::now_ms() >= until
+            && common::clock::steady_ms() >= until
         {
-            let _ = hub.sender.level(common::now_ms());
+            let _ = hub.sender.level(common::clock::steady_ms());
         }
     }
 }

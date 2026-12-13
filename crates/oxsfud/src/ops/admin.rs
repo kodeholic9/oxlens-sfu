@@ -90,7 +90,7 @@ fn room_snapshot(rid: &str) -> Result<Value, Failure> {
 fn link_rows(s: &super::Sfu, p: &Peer) -> Vec<Value> {
     p.transports()
         .iter()
-        .map(|t| json!({ "sfu_id": s.epoch, "ufrag": t.ufrag(), "state": t.peer_state().as_str(), "since": crate::fwd::rt::wall_of(t.state_since.load(Ordering::Acquire)) }))
+        .map(|t| json!({ "sfu_id": s.epoch, "ufrag": t.ufrag(), "state": t.peer_state().as_str(), "since": common::clock::wall_of(t.state_since.load(Ordering::Acquire)) }))
         .collect()
 }
 
@@ -113,9 +113,9 @@ fn user_media(u: &str) -> Result<Value, Failure> {
                 let rw = r.down.rw.lock().ok().and_then(|w| {
                     let l = w.last?;
                     let src = r.down.src_track.load_full().map(|x| json!({ "user_id": x.stream.user, "track_id": x.stream.track_id }));
-                    Some(json!({ "src": src, "seq_off": w.seq_off, "ts_off": w.ts_off, "last_seq": l.seq, "last_ts": l.ts, "last_at": crate::fwd::rt::wall_of(w.last_out_at), "switches": w.switches }))
+                    Some(json!({ "src": src, "seq_off": w.seq_off, "ts_off": w.ts_off, "last_seq": l.seq, "last_ts": l.ts, "last_at": common::clock::wall_of(w.last_out_at), "switches": w.switches }))
                 });
-                json!({ "entry": r.entry(), "since": crate::fwd::rt::wall_of(r.loaded_at), "rewrite": rw })
+                json!({ "entry": r.entry(), "since": common::clock::wall_of(r.loaded_at), "rewrite": rw })
             })
             .collect()
     };

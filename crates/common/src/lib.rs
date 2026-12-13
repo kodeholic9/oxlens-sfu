@@ -5,6 +5,7 @@
 pub mod args;
 pub mod botdiag;
 pub mod bus;
+pub mod clock;
 pub mod envelope;
 pub mod extsub;
 pub mod ident;

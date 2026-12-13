@@ -57,7 +57,7 @@ pub fn start() {
 
 async fn sweep() {
     let Some(s) = super::sfu() else { return };
-    let now = crate::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     for r in s.rooms.all() {
         if let Some(x) = r.expiry(now, SWEEP_MS) {
             super::rooms::expire_room(&r, x).await;
@@ -68,7 +68,7 @@ async fn sweep() {
 fn liveness() {
     let Some(s) = super::sfu() else { return };
     let Some(m) = crate::fwd::rt::media() else { return };
-    let now = crate::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     for p in s.peers() {
         for tr in p.transports() {
             if tr.path.load().is_none() || tr.peer_state() == PeerState::Suspect {
@@ -93,7 +93,7 @@ fn home_lost() {
     if b.isolated() {
         return;
     }
-    let now = crate::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     for p in s.peers() {
         let h = p.home();
         if h.node.is_empty() {
@@ -111,7 +111,7 @@ fn home_lost() {
 
 fn gates() {
     let Some(s) = super::sfu() else { return };
-    let now = crate::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     let tables: Vec<Arc<crate::sub::Table>> = s.tables.map.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
     for t in tables {
         let crate::sub::GateRelease { released, became } = t.gate_timeouts(now);
@@ -133,13 +133,13 @@ fn gates() {
 }
 
 fn mono_to_steady(mono_ms: u64) -> u64 {
-    let off = crate::fwd::rt::steady_ms().saturating_sub(super::floor::now_ms());
+    let off = common::clock::steady_ms().saturating_sub(super::floor::now_ms());
     mono_ms + off
 }
 
 fn stall(win: &mut HashMap<usize, (u64, u64)>) {
     let Some(s) = super::sfu() else { return };
-    let now = crate::fwd::rt::steady_ms();
+    let now = common::clock::steady_ms();
     let mut seen = std::collections::HashSet::new();
     for room in s.rooms.all() {
         for u in room.users() {
@@ -248,7 +248,7 @@ fn sync_required(room: &Room, user: &str, now: u64, track: &str, start: u64, win
         room = %room.id,
         user = %user,
         track = %track,
-        "in.start" = crate::fwd::rt::wall_of(start),
+        "in.start" = common::clock::wall_of(start),
         "in.window_ms" = now.saturating_sub(window_from),
         "stall detected — sync_required"
     );

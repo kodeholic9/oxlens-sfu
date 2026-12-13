@@ -56,7 +56,7 @@ fn a_refused_batch_counts_each_row_and_feeds_each_rows_drop_input() {
     let mut pkt = vec![0x80, 111, 0, 1, 0, 0, 0, 10, s[0], s[1], s[2], s[3]];
     pkt.extend_from_slice(&[0x78, 1, 2, 3, 4, 5]);
     let q0 = n("egress_queue_full");
-    on_rtp(&w0, &tr, bytes::Bytes::from(pkt), rt::mono_us());
+    on_rtp(&w0, &tr, bytes::Bytes::from(pkt), common::clock::mono_us());
     assert_eq!(n("egress_queue_full"), q0 + 2, "정:RULE-OPS-DROPS 「묶음은 줄 수만큼 센다」 — one refused batch of two rows is two drops");
     assert_eq!(
         rows.iter().map(|r| r.drops.load(Ordering::Acquire)).collect::<Vec<_>>(),
