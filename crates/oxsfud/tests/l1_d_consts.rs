@@ -1,13 +1,28 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:IMPL-SIM-SWITCH · 정:RULE-FWD-MEDIA-WORKERS · 정:IMPL-RTCP-TERMINATE · 정:RULE-SIM-TICK · model: claude-opus-5-5
-//! 1층 쓰는 곳 감사 — 시험 항목서의 판정 조건 가운데 「누가 쓰는가」를 제품 소스로 재는 것(context 202611/20261124b 넷째 갈래). 감사는 `support::product_lines`(파일 · 함수 · 줄)로 부르는 자리를 모아 원천이 정한 쓰는 곳과 맞댄다 · 미룬 요청의 답(`answered`)은 동작으로 잰다(판단 · 줄 · 버림 계수를 정하는 순수 함수 — 202612/20261210c U5-24).
+//! 1층 쓰는 곳 감사 — 시험 항목서의 판정 조건 가운데 「누가 쓰는가」를 제품 소스로 재는 것(context 202611/20261124b 넷째 갈래). 감사는 `support::product_lines`(파일 · 함수 · 줄)로 부르는 자리를 모아 원천이 정한 쓰는 곳과 맞댄다 · 미룬 요청의 답(`answered`)은 동작으로 잰다(판단 · 줄 · 버림 계수를 정하는 순수 함수 — 202612/20261210c U5-24). 배분 점의 값 · 탐색 묶음 표지는 v2 정책 서버에 미디어 층을 띄워 발행 수신(`on_rtp`) · 내려 보내기(`send_down`) · v2 판단(`drive`) · 재전송(`on_nack`)을 실제로 돌려 잰다(202612/20261210c E1 (다)) — 이 파일의 나머지 시험은 서버 상태를 쓰지 않는다.
 
 mod support;
 
+use oxsfud::fwd::rt::{mono_us, steady_ms};
+use oxsfud::fwd::send_down;
 use oxsfud::r#pub::PliState;
-use oxsfud::rtcp::{PLI_INFRA, PliGo, pli_decide, pli_drop, pli_logged};
+use oxsfud::rtcp::{PLI_INFRA, PliGo, Sent, pli_decide, pli_drop, pli_logged};
+use oxsfud::sim::LayerRate;
+use oxsfud::sim::bwe::{Cluster, Prober, Why};
 
 use support::*;
+
+fn v2() {
+    let mut p = common::policy::Policy::default();
+    p.media.auto_layer = common::policy::MediaAutolayer::V2;
+    sfu_with(p);
+    assert_eq!(oxsfud::sim::mode(), oxsfud::sim::Mode::V2, "stand check — the media server decides layers by v2");
+}
+
+fn sent_log(tr: &oxsfud::link::Transport) -> Vec<Sent> {
+    tr.rtc.sent.lock().map(|g| g.iter().copied().collect()).expect("sent")
+}
 
 fn callers(src: &[Src], pat: &str, def: &str) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = src.iter().filter(|l| l.text.contains(pat) && !l.text.contains(def)).map(|l| (l.file.clone(), l.func.clone())).collect();
@@ -60,36 +75,106 @@ fn a_withdrawn_infra_request_is_logged_as_answered_and_never_counted_as_a_drop()
 
 #[test]
 fn allocation_points_are_the_layer_rates_the_publisher_track_measured() {
-    let src = product_lines();
-    let body = |file: &str, func: &str| -> Vec<String> { src.iter().filter(|l| l.file == file && l.func == func).map(|l| l.text.trim().to_string()).collect() };
-    let cands = body("sim/mod.rs", "candidates");
-    assert!(cands.len() > 10, "stand check — the allocation candidates were read ({})", cands.len());
-    let joined = cands.join(" ");
-    assert!(joined.contains("sibling(t, l).map(|x| price_tl(&x, now_ms))") && joined.contains("strategy::layer_points(layer_strategy(), &raw,"), "S-sym-RULE-SIM-TICK-11 S-sym-RULE-SIM-TICK-16 a point's value is the bitrate measured on that layer's publisher track, not a nominal rate");
-    assert!(body("sim/mod.rs", "price_tl").join(" ").contains("t.rate_tl.lock()"), "S-sym-RULE-SIM-TICK-11 S-sym-RULE-SIM-TICK-16 the measured value is the publisher track's own window");
-    let writers = callers(&src, "rate_tl.lock()", "fn price_tl(");
-    assert_eq!(writers, vec![pair("fwd/mod.rs", "forward"), pair("sim/mod.rs", "price_tl")], "S-sym-RULE-SIM-TICK-16 the window is filled on the publisher's ingress — no subscriber-side copy");
-    let fwd = body("fwd/mod.rs", "forward");
-    let add = fwd.iter().position(|l| l.contains("rate_tl.lock()"));
-    let fan = fwd.iter().position(|l| l.starts_with("let mut targets"));
-    assert!(matches!((add, fan), (Some(a), Some(t)) if a < t), "S-sym-RULE-SIM-TICK-16 the publisher's bytes are counted before any subscriber is chosen, so a late subscriber's first allocation already sees them: {add:?} {fan:?}");
+    let _g = serial();
+    v2();
+    let r = room(&tag("ap"));
+    let sp = sim_publisher(&r, "ap-pub");
+    let mut bytes = [0u64; 3];
+    for (rid, (n, len)) in [(20usize, 300usize), (30, 600), (30, 1_150)].into_iter().enumerate() {
+        for i in 0..n {
+            bytes[rid] += ingest(&sp, rid as u8, 0, i == 0, len).len() as u64;
+        }
+    }
+    assert!(sp.st.rows.load().is_empty(), "stand check — nobody subscribed while the publisher sent");
+    let h = &sp.layers[2];
+    let w = media_up().workers[0].clone();
+    let first_allocation = |name: &str, bytes: &mut [u64; 3]| -> (Vec<i64>, i64, Vec<u64>, u8) {
+        let (v, row) = sim_viewer(&r, &sp.st, name);
+        sending(&v.p.subscribe);
+        let key = ingest(&sp, 2, 0, true, 1_150);
+        bytes[2] += key.len() as u64;
+        send_down(&w, &row, &pkt_of(h, &key));
+        assert_eq!(row.sent.load(std::sync::atomic::Ordering::Acquire), 1, "stand check — the late subscriber's row received its first packet");
+        let at = steady_ms();
+        let measured: Vec<i64> = sp.layers.iter().map(|t| t.rate_tl.lock().map(|mut x| x[0].bitrate(at)).expect("rate")).collect();
+        let ingress: Vec<i64> = bytes
+            .iter()
+            .map(|b| {
+                let mut x = LayerRate::default();
+                x.add(at, *b);
+                x.bitrate(at)
+            })
+            .collect();
+        assert_eq!(
+            measured, ingress,
+            "S-sym-RULE-SIM-TICK-16 the publisher track's own window holds exactly the bytes it received — those sent before anyone subscribed included, and the copy sent down to the subscriber not added"
+        );
+        oxsfud::sim::drive(&w, &v.p.subscribe, steady_ms(), mono_us());
+        let (available, priced) = v.p.subscribe.rtc.sim.lock().map(|s| (s.congestion.as_ref().map(|c| c.available()), s.priced.clone())).expect("sim");
+        (measured, available.expect("stand check — the first allocation made the connection's estimate"), priced, row.auto_cap.load(std::sync::atomic::Ordering::Acquire))
+    };
+    let (light, available, priced, grant) = first_allocation("ap-v1", &mut bytes);
+    assert!(light[2] <= available, "stand check — h's measured rate fits the target: {light:?} target {available}");
+    assert_eq!(priced.len(), 4, "S-sym-RULE-SIM-TICK-16 the late subscriber's first allocation prices every layer the publisher measured before it came (none · l · m · h): {priced:?}");
+    assert_eq!(grant, 2, "S-sym-RULE-SIM-TICK-11 a point's value is the bitrate measured on that layer's publisher track — h measured {} fits the target {available}, so the grant is h", light[2]);
+    for _ in 0..400 {
+        bytes[2] += ingest(&sp, 2, 0, false, 1_150).len() as u64;
+    }
+    let (heavy, available, priced, grant) = first_allocation("ap-v2", &mut bytes);
+    assert!(heavy[1] <= available && heavy[2] > available, "stand check — m's measured rate fits the target and h's no longer does: {heavy:?} target {available}");
+    assert_eq!(priced.len(), 4, "S-sym-RULE-SIM-TICK-16 the next late subscriber's first allocation prices the same layers: {priced:?}");
+    assert_eq!(
+        grant, 1,
+        "S-sym-RULE-SIM-TICK-11 S-sym-RULE-SIM-TICK-16 a point's value is the bitrate measured on that layer's publisher track — the same h now measures {} above the target {available}, so the grant stops at m",
+        heavy[2]
+    );
 }
 
 #[test]
 fn every_downlink_send_reports_to_the_probe_cluster_of_its_connection() {
-    let src = product_lines();
-    let body = |file: &str, func: &str| -> String { src.iter().filter(|l| l.file == file && l.func == func).map(|l| l.text.trim()).collect::<Vec<_>>().join(" ") };
-    let on_sent = body("sim/mod.rs", "on_sent");
-    assert!(on_sent.contains("tr.rtc.sim.lock()") && on_sent.contains("c.on_sent(bytes,") && on_sent.contains("if cluster != 0 { return cluster; }") && on_sent.contains("c.prober.media(now_us as i64, bytes)"), "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① every sent packet adds its bytes to the connection's estimate, and one without its own cluster takes the running probe cluster's tag");
-    assert_eq!(callers(&src, "sim::on_sent(", "fn on_sent("), vec![pair("rtcp/mod.rs", "sent_twcc")], "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① the estimate hears sends only through sent_twcc");
-    assert_eq!(
-        callers(&src, "sent_twcc(", "fn sent_twcc("),
-        vec![pair("fwd/mod.rs", "send_down"), pair("rtcp/mod.rs", "send_built")],
-        "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① media (send_down) and every built packet (send_built) report their send"
+    let _g = serial();
+    v2();
+    let r = room(&tag("pc"));
+    let sp = sim_publisher(&r, "pc-pub");
+    for rid in 0..3u8 {
+        ingest(&sp, rid, 0, true, 900);
+    }
+    let (v, row) = sim_viewer(&r, &sp.st, "pc-v");
+    let conn = &v.p.subscribe;
+    sending(conn);
+    let w = media_up().workers[0].clone();
+    let h = &sp.layers[2];
+    send_down(&w, &row, &pkt_of(h, &ingest(&sp, 2, 0, true, 900)));
+    let first = sent_log(conn);
+    assert!(first.len() == 1 && first[0].cluster == 0, "stand check — the first media packet went out before the connection had an estimate: {first:?}");
+    let out_seq = row.rw.lock().map(|rw| rw.last.map(|l| l.seq)).expect("rw").expect("stand check — the first packet was mapped");
+    oxsfud::sim::drive(&w, conn, steady_ms(), mono_us());
+    let pads = sent_log(conn)[1..].to_vec();
+    assert!(!pads.is_empty() && pads.iter().all(|s| s.cluster != 0), "S-sym-RULE-SIM-TICK-10① the probe's padding reports its send with the probe cluster it was made for: {pads:?}");
+    let cluster = 4_242u32;
+    {
+        let mut s = conn.rtc.sim.lock().expect("sim");
+        let c = s.congestion.as_mut().expect("stand check — the first v2 judgment made the connection's estimate");
+        c.prober = Prober::default();
+        c.prober.create(&Cluster { id: cluster as i64, at_us: mono_us() as i64, bitrate: 10_000_000, duration_us: 1_000_000, delta_us: 2_000, min_probes: 1_000, why: Why::Alloc });
+        c.prober.sent(mono_us() as i64, 1);
+        assert!(c.prober.active, "stand check — one long probe cluster is running");
+    }
+    let n = sent_log(conn).len();
+    send_down(&w, &row, &pkt_of(h, &ingest(&sp, 2, 0, false, 900)));
+    let media = sent_log(conn)[n..].to_vec();
+    assert!(
+        media.len() == 1 && media[0].size > 0 && media[0].cluster == cluster,
+        "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① a media packet sent while the probe runs adds its bytes to the connection's estimate and takes the running probe cluster's tag: {media:?}"
     );
-    assert_eq!(callers(&src, "send_built(", "fn send_built("), vec![pair("rtcp/mod.rs", "drain_rtx"), pair("sim/mod.rs", "pad")], "stand check — retransmission and padding are the built packets");
-    assert!(body("rtcp/mod.rs", "drain_rtx").contains("padding: false, cluster: 0 };"), "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① a retransmission carries no cluster of its own, so it takes the running probe's tag like media");
-    assert!(body("sim/mod.rs", "pad").contains("padding: true, cluster };"), "S-sym-RULE-SIM-TICK-10① padding carries the probe cluster it was made for");
+    let n = sent_log(conn).len();
+    oxsfud::rtcp::on_nack(&w, &row, &[out_seq]);
+    let rtx = sent_log(conn)[n..].to_vec();
+    assert_eq!(conn.tx.retransmitted.load(std::sync::atomic::Ordering::Acquire), 1, "stand check — the NACK was answered by one retransmission");
+    assert!(
+        rtx.len() == 1 && rtx[0].cluster == cluster,
+        "S-sym-RULE-SIM-TICK-20 S-sym-RULE-SIM-TICK-10① a retransmission carries no cluster of its own, so it takes the running probe's tag like media: {rtx:?}"
+    );
 }
 
 #[test]

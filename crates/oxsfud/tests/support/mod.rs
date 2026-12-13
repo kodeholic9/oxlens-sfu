@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 정:IMPL-SUB-PIPELINE · 정:IMPL-SUB-TABLE · 정:IMPL-GC-PEER-REAP · model: claude-opus-5-5
-//! 1층 제어 층 받침 — `ops::install` 로 미디어 없이 서버 상태 하나를 세우고, 공개 입구로 방 · Peer · 배정표 · 발행 스트림을 짓는다. 줄 목록과 표가 같은지 보는 불변식(`breaks`) · 제품 소스를 줄로 읽는 감시 도우미를 함께 둔다. 시험 파일마다 따로 짓는 바이너리라 설치는 파일마다 한 번이다.
+//! 1층 제어 층 받침 — `ops::install` 로 미디어 없이 서버 상태 하나를 세우고, 공개 입구로 방 · Peer · 배정표 · 발행 스트림을 짓는다. 줄 목록과 표가 같은지 보는 불변식(`breaks`) · 제품 소스를 줄로 읽는 감시 도우미를 함께 둔다. 시험 파일마다 따로 짓는 바이너리라 설치는 파일마다 한 번이다. 미디어 층을 띄우는 파일은 시뮬캐스트 받침(`media_up` · `sim_publisher` · `sim_viewer` · `ingest` · `pkt_of`)으로 발행 수신(`on_rtp`) · 내려 보내기(`send_down`)를 실제로 돌린다 — 미디어 층은 프로세스에 하나라 띄우는 시험은 그것을 쓰는 시험만 모은 파일에 둔다.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -422,4 +422,131 @@ pub fn rtp_body(out: &[u8]) -> &[u8] {
         at += 4 + 4 * u16::from_be_bytes([out[at + 2], out[at + 3]]) as usize;
     }
     &out[at..]
+}
+
+static MEDIA_UP: std::sync::Once = std::sync::Once::new();
+
+pub fn media_up() -> &'static Arc<oxsfud::fwd::rt::Media> {
+    MEDIA_UP.call_once(|| {
+        let at = "127.0.0.1:0".parse().expect("addr");
+        oxsfud::fwd::rt::start(oxsfud::fwd::rt::StartCfg { bind: at, advertised: at, tcp_port: None, workers: 1, queue_limit: oxsfud::fwd::rt::DEFAULT_QUEUE_PACKETS }).expect("media");
+    });
+    oxsfud::fwd::rt::media().expect("stand check — the media layer is up")
+}
+
+pub fn srtp_ctx() -> webrtc_srtp::context::Context {
+    let profile = webrtc_srtp::protection_profile::ProtectionProfile::Aes128CmHmacSha1_80;
+    webrtc_srtp::context::Context::new(&[7u8; 16], &[9u8; 14], profile, None, None).expect("srtp context")
+}
+
+pub fn sending_to(tr: &Transport, to: std::net::SocketAddr) {
+    let key = oxsfud::link::PathKey::Udp(to);
+    tr.touch_pair(key, oxsfud::fwd::rt::steady_ms());
+    tr.set_path(key);
+    tr.srtp_tx.lock().expect("srtp").replace(srtp_ctx());
+    tr.ready.store(true, Ordering::Release);
+}
+
+pub fn sending(tr: &Transport) {
+    sending_to(tr, "127.0.0.1:9".parse().expect("addr"));
+}
+
+pub struct SimPub {
+    pub p: Sub,
+    pub st: Arc<PubStream>,
+    pub layers: Vec<Arc<PubTrack>>,
+    seq: AtomicU64,
+}
+
+pub fn sim_publisher(r: &Room, name: &str) -> SimPub {
+    let s = sfu();
+    let p = subscriber(&tag(name));
+    enter(&p.p, r);
+    oxsfud::aff::set_pub_room(&p.p, Some(&r.id));
+    let n = NEXT.fetch_add(1, Ordering::Relaxed) as u32;
+    let st = PubStream::new(StreamInit {
+        track_id: tag(&format!("{name}-v")),
+        user: p.p.user.clone(),
+        session: p.p.session.clone(),
+        kind: Kind::Video,
+        mid: n.to_string(),
+        pt: 96,
+        rtx_pt: Some(97),
+        codec: Some("VP8".into()),
+        fmtp: None,
+        source: None,
+        simulcast: true,
+        duplex: Duplex::Full,
+        room: r.id.clone(),
+        ssrc: 0,
+        rtx_ssrc: None,
+    });
+    s.tracks.lock().expect("tracks").insert(st.track_id.clone(), st.clone());
+    s.pubs.ctx(&p.p.user).streams.lock().expect("streams").insert(st.track_id.clone(), st.clone());
+    let layers: Vec<Arc<PubTrack>> = (0..=oxsfud::fwd::LAYER_TOP)
+        .map(|rid| {
+            let t = PubTrack::new(st.clone(), 0x0c00_0000 + n * 4 + rid as u32, None, Some(rid), &p.p.publish);
+            oxsfud::r#pub::index_add(&p.p.publish, &t);
+            t
+        })
+        .collect();
+    st.tracks.lock().expect("tracks").extend(layers.iter().cloned());
+    list(&st, true);
+    SimPub { p, st, layers, seq: AtomicU64::new(1) }
+}
+
+pub fn vp8_rtp(ssrc: u32, seq: u16, tid: u8, key: bool, len: usize) -> bytes::Bytes {
+    let ts = seq as u32 * 3_000;
+    let mut d = vec![0x80, 96, (seq >> 8) as u8, seq as u8];
+    d.extend_from_slice(&ts.to_be_bytes());
+    d.extend_from_slice(&ssrc.to_be_bytes());
+    d.extend_from_slice(&[0x90, 0xe0, 0x80 | ((seq >> 8) as u8 & 0x7f), seq as u8, 0, (tid << 6) | 0x20, if key { 0x00 } else { 0x01 }]);
+    d.resize(len.max(d.len()), 0);
+    bytes::Bytes::from(d)
+}
+
+pub fn ingest(sp: &SimPub, rid: u8, tid: u8, key: bool, len: usize) -> bytes::Bytes {
+    let w = media_up().workers[0].clone();
+    let seq = sp.seq.fetch_add(1, Ordering::Relaxed) as u16;
+    let plain = vp8_rtp(sp.layers[rid as usize].ssrc, seq, tid, key, len);
+    oxsfud::fwd::on_rtp(&w, &sp.p.p.publish, plain.clone(), oxsfud::fwd::rt::mono_us());
+    plain
+}
+
+pub fn pkt_of(t: &Arc<PubTrack>, plain: &bytes::Bytes) -> oxsfud::fwd::Pkt {
+    let rtp = oxsfud::fwd::parse_rtp(plain).expect("rtp");
+    let (hlen, seq, ts, marker) = (rtp.hlen, rtp.seq, rtp.ts, rtp.marker);
+    let payload = &plain[hlen..];
+    oxsfud::fwd::Pkt {
+        data: plain.clone(),
+        hlen,
+        seq,
+        ts,
+        marker,
+        audio_level: None,
+        src_key: t.src_key,
+        covers: 1,
+        at_us: oxsfud::fwd::rt::mono_us(),
+        keyframe: oxsfud::trk::is_keyframe("VP8", payload),
+        transit: false,
+        track: Some(t.clone()),
+        ep: 0,
+        pic: oxsfud::fwd::core::vp8_pic(payload),
+        tl: oxsfud::sim::temporal::vp8_tl(payload),
+    }
+}
+
+pub fn sim_viewer(r: &Room, st: &PubStream, name: &str) -> (Sub, Arc<DownRow>) {
+    media_up();
+    let v = subscriber(&tag(name));
+    enter(&v.p, r);
+    ops::media::resync_peer(&v.p, false);
+    let row = row_of(&v.t, Kind::Video, &st.track_id);
+    assert!(
+        wait_until(|| row.rev() > 0 && row.applied.load(Ordering::Acquire) == row.rev()),
+        "stand check — the media worker applied the row command (since {} · applied {})",
+        row.rev(),
+        row.applied.load(Ordering::Acquire)
+    );
+    (v, row)
 }

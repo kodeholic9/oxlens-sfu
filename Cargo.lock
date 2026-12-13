@@ -80,6 +80,7 @@ dependencies = [
  "oxsfud",
  "oxsig",
  "tokio",
+ "webrtc-srtp",
 ]
 
 [[package]]

@@ -884,23 +884,6 @@ fn t56_audit_kept_generation_owners() {
 }
 
 #[test]
-fn t57_layer_matching_sees_only_packets_with_a_send_path() {
-    let src = product_lines();
-    let admits: Vec<&Src> = src.iter().filter(|l| l.text.contains("sim::admit(")).collect();
-    let callers: Vec<String> = admits.iter().map(|l| at(l)).collect();
-    assert!(
-        admits.len() == 1 && admits[0].file == "fwd/mod.rs" && admits[0].func == "send_down",
-        "정:RULE-FWD-STEPS layer matching is called once, inside send_down: {callers:?}"
-    );
-    let path = src.iter().find(|l| l.file == "fwd/mod.rs" && l.func == "send_down" && l.text.contains("send_ok(")).map(|l| l.line);
-    assert!(
-        matches!(path, Some(p) if p < admits[0].line),
-        "정:RULE-FWD-STEPS S-sym-RULE-FWD-STEPS-4① FWD.model.AdmitAfterPath layer matching (adopt · keyframe commit · retry PLI) runs after the send path check — before it, a joiner whose READY beats the nomination spends the PLI window and loses the keyframe: send_ok at {path:?} · admit at {}",
-        admits[0].line
-    );
-}
-
-#[test]
 fn the_media_server_never_issues_quota_exceeded() {
     let lines = product_lines();
     assert!(lines.len() > 1_000, "stand check — the product sources were read ({})", lines.len());

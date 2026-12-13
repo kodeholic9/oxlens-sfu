@@ -1,16 +1,19 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.12 · 연:RULE-DOC-COND-INDEX · 연:RULE-LINK-SDP-SUB-MLINE · 연:RULE-LINK-EGRESS-REWRITE · 정:IMPL-SUB-SUBSCRIBER-TABLE · model: claude-opus-5-5
-//! 1층 제어 층 · 소스 가드 · 동작 — 하향은 구독자 표로 다시 짓는다(클라 연동 갈래에서 넘겨받은 연동규격서 색인 행): 구독 줄의 PT 는 그 구독자가 협상한 값이라 발행 PT 와 다를 수 있고 · 헤더 확장 번호(mid · abs-send-time · transport-cc)는 구독자 번호 · mid 확장 값은 구독 줄의 `mid`(발행자 m-line 번호가 아니다) · 발행자 확장 영역은 옮기지 않는다(context 202611/20261124b).
+//! 1층 제어 층 · 동작 — 하향은 구독자 표로 다시 짓는다(클라 연동 갈래에서 넘겨받은 연동규격서 색인 행): 구독 줄의 PT 는 그 구독자가 협상한 값이라 발행 PT 와 다를 수 있고 · 헤더 확장 번호(mid · abs-send-time · transport-cc)는 구독자 번호 · mid 확장 값은 구독 줄의 `mid`(발행자 m-line 번호가 아니다) · 발행자 확장 영역은 옮기지 않는다 · RTCP 길에서 짓는 패킷(재전송 · 패딩 — `send_built`)도 줄의 mid 를 싣는다(선에 나간 패킷을 받아 풀어 본다)(context 202611/20261124b · 202612/20261210c E1 (다)).
 
 mod support;
 
+use std::net::UdpSocket;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use common::envelope::CallKind;
 use oxsfud::fwd::rt::{self, StartCfg};
 use oxsfud::ops::handle::Ctx;
 use oxsfud::ops::{self};
 use oxsfud::room::Room;
+use oxsfud::rtcp::{Built, send_built};
 use oxsfud::sub::ext::{ExtInput, build};
 use oxsfud::sub::{URI_ABS_SEND_TIME, URI_AUDIO_LEVEL, URI_MID, URI_TWCC};
 use oxsig::msg::{Duplex, ExtMap, Kind, PcMode};
@@ -94,9 +97,25 @@ fn the_downlink_is_rebuilt_on_the_subscribers_own_pt_and_numbers() {
         build(&ext, &ExtInput { mid: row.mid.as_bytes(), audio_level: None, t_us, twcc_seq: twcc }, &mut again);
         assert_eq!(ext_value(&again, 3).as_deref(), Some(row.mid.as_bytes()), "C-cond-RULE-DOC-COND-INDEX-13② every downlink packet carries the m-line's mid (not only the first ones)");
     }
-    let lines = product_lines();
-    let inputs: Vec<String> = lines.iter().filter(|l| l.text.contains("ExtInput {")).map(|l| format!("{} {}", at(l), l.text.trim())).collect();
-    assert!(inputs.len() >= 2 && inputs.iter().all(|x| x.contains("mid: row.mid.as_bytes()")), "C-cond-RULE-DOC-COND-INDEX-13② every place that writes a downlink extension takes the mid from the row (media and RTCP-path packets): {inputs:?}");
+    let wire = UdpSocket::bind("127.0.0.1:0").expect("udp");
+    wire.set_read_timeout(Some(Duration::from_millis(1_500))).expect("timeout");
+    sending_to(&row.conn, wire.local_addr().expect("addr"));
+    let m = rt::media().expect("media");
+    let mut rx = srtp_ctx();
+    let rtx_ssrc = row.rtx_ssrc.expect("stand check — the video row has a repair SSRC");
+    for (seq, padding) in [(1u16, false), (2, true)] {
+        let payload = [0u8, 7, 1, 2, 3, 4, 5, 6];
+        let b = Built { pt: row.rtx_pt.load(std::sync::atomic::Ordering::Acquire), seq, ts: 9_000, ssrc: rtx_ssrc, csrc: None, marker: false, payload: &payload, padding, cluster: 0 };
+        assert!(send_built(&m.workers[0], m, &row, b).is_some(), "stand check — the built packet went out (padding {padding})");
+        let mut buf = [0u8; 1_500];
+        let (n, _) = wire.recv_from(&mut buf).expect("stand check — the built packet reached the wire");
+        let plain = rx.decrypt_rtp(&buf[..n]).expect("stand check — the wire packet decrypts");
+        assert_eq!(
+            rtp_ext(&plain, 3),
+            Some(row.mid.as_bytes().to_vec()),
+            "C-cond-RULE-DOC-COND-INDEX-13② an RTCP-path packet on the wire (retransmission · padding {padding}) carries the row's mid like media"
+        );
+    }
     let (_, out) = egress_of(&row);
     assert_eq!(out[1] & 0x7f, pt, "C-cond-RULE-DOC-COND-INDEX-12① the egress PT is the subscriber row's");
     assert_eq!(rtp_ext(&out, 3), Some(row.mid.as_bytes().to_vec()), "C-cond-RULE-DOC-COND-INDEX-12②③ the egress builds the extension from the row's table and mid");
