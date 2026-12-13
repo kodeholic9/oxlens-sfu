@@ -16,14 +16,18 @@ fn who(u: &str) -> Option<Arc<String>> {
 }
 
 #[test]
-fn slot_packet_admitted_before_release_is_dropped_when_applied_after_it() {
+fn slot_packet_admitted_before_release_is_sent_when_only_the_release_came_between() {
     let fan = SlotFan::new(true);
     fan.bind(who("a"), 1);
     let ep = fan.admit("a").expect("speaker passes the gate").id;
     assert!(fan.live(ep), "정:RULE-FWD-MEDIA-WORKERS packet of the current episode is sent");
     fan.release();
     assert!(fan.admit("a").is_none(), "정:IMPL-FLR-MEDIA-BIND released speaker does not pass the gate");
-    assert!(!fan.live(ep), "정:RULE-FWD-MEDIA-WORKERS S-sym-IMPL-FLR-MEDIA-BIND-7① packet admitted before release is not sent when applied after it");
+    assert!(fan.live(ep), "정:RULE-FWD-MEDIA-WORKERS S-sym-IMPL-FLR-MEDIA-BIND-7① S-sym-RULE-FWD-MEDIA-WORKERS-21 packet admitted before release is sent when only the release came between — the tail frame is kept");
+    fan.bind(who("b"), 2);
+    assert!(!fan.live(ep), "정:RULE-FWD-MEDIA-WORKERS S-sym-IMPL-FLR-MEDIA-BIND-7① S-sym-RULE-FWD-MEDIA-WORKERS-21 once a new speaker is bound after the release the old tail is not sent");
+    fan.release();
+    assert!(!fan.live(ep), "정:RULE-FWD-MEDIA-WORKERS S-sym-IMPL-FLR-MEDIA-BIND-7① an older episode stays stale after later releases");
 }
 
 #[test]

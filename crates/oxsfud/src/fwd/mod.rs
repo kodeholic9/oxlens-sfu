@@ -276,7 +276,8 @@ impl SlotFan {
     }
 
     pub fn live(&self, episode: u64) -> bool {
-        self.ep.load().id == episode
+        let cur = self.ep.load();
+        cur.id == episode || (cur.speaker.is_none() && cur.id == episode + 1)
     }
 }
 
