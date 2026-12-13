@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:RULE-CHAT-KIND · 연:RULE-CHAT-EXT · 정:RULE-CHAT-GATEWAY-MODULE ·정:IMPL-CHAT-STORE · 정:IMPL-CHAT-FANOUT · 정:IMPL-CHAT-FILTER · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:IMPL-CHAT-TALK · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-TALK · 연:CHAT.op.MESSAGE · 연:CHAT.op.SPACE_HISTORY · 연:CHAT.op.SPACE_LIST · 연:CHAT.op.SPACE_VIEW · 연:CHAT.op.CATCHUP · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-CONTENT · 연:RULE-CHAT-RECV · 연:RULE-CHAT-DISABLED · 연:RULE-CHAT-LIVE-SOCKET-LOSS · 연:RULE-CHAT-CATCHUP · model: claude-opus-5-5
-//! 채팅 — 게이트웨이 안 모듈 · op 다섯 · 발언 기록(node 안 요청 `talk` — 같은 저장 길목 · 보낸 세션 없음) · 저장이 낸 `{멤버 판, 보낸 세션, 메시지}` 를 다른 node 에 뿌린다(실패 수를 돌려주고 다시 안 보낸다) · 공간마다 멤버 캐시로 `명단(t_M)` 을 낸다 · 받은 ACK 는 줄(멤버 · 3rd — 따로 둔 상한)에 넣기만 하고 지우는 스레드 하나가 줄마다 모아 한 트랜잭션에 지운다 · 3rd 몫이 ACK 아닌 끝이면 시도 수를 올리고 상한에서 지운 것을 돌려준다(세는 것은 부른 쪽) · 보관 기간을 넘긴 미전송 기록을 지운다. 세션은 모른다 — 세션이 이 모듈을 부른다.
+// spec: v1.6 · 연:RULE-CHAT-KIND · 연:RULE-CHAT-EXT · 정:RULE-CHAT-GATEWAY-MODULE ·정:IMPL-CHAT-STORE · 정:IMPL-CHAT-FANOUT · 정:IMPL-CHAT-FILTER · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:IMPL-CHAT-TALK · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-TALK · 연:CHAT.op.MESSAGE · 연:CHAT.op.SPACE_HISTORY · 연:CHAT.op.SPACE_LIST · 연:CHAT.op.SPACE_VIEW · 연:CHAT.op.CATCHUP · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-CONTENT · 연:RULE-CHAT-RECV · 연:RULE-CHAT-DISABLED · 연:RULE-CHAT-LIVE-SOCKET-LOSS · 연:RULE-CHAT-CATCHUP · 연:RULE-CHAT-SPACE-ADMIN · 연:RULE-CHAT-SPACE-CREATE · 연:RULE-CHAT-ADD-MEMBER · 연:RULE-CHAT-REMOVE-MEMBER · 정:IMPL-CHAT-MEMBERSHIP · model: claude-opus-5-5
+//! 채팅 — 게이트웨이 안 모듈 · op 다섯 · 발언 기록(node 안 요청 `talk` — 같은 저장 길목 · 보낸 세션 없음) · 저장이 낸 `{멤버 판, 보낸 세션, 메시지}` 를 다른 node 에 뿌린다(실패 수를 돌려주고 다시 안 보낸다) · 공간마다 멤버 캐시로 `명단(t_M)` 을 낸다 · 받은 ACK 는 줄(멤버 · 3rd — 따로 둔 상한)에 넣기만 하고 지우는 스레드 하나가 줄마다 모아 한 트랜잭션에 지운다 · 3rd 몫이 ACK 아닌 끝이면 시도 수를 올리고 상한에서 지운 것을 돌려준다(세는 것은 부른 쪽) · 보관 기간을 넘긴 미전송 기록을 지운다 · 공간 관리(게이트웨이 HTTP 셋이 부른다 — 만들기 · 넣기 · 빼기 멱등 · 빠진 사람도 받을 사람으로 묶음에 싣는다). 세션은 모른다 — 세션이 이 모듈을 부른다.
 
 pub mod acks;
 pub mod ext;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use oxsig::msg::{CatchupReq, ChatKind, ChatMessage, MessageRes, SpaceHistoryRes, SpaceListRes, SpaceViewRes};
+use oxsig::msg::{CatchupReq, ChatKind, ChatMessage, CreateSpaceReq, CreateSpaceRes, MessageRes, SpaceHistoryRes, SpaceListRes, SpaceViewRes};
 use oxsig::{Code, Failure, Op};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +62,8 @@ pub struct Deliver {
     pub message: ChatMessage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ext: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 pub struct Answer {
@@ -101,7 +103,44 @@ impl Chat {
     }
 
     pub async fn recipients(&self, d: &Deliver) -> Result<Vec<String>, Code> {
-        self.roster_at_least(&d.message.space_id, d.ver).await.map(|r| r.at(d.message.t))
+        let mut users = self.roster_at_least(&d.message.space_id, d.ver).await.map(|r| r.at(d.message.t))?;
+        users.extend(d.also.iter().cloned());
+        users.sort();
+        users.dedup();
+        Ok(users)
+    }
+
+    pub async fn open_space(&self, by: &str, req: CreateSpaceReq) -> Result<(CreateSpaceRes, Vec<Deliver>), Code> {
+        let mut members = req.members.unwrap_or_default();
+        members.sort();
+        members.dedup();
+        let (st, space, vis, by) = (self.store.clone(), req.space_id.clone(), req.visibility, by.to_string());
+        let (visibility, joined) = blocking(move || {
+            let v = st.create_space(&space, vis)?;
+            let mut out = Vec::new();
+            for u in &members {
+                if let Some(j) = st.join(&space, u, Some(&by), None)? {
+                    out.push(j);
+                }
+            }
+            Ok((v, out))
+        })
+        .await?;
+        let delivers = joined.into_iter().map(|(message, ver, ext)| Deliver { ver, sid: String::new(), message, ext, also: Vec::new() }).collect();
+        Ok((CreateSpaceRes { space_id: req.space_id, visibility }, delivers))
+    }
+
+    pub async fn set_member(&self, by: &str, space: &str, user: &str, member: bool) -> Result<Option<Deliver>, Code> {
+        let (st, space, user, by) = (self.store.clone(), space.to_string(), user.to_string(), by.to_string());
+        blocking(move || match member {
+            true => Ok(st.join(&space, &user, Some(&by), None)?.map(|(message, ver, ext)| Deliver { ver, sid: String::new(), message, ext, also: Vec::new() })),
+            false => match st.leave(&space, &user, Some(&by), None) {
+                Ok((message, ver, ext)) => Ok(Some(Deliver { ver, sid: String::new(), message, ext, also: vec![user.clone()] })),
+                Err(Code::NotSpaceMember) => Ok(None),
+                Err(c) => Err(c),
+            },
+        })
+        .await
     }
 
     pub async fn handle(&self, user: &str, sid: &str, op: Op, body: Value, raw: usize) -> Result<Answer, Failure> {
@@ -122,7 +161,7 @@ impl Chat {
                 let st = self.store.clone();
                 let sent = blocking(move || st.post(&user, &space, &msg_id, &out, None)).await.map_err(Code::failure)?;
                 let (msg, deliver) = match sent {
-                    Sent::Fresh { msg, ver, ext } => (msg.clone(), Some(Deliver { ver, sid: sid.to_string(), message: msg, ext })),
+                    Sent::Fresh { msg, ver, ext } => (msg.clone(), Some(Deliver { ver, sid: sid.to_string(), message: msg, ext, also: Vec::new() })),
                     Sent::Again { msg } => (msg, None),
                 };
                 Ok(Answer { body: json(&MessageRes { t: msg.t })?, deliver, catchup: None })
@@ -175,7 +214,7 @@ impl Chat {
         let st = self.store.clone();
         let sent = blocking(move || st.talk(&r, None)).await?;
         Ok(match sent {
-            Sent::Fresh { msg, ver, ext } => (msg.t, Some(Deliver { ver, sid: String::new(), message: msg, ext })),
+            Sent::Fresh { msg, ver, ext } => (msg.t, Some(Deliver { ver, sid: String::new(), message: msg, ext, also: Vec::new() })),
             Sent::Again { msg } => (msg.t, None),
         })
     }

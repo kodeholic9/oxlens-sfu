@@ -891,7 +891,7 @@ async fn catchup_run(s: Arc<Session>, chat: Arc<crate::chat::Chat>, req: oxsig::
     }
 }
 
-async fn chat_fanout(ctx: &Arc<Ctx>, chat: &Arc<crate::chat::Chat>, d: crate::chat::Deliver) {
+pub(crate) async fn chat_fanout(ctx: &Arc<Ctx>, chat: &Arc<crate::chat::Chat>, d: crate::chat::Deliver) {
     for key in &d.ext {
         let (ctx, chat, key, msg) = (ctx.clone(), chat.clone(), key.clone(), d.message.clone());
         tokio::spawn(async move { ext_fanout(&ctx, &chat, &key, msg).await });

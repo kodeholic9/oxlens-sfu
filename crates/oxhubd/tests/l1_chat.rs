@@ -532,13 +532,13 @@ all_forms!(undelivered_is_written_with_the_message_and_cleared_by_ack |db| {
 all_forms!(member_change_is_a_message |db| {
     let s = store(db, Visibility::Shared);
     join(&s, "S", "a", 1);
-    let (m, _) = s.join("S", "b", Some(SYS), Some(5)).expect("add").expect("new member");
+    let (m, _, _) = s.join("S", "b", Some(SYS), Some(5)).expect("add").expect("new member");
     assert_eq!((m.kind, m.user_id.as_str(), m.target.as_deref(), m.content.as_str(), m.t), (Some(ChatKind::Add), SYS, Some("b"), "", 5));
     assert!(m.msg_id.starts_with(SYS_HASH) && m.msg_id.len() == 36, "연:RULE-CHAT-MSG-ID — the server's own msg_id {}", m.msg_id);
     assert!(s.pending("b").expect("b").contains(&m.msg_id), "연:RULE-CHAT-MEMBER-NOTICE — the added member gets its add message");
-    let (l, _) = s.leave("S", "a", None, Some(9)).expect("leave");
+    let (l, _, _) = s.leave("S", "a", None, Some(9)).expect("leave");
     assert_eq!((l.kind, l.user_id.as_str(), l.target.as_deref()), (Some(ChatKind::Leave), "a", None));
-    assert!(!s.pending("a").expect("a").contains(&l.msg_id), "the one who left is not a member at that t");
+    assert!(s.pending("a").expect("a").contains(&l.msg_id), "연:RULE-CHAT-MEMBER-NOTICE 「나감 · 뺌은 빠진 그 사람에게도 간다」 — not a member at that t, yet the one who left gets that one message");
     assert!(s.pending("b").expect("b").contains(&l.msg_id));
     assert_eq!(s.list("b").expect("list")[0].total, 0, "member change messages are not counted");
 });
@@ -571,7 +571,8 @@ all_forms!(catchup_merges_records_and_since_in_t_order |db| {
     assert_eq!(one.len(), 1, "CP-OP-MESSAGES① — a message over the byte cap goes alone");
     s.leave("S", "b", None, Some(400)).expect("leave S");
     let page = s.catchup("b", None, Some(0), &Cursor::default(), 100, 1 << 20).expect("since after leaving");
-    assert!(page.iter().filter(|m| m.space_id == "S").all(|m| m.msg_id == id(0)), "a space left is not read by t — only its records come");
+    assert!(page.iter().filter(|m| m.space_id == "S").all(|m| m.msg_id == id(0) || m.kind == Some(ChatKind::Leave)), "a space left is not read by t — only its records come(the posts left unacked · the leave itself — 연:RULE-CHAT-MEMBER-NOTICE)");
+    assert!(page.iter().any(|m| m.space_id == "S" && m.kind == Some(ChatKind::Leave) && m.user_id == "b"), "연:RULE-CHAT-MEMBER-NOTICE — the leave reaches the one who left");
 });
 
 shared_forms!(two_stores_on_one_file_count_every_message |db| {

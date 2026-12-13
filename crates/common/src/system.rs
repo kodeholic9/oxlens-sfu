@@ -137,23 +137,7 @@ impl DataSection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-pub enum Visibility {
-    #[default]
-    #[serde(rename = "shared")]
-    Shared,
-    #[serde(rename = "joined")]
-    Joined,
-}
-
-impl Visibility {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Visibility::Shared => "shared",
-            Visibility::Joined => "joined",
-        }
-    }
-}
+pub use oxsig::msg::Visibility;
 
 pub const DB_POOL_DEFAULT: usize = 16;
 

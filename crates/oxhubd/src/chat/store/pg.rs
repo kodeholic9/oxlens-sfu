@@ -235,6 +235,17 @@ async fn insert_msg(c: &impl GenericClient, m: &ChatMessage) -> Result<bool, Cod
     Ok(made == 1)
 }
 
+async fn record_one(c: &impl GenericClient, m: &ChatMessage, user: &str) -> Result<(), Code> {
+    let t = n(m.t);
+    exec(
+        c,
+        "INSERT INTO undelivered (user_id, msg_id, space_id, t) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        &[&user, &m.msg_id, &m.space_id, &t],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn record(c: &impl GenericClient, m: &ChatMessage, exclude: &str) -> Result<(), Code> {
     let t = n(m.t);
     exec(
@@ -411,16 +422,20 @@ impl Pg {
         self.call(self.conn())
     }
 
-    pub(super) fn create_space(&self, space: &str, vis: Option<Visibility>) -> Result<(), Code> {
+    pub(super) fn create_space(&self, space: &str, vis: Option<Visibility>, default_vis: Visibility) -> Result<Visibility, Code> {
         let (conn, space, vis) = (self.conn(), space.to_string(), vis.map(|v| v.as_str().to_string()));
         self.call(async move {
             let c = conn.await?;
             exec(&c,"INSERT INTO spaces (space_id, visibility) VALUES ($1, $2) ON CONFLICT DO NOTHING", &[&space, &vis]).await?;
-            Ok(())
+            let Some(row) = one(&c, "SELECT visibility FROM spaces WHERE space_id = $1", &[&space]).await? else {
+                return Err(Code::SpaceNotFound);
+            };
+            let own: Option<String> = get(&row, 0)?;
+            Ok(super::vis_of(own.as_deref(), default_vis))
         })
     }
 
-    pub(super) fn join(&self, subs: Arc<ExtSubs>, space: &str, user: &str, by: Option<&str>, at: Option<u64>, default_vis: Visibility) -> Result<Option<(ChatMessage, u64)>, Code> {
+    pub(super) fn join(&self, subs: Arc<ExtSubs>, space: &str, user: &str, by: Option<&str>, at: Option<u64>, default_vis: Visibility) -> Result<Option<(ChatMessage, u64, Vec<String>)>, Code> {
         let (conn, space, user, actor) = (self.conn(), space.to_string(), user.to_string(), by.unwrap_or(user).to_string());
         self.call(async move {
             let mut c = conn.await?;
@@ -440,14 +455,14 @@ impl Pg {
             let msg = member_msg(&space, &actor, &user, t, true);
             insert_msg(&tx, &msg).await?;
             record(&tx, &msg, "").await?;
-            let _ = ext_record(&tx, &subs, &msg, None).await?;
+            let ext = ext_record(&tx, &subs, &msg, None).await?;
             exec(&tx, "UPDATE spaces SET ver = ver + 1, last_t = GREATEST(COALESCE(last_t, $2), $2) WHERE space_id = $1", &[&space, &tn]).await?;
             pg(tx.commit().await)?;
-            Ok(Some((msg, u(ver) + 1)))
+            Ok(Some((msg, u(ver) + 1, ext)))
         })
     }
 
-    pub(super) fn leave(&self, subs: Arc<ExtSubs>, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<(ChatMessage, u64), Code> {
+    pub(super) fn leave(&self, subs: Arc<ExtSubs>, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<(ChatMessage, u64, Vec<String>), Code> {
         let (conn, space, user, actor) = (self.conn(), space.to_string(), user.to_string(), by.unwrap_or(user).to_string());
         self.call(async move {
             let mut c = conn.await?;
@@ -465,10 +480,11 @@ impl Pg {
             let msg = member_msg(&space, &actor, &user, t, false);
             insert_msg(&tx, &msg).await?;
             record(&tx, &msg, "").await?;
-            let _ = ext_record(&tx, &subs, &msg, None).await?;
+            record_one(&tx, &msg, &user).await?;
+            let ext = ext_record(&tx, &subs, &msg, None).await?;
             exec(&tx, "UPDATE spaces SET ver = ver + 1, last_t = GREATEST(COALESCE(last_t, $2), $2) WHERE space_id = $1", &[&space, &tn]).await?;
             pg(tx.commit().await)?;
-            Ok((msg, u(ver) + 1))
+            Ok((msg, u(ver) + 1, ext))
         })
     }
 

@@ -578,6 +578,22 @@ fn ext_record(tx: &Transaction, subs: &ExtSubs, m: &ChatMessage, orig: Option<&s
     Ok(keys)
 }
 
+fn record_one(tx: &Transaction, m: &ChatMessage, user: &str) -> Result<(), Code> {
+    db(tx.execute(
+        "INSERT OR IGNORE INTO undelivered (user_id, msg_id, space_id, t) VALUES (?1, ?2, ?3, ?4)",
+        params![user, m.msg_id, m.space_id, n(m.t)],
+    ))?;
+    Ok(())
+}
+
+pub(crate) fn vis_of(own: Option<&str>, default_vis: Visibility) -> Visibility {
+    match own {
+        Some("joined") => Visibility::Joined,
+        Some("shared") => Visibility::Shared,
+        _ => default_vis,
+    }
+}
+
 fn record(tx: &Transaction, m: &ChatMessage, exclude: &str) -> Result<(), Code> {
     db(tx.execute(
         "INSERT OR IGNORE INTO undelivered (user_id, msg_id, space_id, t)
@@ -656,20 +672,22 @@ impl Store {
         f(&mut g)
     }
 
-    pub fn create_space(&self, space: &str, vis: Option<Visibility>) -> Result<(), Code> {
+    pub fn create_space(&self, space: &str, vis: Option<Visibility>) -> Result<Visibility, Code> {
+        let default_vis = self.default_vis;
         if let Form::Pg(p) = &self.form {
-            return p.create_space(space, vis);
+            return p.create_space(space, vis, default_vis);
         }
         self.with(|c| {
             db(c.execute(
                 "INSERT OR IGNORE INTO spaces (space_id, visibility) VALUES (?1, ?2)",
                 params![space, vis.map(|v| v.as_str())],
             ))?;
-            Ok(())
+            let own = db(c.query_row("SELECT visibility FROM spaces WHERE space_id = ?1", params![space], |r| r.get::<_, Option<String>>(0)))?;
+            Ok(vis_of(own.as_deref(), default_vis))
         })
     }
 
-    pub fn join(&self, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<Option<(ChatMessage, u64)>, Code> {
+    pub fn join(&self, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<Option<(ChatMessage, u64, Vec<String>)>, Code> {
         let default_vis = self.default_vis;
         if let Form::Pg(p) = &self.form {
             return p.join(self.subs.clone(), space, user, by, at, default_vis);
@@ -690,14 +708,14 @@ impl Store {
             let msg = member_msg(space, by.unwrap_or(user), user, t, true);
             insert_msg(&tx, &msg)?;
             record(&tx, &msg, "")?;
-            let _ = ext_record(&tx, &self.subs, &msg, None)?;
+            let ext = ext_record(&tx, &self.subs, &msg, None)?;
             db(tx.execute("UPDATE spaces SET ver = ver + 1, last_t = MAX(COALESCE(last_t, ?2), ?2) WHERE space_id = ?1", params![space, n(t)]))?;
             db(tx.commit())?;
-            Ok(Some((msg, ver + 1)))
+            Ok(Some((msg, ver + 1, ext)))
         })
     }
 
-    pub fn leave(&self, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<(ChatMessage, u64), Code> {
+    pub fn leave(&self, space: &str, user: &str, by: Option<&str>, at: Option<u64>) -> Result<(ChatMessage, u64, Vec<String>), Code> {
         if let Form::Pg(p) = &self.form {
             return p.leave(self.subs.clone(), space, user, by, at);
         }
@@ -715,10 +733,11 @@ impl Store {
             let msg = member_msg(space, by.unwrap_or(user), user, t, false);
             insert_msg(&tx, &msg)?;
             record(&tx, &msg, "")?;
-            let _ = ext_record(&tx, &self.subs, &msg, None)?;
+            record_one(&tx, &msg, user)?;
+            let ext = ext_record(&tx, &self.subs, &msg, None)?;
             db(tx.execute("UPDATE spaces SET ver = ver + 1, last_t = MAX(COALESCE(last_t, ?2), ?2) WHERE space_id = ?1", params![space, n(t)]))?;
             db(tx.commit())?;
-            Ok((msg, ver + 1))
+            Ok((msg, ver + 1, ext))
         })
     }
 

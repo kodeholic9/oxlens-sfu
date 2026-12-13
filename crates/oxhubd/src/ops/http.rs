@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.BOT_PROBE · 운영:RULE-READ-BOT-DIAG · model: claude-opus-5-5
+// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.BOT_PROBE · 운영:RULE-READ-BOT-DIAG · 연:CHAT.http.CREATE_SPACE · 연:CHAT.http.ADD_MEMBER · 연:CHAT.http.REMOVE_MEMBER · 연:RULE-CHAT-SPACE-ADMIN · model: claude-opus-5-5
 //! HTTP 표면 — `{base}/ws` · `{base}/auth/token` · `{base}/rooms` 셋(CORS) · `{base}/rec/{space_id}/{file}`(녹취 내려받기 — Bearer · 멤버 · 보이기 시작점 · `Range`) · `/healthz` · `/admin`(루트에만 — `{base}` 밑에 두지 않는다 · 운영 토큰 또는 loopback) · HTTP 상태 번호는 일반 사상 하나.
 
 use std::net::SocketAddr;
@@ -102,7 +102,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/:room", any(room))
         .route("/rooms/:room/bot", any(bot_command))
         .route("/rooms/:room/probe/:user", any(bot_probe))
-        .route("/rec/:space/:file", any(rec_file));
+        .route("/rec/:space/:file", any(rec_file))
+        .route("/spaces", any(spaces))
+        .route("/spaces/:space/members", any(space_members))
+        .route("/spaces/:space/members/:user", any(space_member));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
     r.layer(axum::middleware::map_response_with_state(hub.clone(), count_failed)).with_state(hub)
 }
@@ -163,7 +166,7 @@ fn cors(hub: &Hub, headers: &HeaderMap, mut r: Response) -> Response {
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
     }
     h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type, x-oxlens-session"));
-    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, DELETE, OPTIONS"));
     h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
     r
 }
@@ -197,6 +200,115 @@ async fn who(hub: &Hub, headers: &HeaderMap) -> Result<Who, Failure> {
     }
     let tok = bearer.ok_or_else(|| Code::TokenInvalid.failure())?;
     hub.ses.accounts.verify_user(tok).map(|id| Who::Bearer(id.user_id)).map_err(|c| c.failure())
+}
+
+impl Who {
+    fn user(self) -> String {
+        match self {
+            Who::Bearer(u) | Who::Session(u) => u,
+        }
+    }
+}
+
+fn space_fail(c: Code) -> Response {
+    match c {
+        Code::SpaceNotFound => fail_status(404, c.failure()),
+        _ => fail(c.failure()),
+    }
+}
+
+fn space_shape(space: &str, users: &[&str]) -> Result<(), Failure> {
+    let space_ok = !space.is_empty() && crate::room::room_id_fault(space).is_ok();
+    match space_ok && users.iter().all(|u| common::keyspace::valid_piece(u)) {
+        true => Ok(()),
+        false => Err(Code::InvalidPayload.failure()),
+    }
+}
+
+fn body_of<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(body).map_err(|e| match e.to_string().contains("missing field") {
+        true => Code::MissingField.failure(),
+        false => Code::InvalidPayload.failure(),
+    })
+}
+
+fn spread(hub: &Hub, chat: &Arc<crate::chat::Chat>, delivers: Vec<crate::chat::Deliver>) {
+    for d in delivers {
+        let (ctx, chat) = (hub.ses.clone(), chat.clone());
+        tokio::spawn(async move { ses::chat_fanout(&ctx, &chat, d).await });
+    }
+}
+
+async fn spaces(State(hub): St, method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    if method == Method::OPTIONS {
+        return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
+    }
+    let r = match who(&hub, &headers).await {
+        Err(f) => fail(f),
+        Ok(w) if method == Method::POST => space_create(&hub, &w.user(), &body).await,
+        Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    };
+    cors(&hub, &headers, r)
+}
+
+async fn space_create(hub: &Hub, user: &str, body: &[u8]) -> Response {
+    let Some(chat) = hub.ses.chat.get().cloned() else { return fail(Code::ChatDisabled.failure()) };
+    let req: oxsig::msg::CreateSpaceReq = match body_of(body) {
+        Ok(r) => r,
+        Err(f) => return fail(f),
+    };
+    let users: Vec<&str> = req.members.iter().flatten().map(String::as_str).collect();
+    if let Err(f) = space_shape(&req.space_id, &users) {
+        return fail(f);
+    }
+    match chat.open_space(user, req).await {
+        Ok((res, delivers)) => {
+            spread(hub, &chat, delivers);
+            (StatusCode::CREATED, axum::Json(res)).into_response()
+        }
+        Err(c) => space_fail(c),
+    }
+}
+
+async fn space_members(State(hub): St, method: Method, Path(space): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if method == Method::OPTIONS {
+        return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
+    }
+    let r = match who(&hub, &headers).await {
+        Err(f) => fail(f),
+        Ok(w) if method == Method::POST => match body_of::<oxsig::msg::AddMemberReq>(&body) {
+            Ok(req) => member_set(&hub, &w.user(), &space, &req.user_id, true).await,
+            Err(f) => fail(f),
+        },
+        Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    };
+    cors(&hub, &headers, r)
+}
+
+async fn space_member(State(hub): St, method: Method, Path((space, user)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    if method == Method::OPTIONS {
+        return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
+    }
+    let r = match who(&hub, &headers).await {
+        Err(f) => fail(f),
+        Ok(w) if method == Method::DELETE => member_set(&hub, &w.user(), &space, &user, false).await,
+        Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    };
+    cors(&hub, &headers, r)
+}
+
+async fn member_set(hub: &Hub, by: &str, space: &str, user: &str, member: bool) -> Response {
+    let Some(chat) = hub.ses.chat.get().cloned() else { return fail(Code::ChatDisabled.failure()) };
+    if let Err(f) = space_shape(space, &[user]) {
+        return fail(f);
+    }
+    match chat.set_member(by, space, user, member).await {
+        Ok(d) => {
+            spread(hub, &chat, d.into_iter().collect());
+            ok(json!({}))
+        }
+        Err(c) => space_fail(c),
+    }
 }
 
 async fn rooms(State(hub): St, method: Method, headers: HeaderMap, body: Bytes) -> Response {
