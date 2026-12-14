@@ -85,6 +85,7 @@ struct Row {
     track_id: String,
     kind: String,
     codec: String,
+    codecs: Vec<(u8, String)>,
 }
 
 struct Asm {
@@ -104,6 +105,7 @@ struct Asm {
 struct Line {
     asm: Option<Asm>,
     need_key: bool,
+    codec: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,7 +220,8 @@ impl Pipeline {
                     && let Some(s) = v["ssrc"].as_u64()
                 {
                     let video = self.rows.get(&(s as u32)).is_some_and(|x| x.kind == "video");
-                    let line = self.lines.entry(s as u32).or_insert_with(|| Line { asm: None, need_key: video });
+                    let codec = self.rows.get(&(s as u32)).map(|x| x.codec.clone()).unwrap_or_default();
+                    let line = self.lines.entry(s as u32).or_insert_with(|| Line { asm: None, need_key: video, codec });
                     if let Some(a) = line.asm.as_mut() {
                         a.broken = true;
                     }
@@ -282,13 +285,18 @@ impl Pipeline {
         for (k, x) in v["rows"].as_object().into_iter().flatten() {
             let Ok(ssrc) = k.parse::<u32>() else { continue };
             let row = match x {
-                Value::String(tid) => Row { room: room.to_string(), track_id: tid.clone(), kind: String::new(), codec: String::new() },
-                o => Row {
-                    room: room.to_string(),
-                    track_id: o["track_id"].as_str().unwrap_or_default().to_string(),
-                    kind: o["kind"].as_str().unwrap_or_default().to_string(),
-                    codec: o["codec"].as_str().unwrap_or_default().to_string(),
-                },
+                Value::String(tid) => Row { room: room.to_string(), track_id: tid.clone(), kind: String::new(), codec: String::new(), codecs: Vec::new() },
+                o => {
+                    let codecs: Vec<(u8, String)> = o["codecs"].as_array().into_iter().flatten().filter_map(|c| Some((u8::try_from(c["pt"].as_u64()?).ok()?, c["codec"].as_str()?.to_string()))).collect();
+                    let codec = codecs.first().map(|c| c.1.clone()).or_else(|| o["codec"].as_str().map(str::to_string)).unwrap_or_default();
+                    Row {
+                        room: room.to_string(),
+                        track_id: o["track_id"].as_str().unwrap_or_default().to_string(),
+                        kind: o["kind"].as_str().unwrap_or_default().to_string(),
+                        codec,
+                        codecs,
+                    }
+                }
             };
             now.insert(ssrc, row);
         }
@@ -389,14 +397,26 @@ impl Pipeline {
 
     fn rtp(&mut self, ssrc: u32, r: &Record, out: &mut Vec<Output>) {
         self.counts.packets += 1;
-        let Some(row) = self.rows.get(&ssrc).cloned() else {
+        let Some(mut row) = self.rows.get(&ssrc).cloned() else {
             self.counts.unrouted += 1;
             return;
         };
         let Some(h) = rtp_header(&r.data) else { return };
+        if !row.codecs.is_empty() {
+            let Some(name) = row.codecs.iter().find(|(pt, _)| *pt == h.pt).map(|(_, c)| c.clone()) else {
+                self.counts.unrouted += 1;
+                return;
+            };
+            row.codec = name;
+        }
         let codec = Codec::of(&row.codec);
         let video = row.kind == "video";
-        let line = self.lines.entry(ssrc).or_insert_with(|| Line { asm: None, need_key: video });
+        let line = self.lines.entry(ssrc).or_insert_with(|| Line { asm: None, need_key: video, codec: row.codec.clone() });
+        if line.codec != row.codec {
+            line.asm = None;
+            line.need_key = video;
+            line.codec.clone_from(&row.codec);
+        }
         let mut done = Vec::new();
         if line.asm.as_ref().is_some_and(|a| a.ts != h.ts)
             && let Some(a) = line.asm.take()

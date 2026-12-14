@@ -65,6 +65,10 @@ fn add_again(c: &Ctx, items: &[Value]) -> Option<PublishTracksRes> {
         if item::<Duplex>(v, "duplex").unwrap_or(Duplex::Full) != st.duplex() {
             return None;
         }
+        let kind = item::<Kind>(v, "kind")?;
+        if !crate::trk::same_codec(kind, item::<String>(v, "codec").as_deref(), &st) {
+            return None;
+        }
         tracks.push(AddedTrack { mid: st.mid.clone(), track_id: st.track_id.clone() });
     }
     (!tracks.is_empty()).then_some(PublishTracksRes::Add { tracks })
@@ -340,12 +344,15 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
             {
                 return Err(Code::SsrcCollision.failure().with_details(json!({ "ssrc": ssrc })));
             }
-            for t in &tracks {
+            for (t, prev) in tracks.iter().zip(&again) {
                 if t.kind == Kind::Video && t.codec.as_deref().and_then(crate::trk::canonical_video).is_none() {
                     return Err(crate::trk::codec_required(Kind::Video));
                 }
-                if !crate::trk::matches_room(t.kind, t.codec.as_deref(), t.fmtp.as_deref(), &room.media_codecs) {
-                    return Err(crate::trk::mismatch(t.kind, &room.media_codecs));
+                crate::trk::matches_item(t.kind, t.duplex.unwrap_or(Duplex::Full), t.codec.as_deref(), t.fmtp.as_deref(), &room.media_codecs)?;
+                if let Some(st) = prev
+                    && !crate::trk::same_codec(t.kind, t.codec.as_deref(), st)
+                {
+                    return Err(crate::trk::mismatch_same_mid(st));
                 }
             }
             for (t, prev) in tracks.iter().zip(&again) {
@@ -665,6 +672,9 @@ pub fn track_set(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     }
     let d = req.duplex.unwrap_or(Duplex::Full);
     let noop = duplex_refusal(&peer, &room.id, &st, d)?;
+    if !noop && d == Duplex::Half && !crate::trk::matches_room(st.kind, st.codec.as_deref(), st.fmtp.as_deref(), &room.media_codecs) {
+        return Err(crate::trk::mismatch(st.kind, &room.media_codecs));
+    }
     if !noop {
         apply_duplex(c, &room, &st, d);
     }

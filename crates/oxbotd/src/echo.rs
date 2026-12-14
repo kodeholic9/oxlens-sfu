@@ -88,6 +88,10 @@ pub fn echoed_camera(t: &TrackEntry, me: &str) -> bool {
     t.type_ == TrackEntryType::Individual && t.kind == Kind::Video && t.user_id.as_deref().is_some_and(|u| u != me) && matches!(t.source, None | Some(TrackSource::Camera))
 }
 
+pub fn source_codec(name: &str) -> Option<&'static str> {
+    ["VP8", "H264"].into_iter().find(|c| c.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Default)]
 pub struct Take {
     pub heard: Vec<Heard>,
@@ -230,7 +234,7 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
     let mut last: Option<Spoken> = None;
     let mut cap: Option<u8> = None;
     let mut cameras: BTreeMap<String, TrackEntry> = BTreeMap::new();
-    let voice_track = Arc::new(client.publish(&room, TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false }).await.map_err(|e| format!("voice publish: {e}"))?);
+    let voice_track = Arc::new(client.publish(&room, TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false, codec: None }).await.map_err(|e| format!("voice publish: {e}"))?);
     let mut speaker: Option<String> = None;
     let mut take = Take::default();
     let mut voice = Voice::Listening;
@@ -299,7 +303,8 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                         }
                         for src in want.keys().filter(|k| !mirrors.contains_key(*k)).cloned().collect::<Vec<_>>() {
                             let _ = client.set_unit(src.clone(), Unit::Frame);
-                            match client.publish(&room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: false }).await {
+                            let codec = cameras.get(&src).and_then(|t| t.codec.as_deref()).and_then(source_codec);
+                            match client.publish(&room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: false, codec }).await {
                                 Ok(t) => {
                                     origin.insert(t.track_id.clone(), src.clone());
                                     tracing::info!(kind = "diag", spec = SPEC, room = %room, source = %src, track = %t.track_id, "echo video published");

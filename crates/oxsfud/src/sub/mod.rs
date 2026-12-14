@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use oxsig::msg::{ExtMap, JoinCodec, Kind, MlineEntry, MlineTable, PcMode};
+use oxsig::msg::{ExtMap, JoinCodec, Kind, MlineEntry, MlineTable, PcMode, SubCodec, SubCodecs};
 
 use crate::fwd::DownRow;
 use crate::link::Transport;
@@ -109,10 +109,6 @@ pub struct Row {
     pub mid: u16,
     pub kind: Kind,
     pub class: Class,
-    pub tuple: Tuple,
-    pub codec: String,
-    pub pt: u8,
-    pub rtx_pt: Option<u8>,
     pub ssrc: u32,
     pub rtx_ssrc: Option<u32>,
     pub track: Option<(String, String)>,
@@ -127,10 +123,6 @@ impl Row {
         MlineEntry {
             mid: self.mid.to_string(),
             kind: self.kind,
-            pt: self.pt,
-            codec: self.codec.clone(),
-            fmtp: crate::trk::row_fmtp(&self.codec),
-            rtx_pt: self.rtx_pt,
             track_id: self.track.as_ref().map(|t| t.0.clone()),
             room_id: self.track.as_ref().map(|t| t.1.clone()),
             ssrc: self.ssrc,
@@ -192,10 +184,39 @@ pub struct SyncOut {
     pub unplaced_del: Vec<String>,
 }
 
+pub type CodecPt = (crate::trk::CodecId, u8, Option<u8>);
+
+#[derive(Default, Clone)]
+pub struct ConnCodecs {
+    pub audio: Vec<CodecPt>,
+    pub video: Vec<CodecPt>,
+}
+
+impl ConnCodecs {
+    pub fn of(&self, kind: Kind) -> &[CodecPt] {
+        match kind {
+            Kind::Audio => &self.audio,
+            Kind::Video => &self.video,
+        }
+    }
+
+    pub fn takes(&self, kind: Kind, codec: &str) -> bool {
+        crate::trk::CodecId::of(kind, Some(codec)).is_some_and(|id| self.of(kind).iter().any(|(c, _, _)| *c == id))
+    }
+
+    pub fn wire(&self) -> SubCodecs {
+        let one = |l: &[CodecPt]| {
+            l.iter().map(|(c, pt, rtx)| SubCodec { codec: c.name().to_string(), pt: *pt, fmtp: crate::trk::row_fmtp(c.name()), rtx_pt: *rtx }).collect()
+        };
+        SubCodecs { audio: one(&self.audio), video: one(&self.video) }
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub rows: Vec<Row>,
     pub arev: u64,
+    pub codecs: Option<ConnCodecs>,
     pts: BTreeMap<Tuple, (u8, Option<u8>)>,
     reserved: BTreeSet<u8>,
     ssrcs: BTreeSet<u32>,
@@ -302,20 +323,53 @@ impl Table {
             }
             self.ext.store(Arc::new(ext_table(&merged)));
         }
+        self.fill(&mut s);
         Vec::new()
     }
 
     pub fn mark_seeded(&self) {
         if let Ok(mut s) = self.st.lock() {
             s.seeded = true;
+            self.fill(&mut s);
         }
+    }
+
+    fn fill(&self, s: &mut State) -> ConnCodecs {
+        if let Some(c) = &s.codecs {
+            return c.clone();
+        }
+        let from_tags = self.pc_mode == PcMode::One && !s.reserved.is_empty();
+        let mut out = ConnCodecs::default();
+        for kind in [Kind::Audio, Kind::Video] {
+            for id in crate::trk::CodecId::of_kind(kind) {
+                let t = tuple_of(kind, id.name());
+                if from_tags && kind == Kind::Video && !s.pts.contains_key(&t) {
+                    continue;
+                }
+                let (pt, rtx) = self.pt_for(s, kind, &t, id.name());
+                let item = (*id, pt, if kind == Kind::Video { rtx } else { None });
+                match kind {
+                    Kind::Audio => out.audio.push(item),
+                    Kind::Video => out.video.push(item),
+                }
+            }
+        }
+        s.codecs = Some(out.clone());
+        out
+    }
+
+    pub fn codecs(&self) -> ConnCodecs {
+        self.st.lock().map(|mut s| self.fill(&mut s)).unwrap_or_default()
     }
 
     pub fn snapshot(&self, sfu_id: &str) -> MlineTable {
         let s = self.st.lock();
         match s {
-            Ok(s) => MlineTable { sfu_id: sfu_id.to_string(), arev: s.arev, mlines: s.rows.iter().map(|r| r.entry()).collect() },
-            Err(_) => MlineTable { sfu_id: sfu_id.to_string(), arev: 0, mlines: Vec::new() },
+            Ok(mut s) => {
+                let codecs = self.fill(&mut s).wire();
+                MlineTable { sfu_id: sfu_id.to_string(), arev: s.arev, codecs, mlines: s.rows.iter().map(|r| r.entry()).collect() }
+            }
+            Err(_) => MlineTable { sfu_id: sfu_id.to_string(), arev: 0, codecs: SubCodecs::default(), mlines: Vec::new() },
         }
     }
 
@@ -415,24 +469,19 @@ impl Table {
         p
     }
 
-    fn new_row(&self, s: &mut State, kind: Kind, class: Class, codec: &str) -> usize {
-        let t = tuple_of(kind, codec);
-        let (pt, rtx_pt) = self.pt_for(s, kind, &t, codec);
+    fn new_row(&self, s: &mut State, kind: Kind, class: Class) -> usize {
+        let codecs = self.fill(s);
+        let list = codecs.of(kind);
         let ssrc = Self::fresh_ssrc(s);
-        let rtx_ssrc = if kind == Kind::Video { Some(Self::fresh_ssrc(s)) } else { None };
+        let rtx_ssrc = if kind == Kind::Video && list.iter().any(|(_, _, r)| r.is_some()) { Some(Self::fresh_ssrc(s)) } else { None };
         let mid = self.start() + s.rows.len() as u16;
         let down = Arc::new(DownRow::create(self.conn.clone(), mid.to_string(), kind, class == Class::Slot, ssrc, rtx_ssrc, self.acked.clone()));
-        down.pt.store(pt, Ordering::Release);
-        down.rtx_pt.store(rtx_pt.unwrap_or(0), Ordering::Release);
+        down.set_codecs(list);
         down.ext.store(self.ext.load_full());
         s.rows.push(Row {
             mid,
             kind,
             class,
-            tuple: t,
-            codec: codec.to_string(),
-            pt,
-            rtx_pt,
             ssrc,
             rtx_ssrc,
             track: None,
@@ -442,19 +491,6 @@ impl Table {
             down,
         });
         s.rows.len() - 1
-    }
-
-    fn retune(&self, s: &mut State, i: usize, codec: &str) {
-        let kind = s.rows[i].kind;
-        let t = tuple_of(kind, codec);
-        let (pt, rtx_pt) = self.pt_for(s, kind, &t, codec);
-        let r = &mut s.rows[i];
-        r.tuple = t;
-        r.codec = codec.to_string();
-        r.pt = pt;
-        r.rtx_pt = rtx_pt;
-        r.down.pt.store(pt, Ordering::Release);
-        r.down.rtx_pt.store(rtx_pt.unwrap_or(0), Ordering::Release);
     }
 
     fn gate(s: &mut State, room: &str, now: u64) -> Arc<AtomicBool> {
@@ -505,31 +541,16 @@ impl Table {
         out.push(Change { down: r.down.clone(), class: r.class, old: Some(old), was, new: None, rev });
     }
 
-    fn fresh_slot_rows(s: &State, cands: &[Cand], want_slot: &BTreeSet<(String, Kind)>, spare: usize) -> usize {
+    fn fresh_slot_rows(s: &State, cands: &[Cand], want_slot: &BTreeSet<(String, Kind)>) -> usize {
         let unwanted = |r: &Row| r.class == Class::Slot && r.track.as_ref().map(|t| !want_slot.contains(&(t.1.clone(), r.kind))).unwrap_or(false);
         let free = |r: &Row| r.class == Class::Slot && (r.track.is_none() || unwanted(r));
         let mut claimed: BTreeSet<usize> = BTreeSet::new();
-        let mut rest: Vec<&Cand> = Vec::new();
+        let mut fresh = 0;
         for c in cands.iter().filter(|c| c.class == Class::Slot) {
             if s.rows.iter().any(|r| r.class == Class::Slot && r.kind == c.kind && r.track.as_ref().map(|t| t.1 == c.room).unwrap_or(false)) {
                 continue;
             }
-            let t = tuple_of(c.kind, &c.codec);
-            match (0..s.rows.len()).find(|&i| !claimed.contains(&i) && free(&s.rows[i]) && s.rows[i].kind == c.kind && s.rows[i].tuple == t) {
-                Some(i) => {
-                    claimed.insert(i);
-                }
-                None => rest.push(c),
-            }
-        }
-        let mut fresh = 0;
-        for c in rest {
-            if fresh < spare {
-                fresh += 1;
-                continue;
-            }
-            let other = (0..s.rows.len()).filter(|&i| !claimed.contains(&i) && free(&s.rows[i]) && s.rows[i].kind == c.kind).min_by_key(|&i| s.rows[i].loaded_at);
-            match other {
+            match (0..s.rows.len()).find(|&i| !claimed.contains(&i) && free(&s.rows[i]) && s.rows[i].kind == c.kind) {
                 Some(i) => {
                     claimed.insert(i);
                 }
@@ -539,17 +560,18 @@ impl Table {
         fresh
     }
 
-    pub(crate) fn sync(&self, cands: &[Cand], now: u64) -> SyncOut {
+    pub(crate) fn sync(&self, all: &[Cand], now: u64) -> SyncOut {
         let mut out = SyncOut::default();
         let Ok(mut s) = self.st.lock() else { return out };
+        let codecs = self.fill(&mut s);
+        let kept: Vec<Cand> = all.iter().filter(|c| codecs.takes(c.kind, &c.codec)).cloned().collect();
+        let cands = &kept[..];
         let rev = s.arev + 1;
         let mut ch = Vec::new();
         let rows_before = s.rows.len();
-        let mut tuned = false;
         let want_slot: BTreeSet<(String, Kind)> = cands.iter().filter(|c| c.class == Class::Slot).map(|c| (c.room.clone(), c.kind)).collect();
         let slot_rows = s.rows.iter().filter(|r| r.class == Class::Slot).count();
-        let spare = self.slot_budget.saturating_sub(slot_rows).min(self.limit().saturating_sub(s.rows.len()));
-        let fresh = Self::fresh_slot_rows(&s, cands, &want_slot, spare);
+        let fresh = Self::fresh_slot_rows(&s, cands, &want_slot);
         if fresh > 0 && (slot_rows + fresh > self.slot_budget || s.rows.len() + fresh > self.limit()) {
             out.mid_limit = true;
             out.budget = Some(if slot_rows + fresh > self.slot_budget { (self.slot_budget, slot_rows) } else { (self.limit(), s.rows.len()) });
@@ -566,37 +588,22 @@ impl Table {
             .filter(|c| c.class == Class::Slot)
             .filter(|c| !s.rows.iter().any(|r| r.class == Class::Slot && r.kind == c.kind && r.track.as_ref().map(|t| t.1 == c.room).unwrap_or(false)))
             .collect();
-        let mut rest: Vec<&Cand> = Vec::new();
         for c in slots_needed {
-            let t = tuple_of(c.kind, &c.codec);
             let free = (0..s.rows.len()).find(|&i| {
                 let r = &s.rows[i];
-                r.class == Class::Slot && r.kind == c.kind && r.track.is_none() && r.tuple == t
+                r.class == Class::Slot && r.kind == c.kind && r.track.is_none()
             });
-            match free {
-                Some(i) => Self::load(&mut s, i, c, rev, now, &mut ch),
-                None => rest.push(c),
-            }
-        }
-        for c in rest {
-            let slot_rows = s.rows.iter().filter(|r| r.class == Class::Slot).count();
-            let i = if slot_rows < self.slot_budget && s.rows.len() < self.limit() {
-                self.new_row(&mut s, c.kind, Class::Slot, &c.codec)
-            } else {
-                let other = (0..s.rows.len())
-                    .filter(|&i| {
-                        let r = &s.rows[i];
-                        r.class == Class::Slot && r.kind == c.kind && r.track.is_none()
-                    })
-                    .min_by_key(|&i| s.rows[i].loaded_at);
-                let Some(i) = other else {
-                    out.mid_limit = true;
-                    out.budget = Some(if slot_rows >= self.slot_budget { (self.slot_budget, slot_rows) } else { (self.limit(), s.rows.len()) });
-                    break;
-                };
-                self.retune(&mut s, i, &c.codec);
-                tuned = true;
-                i
+            let i = match free {
+                Some(i) => i,
+                None => {
+                    let slot_rows = s.rows.iter().filter(|r| r.class == Class::Slot).count();
+                    if slot_rows >= self.slot_budget || s.rows.len() >= self.limit() {
+                        out.mid_limit = true;
+                        out.budget = Some(if slot_rows >= self.slot_budget { (self.slot_budget, slot_rows) } else { (self.limit(), s.rows.len()) });
+                        break;
+                    }
+                    self.new_row(&mut s, c.kind, Class::Slot)
+                }
             };
             Self::load(&mut s, i, c, rev, now, &mut ch);
         }
@@ -672,30 +679,17 @@ impl Table {
                     s.waiting.remove(&c.track_id);
                     continue;
                 }
-                let t = tuple_of(kind, &c.codec);
                 let free = (0..s.rows.len())
                     .filter(|&i| {
                         let r = &s.rows[i];
-                        r.class == Class::Full && r.kind == kind && r.track.is_none() && r.tuple == t
+                        r.class == Class::Full && r.kind == kind && r.track.is_none()
                     })
                     .min_by_key(|&i| s.rows[i].mid);
                 let full_rows = s.rows.iter().filter(|r| r.class == Class::Full && r.kind == kind).count();
                 let i = match free {
                     Some(i) => Some(i),
-                    None if full_rows < cap && s.rows.len() < self.limit() => Some(self.new_row(&mut s, kind, Class::Full, &c.codec)),
-                    None => {
-                        let other = (0..s.rows.len())
-                            .filter(|&i| {
-                                let r = &s.rows[i];
-                                r.class == Class::Full && r.kind == kind && r.track.is_none()
-                            })
-                            .min_by_key(|&i| s.rows[i].loaded_at);
-                        if let Some(i) = other {
-                            self.retune(&mut s, i, &c.codec);
-                            tuned = true;
-                        }
-                        other
-                    }
+                    None if full_rows < cap && s.rows.len() < self.limit() => Some(self.new_row(&mut s, kind, Class::Full)),
+                    None => None,
                 };
                 if let Some(i) = i {
                     s.waiting.remove(&c.track_id);
@@ -703,8 +697,9 @@ impl Table {
                 }
             }
         }
-        let live: BTreeSet<String> = cands.iter().map(|c| c.track_id.clone()).collect();
-        s.waiting.retain(|k, _| live.contains(k));
+        let live: BTreeSet<String> = all.iter().map(|c| c.track_id.clone()).collect();
+        let waits: BTreeSet<&str> = cands.iter().map(|c| c.track_id.as_str()).collect();
+        s.waiting.retain(|k, _| waits.contains(k.as_str()));
         s.prefs.retain(|k, _| live.contains(k));
         let placed: BTreeSet<(String, String)> =
             s.rows.iter().filter(|r| r.class == Class::Full && r.kind == Kind::Audio).filter_map(|r| r.track.clone()).collect();
@@ -713,13 +708,13 @@ impl Table {
             .filter(|c| c.class == Class::Full && c.kind == Kind::Audio && !c.paused && !placed.contains(&(c.track_id.clone(), c.room.clone())))
             .map(|c| c.track_id.clone())
             .collect();
-        let rooms: BTreeSet<&str> = cands.iter().map(|c| c.room.as_str()).collect();
+        let rooms: BTreeSet<&str> = all.iter().map(|c| c.room.as_str()).collect();
         s.gates.retain(|r, _| rooms.contains(r.as_str()));
         s.ready_at.retain(|r, _| rooms.contains(r.as_str()));
         out.unplaced_add = unplaced.difference(&s.unplaced).cloned().collect();
         out.unplaced_del = s.unplaced.difference(&unplaced).cloned().collect();
         s.unplaced = unplaced;
-        if !ch.is_empty() || s.rows.len() != rows_before || tuned {
+        if !ch.is_empty() || s.rows.len() != rows_before {
             s.arev = rev;
             out.changed = true;
         }
@@ -939,7 +934,7 @@ mod tests {
         let o = t.sync(&c, 1);
         assert!(o.changed && !o.mid_limit);
         assert_eq!(t.snapshot("e").mlines.len(), 2);
-        assert_eq!(t.snapshot("e").mlines[0].pt, 111);
+        assert_eq!(t.snapshot("e").codecs.audio[0].pt, 111);
         let o = t.sync(&[], 2);
         assert_eq!(o.changes.len(), 2);
         let c2 = vec![cand("ptt-b-audio", "b", Kind::Audio, Class::Slot, 0), cand("ptt-b-video", "b", Kind::Video, Class::Slot, 0)];
@@ -1051,7 +1046,7 @@ mod tests {
     }
 
     #[test]
-    fn other_tuple_takes_the_oldest_empty_row() {
+    fn another_codec_takes_an_empty_row_and_the_table_material_stays() {
         let tr = Transport::new(1, "u", "", Role::Both, 0, false);
         let t = Table::new(tr, PcMode::Two, 40);
         let h: Vec<Cand> = (0..FULL_VIDEO).map(|i| vid(&format!("h{i}"), "H264", 0)).collect();
@@ -1059,13 +1054,35 @@ mod tests {
             t.sync(&h[..=i], 10 + i as u64);
         }
         assert_eq!(loaded(&t).len(), FULL_VIDEO);
+        let before = t.snapshot("e");
         t.sync(&[], 100);
         let o = t.sync(&[vid("p", "VP8", 0)], 200);
         assert!(o.changed);
         let snap = t.snapshot("e");
-        let row = snap.mlines.iter().find(|m| m.track_id.as_deref() == Some("p")).expect("정:IMPL-SUB-TABLE VP8 gets a row by retuning");
-        assert_eq!(row.codec, "VP8");
-        assert_eq!(row.mid, snap.mlines.iter().filter(|m| m.kind == Kind::Video).map(|m| m.mid.clone()).min_by_key(|m| m.parse::<u32>().unwrap_or(0)).unwrap(), "정:IMPL-SUB-TABLE the longest-empty row is retuned");
+        assert_eq!(snap.mlines.len(), before.mlines.len(), "연:RULE-SUB-FILL no new row — an empty row of the same kind takes another codec");
+        assert_eq!(snap.codecs, before.codecs, "연:RULE-SUB-TABLE-SERVER the codec list is the connection's and does not change");
+        let names: Vec<&str> = snap.codecs.video.iter().map(|c| c.codec.as_str()).collect();
+        assert_eq!(names, vec!["VP8", "H264"], "연:SUB.type.MlineTable 2pc video rows carry every supported video codec");
+        let row = snap.mlines.iter().find(|m| m.track_id.as_deref() == Some("p")).expect("연:RULE-SUB-FILL VP8 gets an empty row");
+        assert_eq!(row.mid, snap.mlines.iter().filter(|m| m.kind == Kind::Video).map(|m| m.mid.clone()).min_by_key(|m| m.parse::<u32>().unwrap_or(0)).unwrap(), "정:IMPL-SUB-TABLE the smallest empty mid first");
+    }
+
+    #[test]
+    fn a_codec_the_connection_cannot_take_gets_no_row_and_no_cap_seat() {
+        let t = Table::new(Transport::new(1, "u", "", Role::Both, 0, false), PcMode::One, 40);
+        let h264 = JoinCodec { kind: Kind::Video, pt: 102, name: "H264".into(), fmtp: Some("packetization-mode=1;profile-level-id=42e01f".into()), rtx_pt: Some(103) };
+        let opus = JoinCodec { kind: Kind::Audio, pt: 111, name: "opus".into(), fmtp: None, rtx_pt: None };
+        t.seed(&[opus, h264], &[]);
+        let names: Vec<String> = t.snapshot("e").codecs.video.iter().map(|c| c.codec.clone()).collect();
+        assert_eq!(names, vec!["H264".to_string()], "연:SUB.type.MlineTable 1pc video list = join tags ∩ supported");
+        let mut c: Vec<Cand> = (0..FULL_VIDEO).map(|i| vid(&format!("h{i}"), "H264", 0)).collect();
+        c.push(vid("v", "VP8", 255));
+        t.sync(&c, 10);
+        let l = loaded(&t);
+        assert!(!l.contains(&"v".to_string()), "연:RULE-SUB-NO-ASSIGN-NO-SDP a codec outside the list gets no row");
+        assert_eq!(l.len(), FULL_VIDEO, "정:IMPL-SUB-TABLE the untakeable track does not take a cap seat even at top priority");
+        t.sync(&[slot_v("x", "VP8")], 20);
+        assert!(t.snapshot("e").mlines.iter().all(|m| m.room_id.as_deref() != Some("x")), "정:IMPL-SUB-TABLE no slot video row for a room codec the connection cannot take");
     }
 
     #[test]
@@ -1219,40 +1236,21 @@ mod tests {
         Cand { track_id: format!("ptt-{room}-video"), room: room.into(), kind: Kind::Video, class: Class::Slot, codec: codec.into(), rank: 0, paused: false }
     }
 
-    fn slot_lines(t: &Table) -> Vec<(u16, String, Option<String>)> {
-        t.snapshot("l1").mlines.iter().map(|m| (m.mid.parse().unwrap_or(u16::MAX), m.codec.to_ascii_uppercase(), m.room_id.clone())).collect()
+    fn slot_lines(t: &Table) -> Vec<(u16, Option<String>)> {
+        t.snapshot("l1").mlines.iter().map(|m| (m.mid.parse().unwrap_or(u16::MAX), m.room_id.clone())).collect()
     }
 
     #[test]
-    fn slot_candidates_of_one_pass_pair_same_tuple_rows_before_any_retune() {
+    fn slot_rows_serve_rooms_of_other_codecs_without_a_new_row() {
         let t = Table::new(Transport::new(1, "u", "", Role::Both, 0, false), PcMode::Two, 2);
         t.sync(&[slot_v("a", "H264")], 10);
-        t.sync(&[slot_v("a", "H264"), slot_v("b", "VP9")], 20);
+        t.sync(&[slot_v("a", "H264"), slot_v("b", "VP8")], 20);
+        let before = t.snapshot("l1");
         t.sync(&[], 30);
-        assert_eq!(slot_lines(&t), vec![(0, "H264".into(), None), (1, "VP9".into(), None)], "stand check — the share of two is full and both slot rows are empty (H264 used at 10 · VP9 at 20)");
-        let out = t.sync(&[slot_v("c", "AV1"), slot_v("d", "H264")], 40);
-        assert!(!out.mid_limit, "stand check — two empty rows serve two candidates");
-        assert_eq!(
-            slot_lines(&t),
-            vec![(0, "H264".into(), Some("d".into())), (1, "AV1".into(), Some("c".into()))],
-            "정:IMPL-SUB-TABLE I3 one pass pairs same tuples first — d keeps the H264 row and only c retunes (one SDP change, not two); the earlier candidate c does not take the older H264 row d needs"
-        );
-    }
-
-    #[test]
-    fn a_slot_retune_takes_the_free_row_used_longest_ago() {
-        let t = Table::new(Transport::new(1, "u", "", Role::Both, 0, false), PcMode::Two, 2);
-        t.sync(&[slot_v("a", "H264")], 10);
-        t.sync(&[slot_v("a", "H264"), slot_v("b", "VP9")], 20);
-        t.sync(&[slot_v("b", "VP9")], 30);
-        t.sync(&[slot_v("b", "VP9"), slot_v("e", "H264")], 40);
-        t.sync(&[], 50);
-        assert_eq!(slot_lines(&t), vec![(0, "H264".into(), None), (1, "VP9".into(), None)], "stand check — both slot rows empty · the H264 row was last used at 40 · the VP9 row at 20");
-        t.sync(&[slot_v("c", "AV1")], 60);
-        assert_eq!(
-            slot_lines(&t),
-            vec![(0, "H264".into(), None), (1, "AV1".into(), Some("c".into()))],
-            "정:IMPL-SUB-TABLE I3 with the share full the retune takes the free slot row used longest ago (the VP9 row · loaded at 20), not the lower mid"
-        );
+        assert_eq!(slot_lines(&t), vec![(0, None), (1, None)], "stand check — the share of two is full and both slot rows are empty");
+        let out = t.sync(&[slot_v("c", "VP8"), slot_v("d", "H264")], 40);
+        assert!(!out.mid_limit, "연:RULE-SUB-FILL two empty slot rows serve two rooms whatever their codecs");
+        assert_eq!(slot_lines(&t), vec![(0, Some("c".into())), (1, Some("d".into()))], "정:IMPL-SUB-TABLE the smallest empty mid first — no codec matching");
+        assert_eq!(t.snapshot("l1").codecs, before.codecs, "연:RULE-SUB-TABLE-SERVER the material stays — no SDP change");
     }
 }

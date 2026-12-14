@@ -153,6 +153,7 @@ pub struct TrackSpec {
     pub kind: Kind,
     pub duplex: Duplex,
     pub simulcast: bool,
+    pub codec: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

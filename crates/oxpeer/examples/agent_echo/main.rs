@@ -250,8 +250,8 @@ async fn main() {
 
 async fn publish_all(client: &Client, a: &Args, full: bool) -> Result<(LocalTrack, Option<LocalTrack>), oxpeer::Error> {
     let duplex = if full { Duplex::Full } else { Duplex::Half };
-    let audio = client.publish(&a.room, TrackSpec { kind: Kind::Audio, duplex, simulcast: false }).await?;
-    let video = if full && !matches!(a.mode.as_str(), "churn" | "cycle") && (a.video || a.h264.is_some() || a.vp8.is_some()) { Some(client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast }).await?) } else { None };
+    let audio = client.publish(&a.room, TrackSpec { kind: Kind::Audio, duplex, simulcast: false, codec: None }).await?;
+    let video = if full && !matches!(a.mode.as_str(), "churn" | "cycle") && (a.video || a.h264.is_some() || a.vp8.is_some()) { Some(client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast, codec: None }).await?) } else { None };
     Ok((audio, video))
 }
 
@@ -409,7 +409,7 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
                     let Some((_, step)) = todo.pop() else { break };
                     let req = wall_ms();
                     let (ok, fault) = match &step {
-                        Step::VideoOn => match client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast }).await {
+                        Step::VideoOn => match client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast, codec: None }).await {
                             Ok(v) => {
                                 layers = v.layers();
                                 vn = vec![0; layers];

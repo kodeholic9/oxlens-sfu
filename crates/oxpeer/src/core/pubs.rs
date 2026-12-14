@@ -234,7 +234,12 @@ impl Core {
             let _ = tx.send(Err(Error::sdk("SIMULCAST_AUDIO", Category::State)));
             return;
         }
-        let codec = if video { r.media.as_ref().and_then(|m| m.video.clone()).unwrap_or_else(|| "H264".into()) } else { r.media.as_ref().and_then(|m| m.audio.clone()).unwrap_or_else(|| "opus".into()) };
+        let room_video = || r.media.as_ref().and_then(|m| m.video.clone()).unwrap_or_else(|| "H264".into());
+        let codec = match (video, spec.duplex, spec.codec) {
+            (true, crate::api::Duplex::Full, Some(c)) => c.to_string(),
+            (true, _, _) => room_video(),
+            (false, _, _) => r.media.as_ref().and_then(|m| m.audio.clone()).unwrap_or_else(|| "opus".into()),
+        };
         let c = Codec::of(&codec);
         let Some(row) = pt_row(c) else {
             let _ = tx.send(Err(Error::sdk("CODEC_UNSUPPORTED", Category::Negotiation)));

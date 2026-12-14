@@ -800,7 +800,24 @@ impl MkvSink {
         let busy_now = g.file.is_some() || !g.pend.is_empty();
         let other_source = g.owner.is_none() && busy_now && g.utt != s.utterance;
         let new_kind = g.file.as_ref().is_some_and(|f| !f.tracks.iter().any(|(k, _)| *k == kind));
-        let r = if other_source || new_kind { cut(g, if other_source { "taken" } else { "late_track" }, &mut self.fs) } else { Ok(()) };
+        let held = match kind {
+            Kind::Video => g.video.as_ref(),
+            Kind::Audio => g.audio.as_ref(),
+        };
+        let codec_change = busy_now && held.is_some_and(|t| t.track_id != s.track_id && !t.codec_name.eq_ignore_ascii_case(&s.codec));
+        let why = if other_source {
+            Some("taken")
+        } else if new_kind {
+            Some("late_track")
+        } else if codec_change {
+            Some("codec_change")
+        } else {
+            None
+        };
+        let r = match why {
+            Some(w) => cut(g, w, &mut self.fs),
+            None => Ok(()),
+        };
         if let Err(b) = &r {
             settle(g, b, s.first_log_time, &mut self.fs);
         }

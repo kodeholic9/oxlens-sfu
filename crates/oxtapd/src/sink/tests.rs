@@ -1112,3 +1112,57 @@ fn a_session_cut_keeps_the_matroska_audio_timeline_continuous() {
     let (dur, _) = mkv_closed(&b);
     assert!((9_600.0..9_800.0).contains(&dur), "정:RULE-OPS-REC-MKV 시각 — 끊긴 구간은 PLC 로 이어지고 새 줄은 log_time 차로 잇는다(마지막 프레임 9.658 s): {dur}");
 }
+
+fn camera_swap_to_vp8() -> Vec<Record> {
+    let ms = 1_000_000u64;
+    let t0 = 1_800_000_000_000_000_000u64;
+    let mic = serde_json::json!({ "track_id": "mic-u1", "kind": "audio", "user_id": "u1", "csrc": 10 });
+    let h264 = serde_json::json!({ "track_id": "cam-u1", "kind": "video", "user_id": "u1", "csrc": 9 });
+    let vp8 = serde_json::json!({ "track_id": "cam2-u1", "kind": "video", "user_id": "u1", "csrc": 11 });
+    let arow = serde_json::json!({ "track_id": "mic-u1", "kind": "audio", "codec": "opus", "pt": 111 });
+    let list = |tracks: serde_json::Value, rows: serde_json::Value| track_list("r", tracks, rows);
+    let mut v = vec![rec(1, t0, Channel::Track, list(serde_json::json!([h264, mic]), serde_json::json!({ "200": { "track_id": "cam-u1", "kind": "video", "codec": "H264", "pt": 102 }, "100": arow })))];
+    let mut n = 2u32;
+    let (mut vseq, mut wseq, mut aseq) = (0u16, 0u16, 0u16);
+    let mut ta = 0u32;
+    for tv in (0..1_500u32).step_by(33) {
+        while ta <= tv {
+            v.push(rec(n, t0 + u64::from(ta) * ms, Channel::Rtp(100), pkt(aseq, ta * 48, true, Some(10), &[0x78, aseq as u8])));
+            (n, aseq, ta) = (n + 1, aseq.wrapping_add(1), ta + 20);
+        }
+        let i = tv / 33;
+        let nal: Vec<Vec<u8>> = if i % 30 == 0 { vec![SPS_A.to_vec(), PPS.to_vec(), vec![0x65, 0x88, 0x84, i as u8]] } else { vec![vec![0x41, 0x9a, i as u8]] };
+        for (k, x) in nal.iter().enumerate() {
+            v.push(rec(n, t0 + u64::from(tv) * ms, Channel::Rtp(200), pkt(vseq, 1_000 + i * 3_000, k + 1 == nal.len(), Some(9), x)));
+            (n, vseq) = (n + 1, vseq.wrapping_add(1));
+        }
+    }
+    v.push(rec(n, t0 + 1_500 * ms, Channel::Track, list(serde_json::json!([mic]), serde_json::json!({ "100": arow }))));
+    n += 1;
+    v.push(rec(n, t0 + 2_000 * ms, Channel::Track, list(serde_json::json!([vp8, mic]), serde_json::json!({ "300": { "track_id": "cam2-u1", "kind": "video", "codec": "VP8", "pt": 96 }, "100": arow }))));
+    n += 1;
+    for tv in (2_000..3_500u32).step_by(33) {
+        while ta <= tv {
+            v.push(rec(n, t0 + u64::from(ta) * ms, Channel::Rtp(100), pkt(aseq, ta * 48, true, Some(10), &[0x78, aseq as u8])));
+            (n, aseq, ta) = (n + 1, aseq.wrapping_add(1), ta + 20);
+        }
+        let i = (tv - 2_000) / 33;
+        v.push(rec(n, t0 + u64::from(tv) * ms, Channel::Rtp(300), pkt(wseq, 5_000 + i * 3_000, true, Some(11), if i % 30 == 0 { KEY } else { DELTA })));
+        (n, wseq) = (n + 1, wseq.wrapping_add(1));
+    }
+    v
+}
+
+#[test]
+fn mkv_a_person_s_video_of_another_codec_cuts_the_file_and_each_file_has_one_video_codec() {
+    let d = tmp("mkv-codec");
+    let (fs, _) = mkv_av_build(&camera_swap_to_vp8(), &d, Policy::Utterance, MkvConfig::default());
+    let reasons: Vec<Option<String>> = fs.iter().map(|f| f.reason.clone()).collect();
+    assert!(fs.len() >= 2, "정:RULE-OPS-REC-MKV the swap to a camera of another codec cuts the person's file: {reasons:?}");
+    assert_eq!(fs[0].reason.as_deref(), Some("codec_change"), "정:RULE-OPS-REC-MKV the cut is named codec_change: {reasons:?}");
+    let first = std::fs::read(&fs[0].path).unwrap();
+    let last = std::fs::read(&fs[fs.len() - 1].path).unwrap();
+    assert!(first.windows(15).any(|w| w == b"V_MPEG4/ISO/AVC") && !first.windows(5).any(|w| w == b"V_VP8"), "정:RULE-OPS-REC-MKV the first file carries only the H264 video");
+    assert!(last.windows(5).any(|w| w == b"V_VP8") && !last.windows(15).any(|w| w == b"V_MPEG4/ISO/AVC"), "정:RULE-OPS-REC-MKV the file after the cut carries only the VP8 video — the header CodecID matches its blocks");
+    std::fs::remove_dir_all(&d).ok();
+}

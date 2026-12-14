@@ -6,15 +6,16 @@
 //! ★협상 = 배정표를 받는 경로표(ssrc → 트랙)에 싣는 것이다(SDP 가 없다) — 늘 성공한다 · 결과는 입구 negoRes 로 넣는다.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::{Core, Job, Tk};
 use crate::api::{Event, LinkInfo, LinkState};
-use crate::generated::ws_wire::{IceRestartReq, IceRestartRes, MlineTable, Op, ServerConfig, ServerConfigIce, TrackEntryType};
+use crate::generated::ws_wire::{IceRestartReq, IceRestartRes, Kind, MlineTable, Op, ServerConfig, ServerConfigIce, TrackEntryType};
 use crate::generated::{link_binding as lb, link_client as lc, room_client as rc, sdk_defaults as dflt, session_client as sc, sub_client as uc};
-use crate::link::transport::{Creds, Fact, IceState, LinkFact, Route, Routes, Source, Transport};
+use crate::link::transport::{Creds, Fact, IceState, LinkFact, Route, RouteCodec, Routes, Source, Transport};
 use crate::sig::{Outcome, Purpose};
 
 #[derive(Debug, Default)]
@@ -122,9 +123,9 @@ fn mid_of(t: &MlineTable) -> lc::Rec<i64> {
 }
 
 fn materials(t: &MlineTable) -> String {
-    let mut rows: Vec<Value> = t.mlines.iter().map(|m| json!([m.mid, m.kind, m.pt, m.codec, m.fmtp, m.rtx_pt, m.ssrc, m.rtx_ssrc, m.stream_id])).collect();
+    let mut rows: Vec<Value> = t.mlines.iter().map(|m| json!([m.mid, m.kind, m.ssrc, m.rtx_ssrc, m.stream_id])).collect();
     rows.sort_by_key(|r| r[0].as_str().unwrap_or("").to_string());
-    Value::Array(rows).to_string()
+    json!([t.codecs, rows]).to_string()
 }
 
 impl Core {
@@ -786,27 +787,44 @@ impl Core {
         for l in self.links.values() {
             let Some(t) = &l.table else { continue };
             let policy = l.sc.codecs_sub.as_ref().unwrap_or(&l.sc.codecs);
+            let list = |kind: Kind| -> Arc<Vec<RouteCodec>> {
+                let of = match kind {
+                    Kind::Audio => &t.codecs.audio,
+                    Kind::Video => &t.codecs.video,
+                };
+                Arc::new(
+                    of.iter()
+                        .map(|c| {
+                            let fb: Vec<&str> = policy.iter().filter(|p| p.kind == kind && p.name.eq_ignore_ascii_case(&c.codec)).flat_map(|p| p.rtcp_fb.iter().map(String::as_str)).collect();
+                            RouteCodec { codec: c.codec.clone(), pt: c.pt, rtx_pt: c.rtx_pt, nack: fb.contains(&"nack"), pli: fb.contains(&"nack pli") }
+                        })
+                        .collect(),
+                )
+            };
+            let (audio, video) = (list(Kind::Audio), list(Kind::Video));
             for m in &t.mlines {
                 let Some(tid) = &m.track_id else { continue };
                 let room = m.room_id.clone().or_else(|| self.rooms.values().find(|r| r.sfu.as_deref() == Some(l.server.as_str()) && r.entries.contains_key(tid)).map(|r| r.id.clone()));
                 let Some(room) = room else { continue };
                 let entry = self.rooms.get(&room).and_then(|r| r.entries.get(tid));
                 let kind = serde_json::to_value(m.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-                let fb: Vec<&str> = policy.iter().filter(|c| c.kind == m.kind && c.name.eq_ignore_ascii_case(&m.codec)).flat_map(|c| c.rtcp_fb.iter().map(String::as_str)).collect();
+                let codecs = if m.kind == Kind::Audio { audio.clone() } else { video.clone() };
+                let Some(first) = codecs.first().cloned() else { continue };
                 let route = Route {
                     room,
                     track_id: tid.clone(),
                     user_id: entry.and_then(|e| e.user_id.clone()),
                     kind,
-                    codec: m.codec.clone(),
+                    codec: first.codec,
                     mid: m.mid.clone(),
                     ssrc: m.ssrc,
-                    pt: m.pt,
-                    nack: fb.contains(&"nack"),
-                    pli: fb.contains(&"nack pli"),
+                    pt: first.pt,
+                    nack: first.nack,
+                    pli: first.pli,
                     unit: self.units.get(tid).copied().unwrap_or(self.unit),
                     layer_gen: self.layer_gen.get(tid).copied().unwrap_or(0),
                     key_gen: self.key_gen.get(tid).copied().unwrap_or(0),
+                    codecs,
                 };
                 if let Some(x) = m.rtx_ssrc {
                     routes.rtx.insert(x, m.ssrc);
@@ -829,7 +847,7 @@ impl Core {
             let me = self.user_id.clone();
             for r in self.rooms.values() {
                 let tracks: Vec<&crate::generated::ws_wire::TrackEntry> = r.entries.values().filter(|t| !r.own(t, me.as_deref())).collect();
-                let rows: std::collections::BTreeMap<String, serde_json::Value> = routes.media.iter().filter(|(_, x)| x.room == r.id).map(|(k, x)| (k.to_string(), serde_json::json!({ "track_id": x.track_id, "kind": x.kind, "codec": x.codec, "pt": x.pt }))).collect();
+                let rows: std::collections::BTreeMap<String, serde_json::Value> = routes.media.iter().filter(|(_, x)| x.room == r.id).map(|(k, x)| (k.to_string(), serde_json::json!({ "track_id": x.track_id, "kind": x.kind, "codecs": x.codecs.iter().map(|c| serde_json::json!({ "codec": c.codec, "pt": c.pt })).collect::<Vec<_>>() }))).collect();
                 use crate::generated::room_client::RoomSt;
                 let phase = match r.st.rs {
                     _ if r.closed => crate::record::RoomPhase::Gone,

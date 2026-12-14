@@ -385,9 +385,14 @@ pub fn publisher_rtp() -> oxsfud::fwd::Pkt {
 }
 
 pub fn egress_of(row: &DownRow) -> (u16, Vec<u8>) {
+    egress_from(row, None)
+}
+
+pub fn egress_from(row: &DownRow, track: Option<Arc<PubTrack>>) -> (u16, Vec<u8>) {
     let mapped = oxsfud::fwd::core::Mapped { seq: 500, ts: 9_000, switched: false, pid: None, tl0: None };
     let mut out = Vec::new();
-    let twcc = oxsfud::fwd::egress_rtp(row, &publisher_rtp(), &mapped, 0, &mut out);
+    let pkt = oxsfud::fwd::Pkt { track, ..publisher_rtp() };
+    let twcc = oxsfud::fwd::egress_rtp(row, &pkt, &mapped, 0, &mut out);
     (twcc, out)
 }
 

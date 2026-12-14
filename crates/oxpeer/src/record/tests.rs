@@ -461,6 +461,44 @@ fn pipeline_is_deterministic() {
 }
 
 #[test]
+fn one_ssrc_switching_codec_by_pt_frames_each_codec_from_its_keyframe() {
+    let ms = 1_000_000u64;
+    let t0 = 1_800_000_000_000_000_000u64;
+    let with_pt = |mut p: Vec<u8>, pt: u8| {
+        p[1] = (p[1] & 0x80) | pt;
+        p
+    };
+    let tracks = serde_json::json!([{ "track_id": "cam-u1", "kind": "video", "user_id": "u1", "csrc": 9 }, { "track_id": "cam-u2", "kind": "video", "user_id": "u2", "csrc": 8 }]);
+    let row = |tid: &str| serde_json::json!({ "track_id": tid, "kind": "video", "codecs": [{ "codec": "VP8", "pt": 96 }, { "codec": "H264", "pt": 102 }] });
+    let recs = [
+        rec(1, t0, Channel::Track, track_list("r", tracks.clone(), serde_json::json!({ "200": row("cam-u1") }))),
+        rec(2, t0 + ms, Channel::Rtp(200), with_pt(pkt(1, 0, true, Some(9), KEY), 96)),
+        rec(3, t0 + 33 * ms, Channel::Rtp(200), with_pt(pkt(2, 3_000, true, Some(9), DELTA), 96)),
+        rec(4, t0 + 40 * ms, Channel::Track, track_list("r", tracks.clone(), serde_json::json!({ "200": row("cam-u2") }))),
+        rec(5, t0 + 66 * ms, Channel::Rtp(200), with_pt(pkt(3, 6_000, true, Some(8), &[0x41, 0x9a, 1]), 102)),
+        rec(6, t0 + 99 * ms, Channel::Rtp(200), with_pt(pkt(4, 9_000, false, Some(8), SPS_A), 102)),
+        rec(7, t0 + 99 * ms, Channel::Rtp(200), with_pt(pkt(5, 9_000, false, Some(8), PPS), 102)),
+        rec(8, t0 + 99 * ms, Channel::Rtp(200), with_pt(pkt(6, 9_000, true, Some(8), &[0x65, 0x88, 0x84, 2]), 102)),
+        rec(9, t0 + 120 * ms, Channel::Rtp(200), with_pt(pkt(7, 12_000, true, Some(8), &[0x41, 0x9a, 3]), 77)),
+    ];
+    let mut pl = Pipeline::new(Policy::Utterance);
+    let mut out = Vec::new();
+    for r in &recs {
+        out.extend(pl.push(r));
+    }
+    out.extend(pl.finish());
+    let frames: Vec<(String, String, bool)> = out.iter().filter_map(|o| match o {
+        Output::Frame(f) | Output::Orphan(f) if f.kind == "video" => Some((f.track_id.clone(), f.codec.clone(), f.keyframe)),
+        _ => None,
+    }).collect();
+    assert_eq!(
+        frames,
+        vec![("cam-u1".into(), "VP8".into(), true), ("cam-u1".into(), "VP8".into(), false), ("cam-u2".into(), "H264".into(), true)],
+        "SDK:RULE-PLAT-REC-PIPE the codec is read from each packet's PT · the H264 delta before its keyframe is not framed · an unknown PT (77) is not framed (202612/20261214b)"
+    );
+}
+
+#[test]
 fn utterance_policy_splits_at_taken_and_leaves_frames_without_source_out() {
     let out = run_pipe(Policy::Utterance, &stream());
     let audio: Vec<(Option<u32>, Option<u64>, Option<String>)> = out

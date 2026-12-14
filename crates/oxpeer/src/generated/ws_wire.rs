@@ -414,12 +414,6 @@ pub struct Version {
 pub struct MlineEntry {
     pub mid: String,
     pub kind: Kind,
-    pub pt: u8,
-    pub codec: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fmtp: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rtx_pt: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,9 +425,26 @@ pub struct MlineEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubCodec {
+    pub codec: String,
+    pub pt: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fmtp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtx_pt: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubCodecs {
+    pub audio: Vec<SubCodec>,
+    pub video: Vec<SubCodec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlineTable {
     pub sfu_id: String,
     pub arev: u64,
+    pub codecs: SubCodecs,
     pub mlines: Vec<MlineEntry>,
 }
 

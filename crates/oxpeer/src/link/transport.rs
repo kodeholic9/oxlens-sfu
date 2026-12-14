@@ -90,6 +90,27 @@ pub(crate) struct Route {
     pub unit: Unit,
     pub layer_gen: u64,
     pub key_gen: u64,
+    pub codecs: Arc<Vec<RouteCodec>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RouteCodec {
+    pub codec: String,
+    pub pt: u8,
+    pub rtx_pt: Option<u8>,
+    pub nack: bool,
+    pub pli: bool,
+}
+
+impl Route {
+    pub(crate) fn resolve(&mut self, pt: u8, rtx: bool) -> bool {
+        let Some(c) = self.codecs.iter().find(|c| if rtx { c.rtx_pt == Some(pt) } else { c.pt == pt }) else { return false };
+        self.codec.clone_from(&c.codec);
+        self.pt = c.pt;
+        self.nack = c.nack;
+        self.pli = c.pli;
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -458,10 +479,14 @@ fn on_rtp(pkt: &[u8], rx: &Arc<OnceLock<Mutex<Context>>>, sink: &MediaSink, seen
         }
         Err(_) => (None, false, None),
     };
-    let Some(r) = route else {
+    let Some(mut r) = route else {
         sink.unrouted.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    if !r.resolve(h.pt, rtx) {
+        sink.unrouted.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     let body = p.slice(h.start..h.end);
     let rtp = if rtx {
         if body.len() < 2 {
@@ -891,6 +916,21 @@ async fn sctp_client(dtls: Arc<DTLSConn>, say: Say, mut ctl: mpsc::UnboundedRece
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_picks_the_codec_by_the_packet_pt_and_rtx_by_its_apt() {
+        let codecs = Arc::new(vec![
+            RouteCodec { codec: "VP8".into(), pt: 96, rtx_pt: Some(97), nack: true, pli: true },
+            RouteCodec { codec: "H264".into(), pt: 102, rtx_pt: None, nack: true, pli: false },
+        ]);
+        let base = Route { room: "r".into(), track_id: "t".into(), user_id: None, kind: "video".into(), codec: "VP8".into(), mid: "1".into(), ssrc: 1, pt: 96, nack: true, pli: true, unit: Unit::Frame, layer_gen: 0, key_gen: 0, codecs };
+        let mut r = base.clone();
+        assert!(r.resolve(102, false) && r.codec == "H264" && r.pt == 102 && !r.pli, "SDK:RULE-PLAT-SERVER the media PT picks its codec on the shared line: {r:?}");
+        let mut r = base.clone();
+        assert!(r.resolve(97, true) && r.codec == "VP8" && r.pt == 96, "SDK:RULE-PLAT-SERVER an RTX PT maps to its apt — the recovered packet carries the original codec's PT: {r:?}");
+        assert!(!base.clone().resolve(77, false), "SDK:RULE-PLAT-SERVER a PT outside the table is dropped");
+        assert!(!base.clone().resolve(103, true), "SDK:RULE-PLAT-SERVER an RTX PT the table does not list is dropped");
+    }
 
     #[test]
     fn rtx_original_restores_seq_pt_ssrc_and_keeps_csrc_ext() {

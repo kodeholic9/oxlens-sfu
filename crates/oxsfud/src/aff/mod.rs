@@ -44,7 +44,7 @@ pub fn bit_name(kind: Kind, source: Option<Source>) -> &'static str {
 }
 
 pub fn recheck(to: &Room, user: &str, streams: &[Arc<PubStream>], token: Option<oxsig::msg::Permission>) -> Result<(), Failure> {
-    for s in streams {
+    for s in streams.iter().filter(|s| s.is_half()) {
         if !crate::trk::matches_room(s.kind, s.codec.as_deref().or(Some(if s.kind == Kind::Audio { "opus" } else { "" })), s.fmtp.as_deref(), &to.media_codecs) {
             return Err(crate::trk::mismatch(s.kind, &to.media_codecs));
         }

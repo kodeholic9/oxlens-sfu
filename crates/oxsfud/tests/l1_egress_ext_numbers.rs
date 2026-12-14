@@ -74,7 +74,7 @@ fn downlink_extension_numbers_are_the_subscribers_own() {
     assert!(res.is_ok(), "stand check — a 1pc session joins with its own number table: {res:?}");
     let u = subscriber(&tag("ext-pub"));
     enter(&u.p, &r);
-    let (v, _) = published(&u.p, &r.id, Kind::Video, Duplex::Full);
+    let (v, vt) = published(&u.p, &r.id, Kind::Video, Duplex::Full);
     list(&v, true);
     ops::media::announce_add(&v);
     let s = sfu();
@@ -94,9 +94,10 @@ fn downlink_extension_numbers_are_the_subscribers_own() {
     }
     for row in [&row1, &row2] {
         let t = **row.ext.load();
-        let (_, out) = egress_of(row);
+        let (_, out) = egress_from(row, Some(vt.clone()));
         assert_eq!(rtp_ext(&out, t.mid.expect("mid number")), Some(row.mid.as_bytes().to_vec()), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress builds the extension from the row's table and the row's mid");
-        assert_eq!(out[1] & 0x7f, row.pt.load(std::sync::atomic::Ordering::Acquire), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress PT is the subscriber row's");
+        assert!(row.pt_of(v.codec_id) != 0, "stand check — the row has a PT for the source codec");
+        assert_eq!(out[1] & 0x7f, row.pt_of(v.codec_id), "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the egress PT is the subscriber's PT for the source track's codec");
         assert_eq!(rtp_body(&out), PUB_PAYLOAD, "S-cond-RULE-DOC-COND-INDEX-SERVER-10 the publisher's extension area is not carried — only the payload");
     }
 }

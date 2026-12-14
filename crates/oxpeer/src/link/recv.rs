@@ -689,7 +689,8 @@ mod tests {
 
     fn route(kind: &str, codec: &str, unit: Unit) -> Route {
         let video = kind == "video";
-        Route { room: "r".into(), track_id: "t".into(), user_id: Some("u".into()), kind: kind.into(), codec: codec.into(), mid: "1".into(), ssrc: 1111, pt: 96, nack: video, pli: video, unit, layer_gen: 0, key_gen: 0 }
+        let codecs = std::sync::Arc::new(vec![crate::link::transport::RouteCodec { codec: codec.into(), pt: 96, rtx_pt: None, nack: video, pli: video }]);
+        Route { room: "r".into(), track_id: "t".into(), user_id: Some("u".into()), kind: kind.into(), codec: codec.into(), mid: "1".into(), ssrc: 1111, pt: 96, nack: video, pli: video, unit, layer_gen: 0, key_gen: 0, codecs }
     }
 
     fn rtp(seq: u16, ts: u32, marker: bool, payload: &[u8]) -> Rtp {

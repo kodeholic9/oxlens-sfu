@@ -75,13 +75,13 @@ fn the_downlink_is_rebuilt_on_the_subscribers_own_pt_and_numbers() {
     assert!(res.is_ok(), "stand check — a 1pc session joins with its own codecs and numbers: {res:?}");
     let u = subscriber(&tag("i12-pub"));
     enter(&u.p, &r);
-    let (v, _) = published(&u.p, &r.id, Kind::Video, Duplex::Full);
+    let (v, vt) = published(&u.p, &r.id, Kind::Video, Duplex::Full);
     list(&v, true);
     ops::media::announce_add(&v);
     let s = sfu();
     let t = s.peer(&user).and_then(|p| s.table(&p)).expect("stand check — the subscriber table");
     let row = row_of(&t, Kind::Video, &v.track_id);
-    let pt = row.pt.load(std::sync::atomic::Ordering::Acquire);
+    let pt = row.pt_of(v.codec_id);
     assert_eq!(v.pt, 102, "stand check — the publisher declared PT 102");
     assert!(pt == 109 && pt != v.pt, "C-cond-RULE-DOC-COND-INDEX-12① the subscriber row carries the subscriber's PT (109), not the publisher's ({}) — got {pt}", v.pt);
     let ext = **row.ext.load();
@@ -105,7 +105,7 @@ fn the_downlink_is_rebuilt_on_the_subscribers_own_pt_and_numbers() {
     let rtx_ssrc = row.rtx_ssrc.expect("stand check — the video row has a repair SSRC");
     for (seq, padding) in [(1u16, false), (2, true)] {
         let payload = [0u8, 7, 1, 2, 3, 4, 5, 6];
-        let b = Built { pt: row.rtx_pt.load(std::sync::atomic::Ordering::Acquire), seq, ts: 9_000, ssrc: rtx_ssrc, csrc: None, marker: false, payload: &payload, padding, cluster: 0 };
+        let b = Built { pt: row.rtx_pt_of(v.codec_id), seq, ts: 9_000, ssrc: rtx_ssrc, csrc: None, marker: false, payload: &payload, padding, cluster: 0 };
         assert!(send_built(&m.workers[0], m, &row, b).is_some(), "stand check — the built packet went out (padding {padding})");
         let mut buf = [0u8; 1_500];
         let (n, _) = wire.recv_from(&mut buf).expect("stand check — the built packet reached the wire");
@@ -116,8 +116,8 @@ fn the_downlink_is_rebuilt_on_the_subscribers_own_pt_and_numbers() {
             "C-cond-RULE-DOC-COND-INDEX-13② an RTCP-path packet on the wire (retransmission · padding {padding}) carries the row's mid like media"
         );
     }
-    let (_, out) = egress_of(&row);
-    assert_eq!(out[1] & 0x7f, pt, "C-cond-RULE-DOC-COND-INDEX-12① the egress PT is the subscriber row's");
+    let (_, out) = egress_from(&row, Some(vt.clone()));
+    assert_eq!(out[1] & 0x7f, pt, "C-cond-RULE-DOC-COND-INDEX-12① the egress PT is the subscriber's PT for the source track's codec");
     assert_eq!(rtp_ext(&out, 3), Some(row.mid.as_bytes().to_vec()), "C-cond-RULE-DOC-COND-INDEX-12②③ the egress builds the extension from the row's table and mid");
     assert_eq!(rtp_body(&out), PUB_PAYLOAD, "C-cond-RULE-DOC-COND-INDEX-12③ the publisher's extension area (its mid value) is not carried — only the payload");
 }

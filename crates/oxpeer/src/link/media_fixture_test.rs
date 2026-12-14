@@ -103,7 +103,8 @@ fn annexb(nals: &[Vec<u8>]) -> Vec<u8> {
 
 fn route(kind: &str, codec: &str) -> Route {
     let video = kind == "video";
-    Route { room: "r".into(), track_id: format!("t-{codec}"), user_id: Some("u".into()), kind: kind.into(), codec: codec.into(), mid: "1".into(), ssrc: 7, pt: 96, nack: video, pli: video, unit: Unit::Frame, layer_gen: 0, key_gen: 0 }
+    let codecs = std::sync::Arc::new(vec![crate::link::transport::RouteCodec { codec: codec.into(), pt: 96, rtx_pt: None, nack: video, pli: video }]);
+    Route { room: "r".into(), track_id: format!("t-{codec}"), user_id: Some("u".into()), kind: kind.into(), codec: codec.into(), mid: "1".into(), ssrc: 7, pt: 96, nack: video, pli: video, unit: Unit::Frame, layer_gen: 0, key_gen: 0, codecs }
 }
 
 fn run(rt: &Route, frames: &[(u32, Vec<Vec<u8>>)]) -> (Vec<Frame>, Arc<Counters>) {

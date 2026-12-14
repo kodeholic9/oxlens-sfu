@@ -38,8 +38,8 @@ pub struct DownRow {
     pub slot: bool,
     pub ssrc: u32,
     pub rtx_ssrc: Option<u32>,
-    pub pt: AtomicU8,
-    pub rtx_pt: AtomicU8,
+    pub pts: [AtomicU8; crate::trk::CODEC_IDS],
+    pub rtx_pts: [AtomicU8; crate::trk::CODEC_IDS],
     pub clock: u32,
     pub opus: bool,
     pub since: AtomicU64,
@@ -87,8 +87,8 @@ impl DownRow {
             slot,
             ssrc,
             rtx_ssrc,
-            pt: AtomicU8::new(0),
-            rtx_pt: AtomicU8::new(0),
+            pts: std::array::from_fn(|_| AtomicU8::new(0)),
+            rtx_pts: std::array::from_fn(|_| AtomicU8::new(0)),
             clock,
             opus: kind == Kind::Audio,
             since: AtomicU64::new(0),
@@ -132,6 +132,25 @@ impl DownRow {
 
     pub fn rev(&self) -> u64 {
         self.since.load(Ordering::Acquire)
+    }
+
+    pub fn set_codecs(&self, list: &[(crate::trk::CodecId, u8, Option<u8>)]) {
+        for (c, pt, rtx) in list {
+            self.pts[c.ix()].store(*pt, Ordering::Release);
+            self.rtx_pts[c.ix()].store(rtx.unwrap_or(0), Ordering::Release);
+        }
+    }
+
+    pub fn pt_of(&self, codec: Option<crate::trk::CodecId>) -> u8 {
+        codec.map(|c| self.pts[c.ix()].load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    pub fn rtx_pt_of(&self, codec: Option<crate::trk::CodecId>) -> u8 {
+        codec.map(|c| self.rtx_pts[c.ix()].load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    pub fn pad_rtx_pt(&self) -> u8 {
+        self.rtx_pts.iter().map(|p| p.load(Ordering::Relaxed)).find(|p| *p != 0).unwrap_or(0)
     }
 }
 
@@ -776,7 +795,7 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64, ou
     let b0 = pkt.data[0] & 0x20;
     let csrc = if conn.source_tag { pkt.track.as_ref().map(|t| t.stream.csrc) } else { None };
     out.push(0x80 | b0 | u8::from(csrc.is_some()));
-    out.push(core::pt_byte1(pkt.data[1], row.pt.load(Ordering::Relaxed)));
+    out.push(core::pt_byte1(pkt.data[1], row.pt_of(pkt.track.as_ref().and_then(|t| t.stream.codec_id))));
     out.extend_from_slice(&mapped.seq.to_be_bytes());
     out.extend_from_slice(&mapped.ts.to_be_bytes());
     out.extend_from_slice(&row.ssrc.to_be_bytes());

@@ -63,16 +63,104 @@ pub fn row_fmtp(codec: &str) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CodecId {
+    Opus = 0,
+    Vp8 = 1,
+    H264 = 2,
+}
+
+pub const CODEC_IDS: usize = 3;
+
+impl CodecId {
+    pub fn of(kind: Kind, codec: Option<&str>) -> Option<CodecId> {
+        match kind {
+            Kind::Audio => codec.map(|c| c.eq_ignore_ascii_case("opus")).unwrap_or(true).then_some(CodecId::Opus),
+            Kind::Video => match canonical_video(codec?)? {
+                "VP8" => Some(CodecId::Vp8),
+                "H264" => Some(CodecId::H264),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CodecId::Opus => "opus",
+            CodecId::Vp8 => "VP8",
+            CodecId::H264 => "H264",
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        if self == CodecId::Opus { Kind::Audio } else { Kind::Video }
+    }
+
+    pub fn ix(self) -> usize {
+        self as usize
+    }
+
+    pub fn of_kind(kind: Kind) -> &'static [CodecId] {
+        match kind {
+            Kind::Audio => &[CodecId::Opus],
+            Kind::Video => &[CodecId::Vp8, CodecId::H264],
+        }
+    }
+}
+
+fn mismatch_with(codec: &str, track_id: Option<&str>) -> oxsig::Failure {
+    let mut d = serde_json::json!({ "codec": codec });
+    if let Some(f) = row_fmtp(codec) {
+        d["fmtp"] = serde_json::json!(f);
+    }
+    if let Some(t) = track_id {
+        d["track_id"] = serde_json::json!(t);
+    }
+    oxsig::Code::CodecMismatch.failure().with_details(d)
+}
+
 pub fn mismatch(kind: Kind, room: &MediaCodecs) -> oxsig::Failure {
     let codec = match kind {
         Kind::Audio => room.audio.clone().unwrap_or_else(|| DEFAULT_AUDIO.to_string()),
         Kind::Video => room_video(room).to_string(),
     };
-    let mut d = serde_json::json!({ "codec": codec });
-    if let Some(f) = row_fmtp(&codec) {
-        d["fmtp"] = serde_json::json!(f);
+    mismatch_with(&codec, None)
+}
+
+pub fn mismatch_registry(kind: Kind) -> oxsig::Failure {
+    mismatch_with(if kind == Kind::Audio { DEFAULT_AUDIO } else { "H264" }, None)
+}
+
+pub fn mismatch_same_mid(st: &PubStream) -> oxsig::Failure {
+    mismatch_with(st.codec_id.map(CodecId::name).unwrap_or_else(|| st.codec_name()), Some(&st.track_id))
+}
+
+pub fn matches_registry(kind: Kind, codec: Option<&str>, fmtp: Option<&str>) -> bool {
+    match kind {
+        Kind::Audio => codec.map(|c| c.eq_ignore_ascii_case("opus")).unwrap_or(true),
+        Kind::Video => match codec.and_then(canonical_video) {
+            Some("H264") => {
+                let pm = fmtp_param(fmtp, "packetization-mode").unwrap_or_else(|| "0".into());
+                pm == "1" && h264_profile(fmtp).as_deref() == Some(ROOM_H264_PROFILE)
+            }
+            Some(_) => true,
+            None => false,
+        },
     }
-    oxsig::Code::CodecMismatch.failure().with_details(d)
+}
+
+pub fn same_codec(kind: Kind, codec: Option<&str>, st: &PubStream) -> bool {
+    CodecId::of(kind, codec) == st.codec_id
+}
+
+pub fn matches_item(kind: Kind, duplex: Duplex, codec: Option<&str>, fmtp: Option<&str>, room: &MediaCodecs) -> Result<(), oxsig::Failure> {
+    if duplex == Duplex::Half {
+        if matches_room(kind, codec, fmtp, room) { Ok(()) } else { Err(mismatch(kind, room)) }
+    } else if matches_registry(kind, codec, fmtp) {
+        Ok(())
+    } else {
+        Err(mismatch_registry(kind))
+    }
 }
 
 pub fn fmtp_param(fmtp: Option<&str>, key: &str) -> Option<String> {
@@ -264,5 +352,28 @@ mod tests {
         assert_eq!(resolve_room_codecs(Some(&MediaCodecs { audio: None, video: Some("vp9".into()) })).err(), Some(Kind::Video));
         assert_eq!(resolve_room_codecs(Some(&MediaCodecs { audio: Some("PCMU".into()), video: None })).err(), Some(Kind::Audio));
         assert_eq!(supported_list(Kind::Audio), serde_json::json!(["opus"]), "연:ERR CODEC_REQUIRED — supported lists the refused kind");
+    }
+
+    #[test]
+    fn full_duplex_takes_any_supported_shape_half_takes_room_codec() {
+        let r = MediaCodecs { audio: Some("opus".into()), video: Some("H264".into()) };
+        let cb = Some("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+        assert!(matches_item(Kind::Video, Duplex::Full, Some("VP8"), None, &r).is_ok(), "연:RULE-PUB-PUBLISH-PROC full VP8 in H264 room");
+        assert!(matches_item(Kind::Video, Duplex::Full, Some("H264"), cb, &r).is_ok());
+        let half = matches_item(Kind::Video, Duplex::Half, Some("VP8"), None, &r).err().map(|f| f.details);
+        assert_eq!(half.flatten().and_then(|d| d.get("codec").cloned()), Some(serde_json::json!("H264")), "연:RULE-PUB-PUBLISH-PROC half details = room codec");
+        let vp8_room = MediaCodecs { audio: Some("opus".into()), video: Some("VP8".into()) };
+        let shape = matches_item(Kind::Video, Duplex::Full, Some("H264"), Some("packetization-mode=1;profile-level-id=640c1f"), &vp8_room).err().and_then(|f| f.details);
+        assert_eq!(shape.as_ref().and_then(|d| d.get("codec").cloned()), Some(serde_json::json!("H264")), "연:RULE-PUB-PUBLISH-PROC full shape details = registry H264 not the room codec");
+        assert_eq!(shape.and_then(|d| d.get("fmtp").cloned()), Some(serde_json::json!(FMTP_H264)));
+        assert!(matches_item(Kind::Video, Duplex::Full, Some("H264"), Some("packetization-mode=0;profile-level-id=42e01f"), &r).is_err());
+    }
+
+    #[test]
+    fn codec_ids() {
+        assert_eq!(CodecId::of(Kind::Video, Some("h264")), Some(CodecId::H264));
+        assert_eq!(CodecId::of(Kind::Video, Some("vp9")), None);
+        assert_eq!(CodecId::of(Kind::Audio, None), Some(CodecId::Opus));
+        assert_eq!(CodecId::of(Kind::Audio, Some("PCMU")), None);
     }
 }

@@ -41,7 +41,7 @@ fn join_res(room: &str, user: &str) -> serde_json::Value {
             "codecs": [{ "kind": "audio", "name": "opus", "rtcp_fb": [] }], "extmap": [], "max_bitrate_bps": 800000
         },
         "tracks": [], "version": { "epoch": "e1", "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" },
-        "mline_table": { "sfu_id": "e1", "arev": 1, "mlines": [] }
+        "mline_table": { "sfu_id": "e1", "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
     })
 }
 

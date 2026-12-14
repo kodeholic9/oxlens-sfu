@@ -117,7 +117,7 @@ fn a_pt_mismatch_is_surfaced_once_per_track_and_not_healed() {
     list(&v, true);
     ops::media::announce_add(&v);
     let row = row_of(&b.t, Kind::Video, &v.track_id);
-    let (declared, sub_pt) = (v.pt, row.pt.load(Ordering::Acquire));
+    let (declared, sub_pt) = (v.pt, row.pt_of(v.codec_id));
     let other = if declared == 120 { 121 } else { 120 };
     let got = mismatch_lines(|| feed(&vt, other, 30));
     assert_eq!(got.len(), 1, "S-sym-IMPL-PUB-ACCEPT-1 a track whose RTP arrives with another PT leaves exactly one [PT:MISMATCH] line across 30 packets: {got:?}");
@@ -126,7 +126,7 @@ fn a_pt_mismatch_is_surfaced_once_per_track_and_not_healed() {
         "S-sym-IMPL-PUB-ACCEPT-1 the line names the declared PT and the first RTP PT: {got:?}"
     );
     assert_eq!(
-        (v.pt, row.pt.load(Ordering::Acquire), row_of(&b.t, Kind::Video, &v.track_id).pt.load(Ordering::Acquire)),
+        (v.pt, row.pt_of(v.codec_id), row_of(&b.t, Kind::Video, &v.track_id).pt_of(v.codec_id)),
         (declared, sub_pt, sub_pt),
         "S-sym-IMPL-PUB-ACCEPT-1 nothing is healed — the declared PT and the subscriber row's PT stay as they were"
     );

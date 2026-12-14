@@ -63,6 +63,69 @@ fn item_shape_checks_refuse_the_whole_request() {
 }
 
 #[test]
+fn full_video_takes_any_supported_codec_and_half_takes_the_room_codec() {
+    let _g = serial();
+    let r = room(&tag("mc"));
+    let u = subscriber(&tag("mc-u"));
+    enter(&u.p, &r);
+    oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
+    let vp8 = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 21, "mid": "1", "pt": 96, "codec": "VP8" }]));
+    assert!(vp8.is_ok(), "연:RULE-PUB-PUBLISH-PROC a full-duplex VP8 video is taken in an H264 room: {vp8:?}");
+    let half = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 23, "mid": "2", "pt": 96, "codec": "VP8", "duplex": "half" }]));
+    assert_eq!(code(&half), Some(1006), "연:RULE-PUB-PUBLISH-PROC a half-duplex video must be the room codec: {half:?}");
+    assert_eq!(half.as_ref().err().and_then(|f| f.details.clone()).unwrap_or_default()["codec"], json!("H264"), "연:RULE-PUB-PUBLISH-PROC the half case names the room codec");
+    let high = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 25, "mid": "3", "pt": 100, "codec": "H264", "fmtp": "packetization-mode=1;profile-level-id=640c1f" }]));
+    assert_eq!(code(&high), Some(1006), "연:RULE-PUB-PUBLISH-PROC a full-duplex H264 outside the supported shape is refused: {high:?}");
+    let d = high.as_ref().err().and_then(|f| f.details.clone()).unwrap_or_default();
+    assert_eq!((d["codec"].clone(), d["fmtp"].clone()), (json!("H264"), json!(oxsfud::trk::FMTP_H264)), "연:RULE-PUB-PUBLISH-PROC the full shape case names the supported H264 line, not the room");
+}
+
+#[test]
+fn a_live_mid_sent_again_with_another_codec_is_refused_with_its_track_id() {
+    let _g = serial();
+    let r = room(&tag("smc"));
+    let u = subscriber(&tag("smc-u"));
+    enter(&u.p, &r);
+    oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
+    let first = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 31, "mid": "1", "pt": 102, "codec": "H264", "fmtp": "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" }]));
+    let tid = first.as_ref().ok().and_then(|v| v["tracks"][0]["track_id"].as_str().map(String::from)).expect("stand check — the H264 video is published");
+    let before = active(&u.p.user);
+    let retry = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 31, "mid": "1", "pt": 102, "codec": "h264", "fmtp": "profile-level-id=42e01f;packetization-mode=1" }]));
+    assert_eq!(retry.as_ref().ok().and_then(|v| v["tracks"][0]["track_id"].as_str().map(String::from)), Some(tid.clone()), "연:PROP-PUB-RESEND-IDEMPOTENT a retry differing only in fmtp text and name case answers with the same track: {retry:?}");
+    for (why, tracks) in [
+        ("shortcut — every item is a live mid", json!([{ "kind": "video", "ssrc": 31, "mid": "1", "pt": 96, "codec": "VP8" }])),
+        ("main path — mixed with a new item", json!([{ "kind": "audio", "ssrc": 33, "mid": "2", "pt": 111 }, { "kind": "video", "ssrc": 31, "mid": "1", "pt": 96, "codec": "VP8" }])),
+    ] {
+        let res = add(&u.p, &r.id, tracks);
+        assert_eq!(code(&res), Some(1006), "연:RULE-PUB-PUBLISH-PROC {why}: the same mid with another codec name is refused: {res:?}");
+        let d = res.as_ref().err().and_then(|f| f.details.clone()).unwrap_or_default();
+        assert_eq!((d["codec"].clone(), d["track_id"].clone()), (json!("H264"), json!(tid)), "연:RULE-PUB-PUBLISH-PROC {why}: details name the live publication's codec and track_id");
+        assert_eq!(active(&u.p.user), before, "연:RULE-PUB-PUBLISH-PROC {why}: nothing is built or replaced");
+    }
+}
+
+#[test]
+fn track_set_half_refuses_a_video_of_another_codec_than_the_room() {
+    let _g = serial();
+    let r = room(&tag("tsc"));
+    let u = subscriber(&tag("tsc-u"));
+    enter(&u.p, &r);
+    oxsfud::aff::set_pub_room(&u.p, Some(&r.id));
+    let res = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 41, "mid": "1", "pt": 96, "codec": "VP8" }, { "kind": "video", "ssrc": 43, "mid": "2", "pt": 102, "codec": "H264", "fmtp": "packetization-mode=1;profile-level-id=42e01f" }]));
+    let ids: Vec<String> = res.as_ref().ok().and_then(|v| v["tracks"].as_array().cloned()).unwrap_or_default().iter().filter_map(|t| t["track_id"].as_str().map(String::from)).collect();
+    assert_eq!(ids.len(), 2, "stand check — a VP8 and an H264 full-duplex video: {res:?}");
+    let set = |tid: &str| ops::media::track_set(&ctx_of(&u.p), &json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": tid, "duplex": "half" }));
+    let v0 = r.version().seq;
+    let f = set(&ids[0]);
+    assert_eq!(r.version().seq, v0, "C-sym-RULE-PUB-SET-PROC-3② a refused switch raises no TRACK_EVENT — seq stays");
+    assert_eq!(code(&f), Some(1006), "C-sym-RULE-PUB-SET-PROC-3① a VP8 video cannot rest into an H264 room's slot: {f:?}");
+    assert_eq!(f.as_ref().err().and_then(|f| f.details.clone()).unwrap_or_default()["codec"], json!("H264"), "C-sym-RULE-PUB-SET-PROC-3① details name the room codec");
+    let vp8 = sfu().pubs.get(&u.p.user).and_then(|c| c.find(&ids[0])).expect("stand check — the VP8 track is still there");
+    assert_eq!(vp8.duplex(), Duplex::Full, "C-sym-RULE-PUB-SET-PROC-3② nothing changes — the VP8 video stays full-duplex");
+    assert!(set(&ids[1]).is_ok(), "C-sym-RULE-PUB-SET-PROC-3③ control — the H264 video of the room codec rests");
+}
+
+#[test]
 fn a_refused_again_item_leaves_no_new_publication() {
     let _g = serial();
     let r = room(&tag("atom"));

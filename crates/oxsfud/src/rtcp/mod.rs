@@ -843,7 +843,6 @@ fn rtx_source(row: &DownRow, slot_ep: Option<u64>, out_seq: u16) -> Option<(u64,
 pub fn drain_rtx(w: &Worker, row: &DownRow) {
     let Some(m) = media() else { return };
     let now = common::clock::steady_ms();
-    let rtx_pt = row.rtx_pt.load(Ordering::Relaxed);
     let Some(rtx_ssrc) = row.rtx_ssrc else { return };
     let slot_ep = if row.slot { row.room.load().as_deref().and_then(|r| crate::ops::slot_of(r, row.kind)).map(|f| f.episode()) } else { None };
     let d = match row.nack.lock() {
@@ -858,6 +857,11 @@ pub fn drain_rtx(w: &Worker, row: &DownRow) {
         });
     }
     for (out_seq, RtxSrc { track, orig, ts_off, hlen, ts, marker }) in d.sent {
+        let rtx_pt = row.rtx_pt_of(track.stream.codec_id);
+        if rtx_pt == 0 {
+            crate::ops::drop_count("nack_no_rtx");
+            continue;
+        }
         let rseq = row.rtx_seq.fetch_add(1, Ordering::AcqRel);
         let mut payload = Vec::with_capacity(orig.len() - hlen + 2);
         payload.extend_from_slice(&out_seq.to_be_bytes());

@@ -582,7 +582,7 @@ pub fn pad_payload(len: usize) -> Vec<u8> {
 fn pad(w: &Worker, row: &DownRow, len: usize, cluster: u32) -> Option<usize> {
     let m = media()?;
     let rtx_ssrc = row.rtx_ssrc?;
-    let rtx_pt = row.rtx_pt.load(Ordering::Relaxed);
+    let rtx_pt = row.pad_rtx_pt();
     if rtx_pt == 0 {
         return None;
     }
