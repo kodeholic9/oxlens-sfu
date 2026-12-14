@@ -30,6 +30,7 @@ fn sim_stream(p: &oxsfud::link::Peer, room: &str, n: u32) -> Arc<PubStream> {
         mid: n.to_string(),
         pt: 102,
         rtx_pt: Some(103),
+        red_pt: None,
         codec: Some("H264".into()),
         fmtp: Some("packetization-mode=1;profile-level-id=42e01f".into()),
         source: None,

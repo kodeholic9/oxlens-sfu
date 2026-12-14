@@ -16,6 +16,7 @@ use ext::ExtTable;
 
 pub const START_1PC: u16 = 32;
 pub const START_2PC: u16 = 0;
+pub const RED_PT_2PC: u8 = 63;
 pub const SUB_1PC: usize = 96;
 pub const SUB_2PC: usize = 128;
 pub const FULL_AUDIO: usize = 25;
@@ -190,6 +191,7 @@ pub type CodecPt = (crate::trk::CodecId, u8, Option<u8>);
 pub struct ConnCodecs {
     pub audio: Vec<CodecPt>,
     pub video: Vec<CodecPt>,
+    pub red_pt: Option<u8>,
 }
 
 impl ConnCodecs {
@@ -206,7 +208,15 @@ impl ConnCodecs {
 
     pub fn wire(&self) -> SubCodecs {
         let one = |l: &[CodecPt]| {
-            l.iter().map(|(c, pt, rtx)| SubCodec { codec: c.name().to_string(), pt: *pt, fmtp: crate::trk::row_fmtp(c.name()), rtx_pt: *rtx }).collect()
+            l.iter()
+                .map(|(c, pt, rtx)| SubCodec {
+                    codec: c.name().to_string(),
+                    pt: *pt,
+                    fmtp: crate::trk::row_fmtp(c.name()),
+                    rtx_pt: *rtx,
+                    red_pt: if *c == crate::trk::CodecId::Opus { self.red_pt } else { None },
+                })
+                .collect()
         };
         SubCodecs { audio: one(&self.audio), video: one(&self.video) }
     }
@@ -225,6 +235,8 @@ pub struct State {
     pub gates: HashMap<String, (Arc<AtomicBool>, u64, bool)>,
     pub ready_at: HashMap<String, u64>,
     pub seeded: bool,
+    pub red_want: bool,
+    red_tags: Vec<(u8, Option<String>)>,
     pub prefs: HashMap<String, Pref>,
     pub unplaced: BTreeSet<String>,
 }
@@ -275,7 +287,7 @@ impl Table {
         self.cap
     }
 
-    pub fn seed(&self, codecs: &[JoinCodec], extmap: &[ExtMap]) -> Vec<String> {
+    pub fn seed(&self, codecs: &[JoinCodec], extmap: &[ExtMap], audio_red: bool) -> Vec<String> {
         let Ok(mut s) = self.st.lock() else { return Vec::new() };
         if s.seeded {
             let mut differs: Vec<String> = codecs
@@ -302,9 +314,14 @@ impl Table {
                     differs.push(format!("{uri}:{}>{g}", have.map(|h| h.to_string()).unwrap_or_else(|| "-".into())));
                 }
             }
+            if audio_red != s.red_want {
+                differs.push(format!("audio_red:{}>{audio_red}", s.red_want));
+            }
             return differs;
         }
         s.seeded = true;
+        s.red_want = audio_red;
+        s.red_tags = codecs.iter().filter(|c| c.kind == Kind::Audio && c.name.eq_ignore_ascii_case("red")).map(|c| (c.pt, c.fmtp.clone())).collect();
         for c in codecs {
             s.reserved.insert(c.pt);
             if let Some(r) = c.rtx_pt {
@@ -327,11 +344,30 @@ impl Table {
         Vec::new()
     }
 
-    pub fn mark_seeded(&self) {
-        if let Ok(mut s) = self.st.lock() {
-            s.seeded = true;
-            self.fill(&mut s);
+    pub fn mark_seeded(&self, audio_red: bool) -> Option<String> {
+        let Ok(mut s) = self.st.lock() else { return None };
+        if s.seeded {
+            return (audio_red != s.red_want).then(|| format!("audio_red:{}>{audio_red}", s.red_want));
         }
+        s.seeded = true;
+        s.red_want = audio_red;
+        self.fill(&mut s);
+        None
+    }
+
+    fn red_pt_for(&self, s: &mut State, opus_pt: Option<u8>) -> Option<u8> {
+        if !s.red_want || !crate::ops::red_policy() {
+            return None;
+        }
+        let opus = opus_pt?;
+        if self.pc_mode == PcMode::One {
+            let want = format!("{opus}/{opus}");
+            return s.red_tags.iter().find(|(_, f)| f.as_deref().map(str::trim) == Some(want.as_str())).map(|(pt, _)| *pt);
+        }
+        let used: BTreeSet<u8> = s.pts.values().flat_map(|(a, b)| [Some(*a), *b]).flatten().chain(s.reserved.iter().copied()).collect();
+        let pt = if used.contains(&RED_PT_2PC) { (96u8..=127).chain(35u8..=63).find(|x| !used.contains(x))? } else { RED_PT_2PC };
+        s.reserved.insert(pt);
+        Some(pt)
     }
 
     fn fill(&self, s: &mut State) -> ConnCodecs {
@@ -354,6 +390,8 @@ impl Table {
                 }
             }
         }
+        let opus_pt = out.audio.iter().find(|(c, _, _)| *c == crate::trk::CodecId::Opus).map(|(_, pt, _)| *pt);
+        out.red_pt = self.red_pt_for(s, opus_pt);
         s.codecs = Some(out.clone());
         out
     }
@@ -477,6 +515,9 @@ impl Table {
         let mid = self.start() + s.rows.len() as u16;
         let down = Arc::new(DownRow::create(self.conn.clone(), mid.to_string(), kind, class == Class::Slot, ssrc, rtx_ssrc, self.acked.clone()));
         down.set_codecs(list);
+        if kind == Kind::Audio {
+            down.set_red_pt(codecs.red_pt);
+        }
         down.ext.store(self.ext.load_full());
         s.rows.push(Row {
             mid,
@@ -918,9 +959,9 @@ mod tests {
         let h264 =
             JoinCodec { kind: Kind::Video, pt: 102, name: "H264".into(), fmtp: Some("packetization-mode=1;profile-level-id=42e01f".into()), rtx_pt: Some(103) };
         let mid = |id| vec![ExtMap { id, uri: URI_MID.into() }];
-        assert!(t.seed(&[opus(111), h264.clone()], &mid(1)).is_empty(), "first join seeds the table");
-        assert!(t.seed(&[opus(111), h264.clone()], &mid(1)).is_empty(), "정:IMPL-SUB-SUBSCRIBER-TABLE same tags on a later join are not an exception");
-        let d = t.seed(&[opus(109), h264], &mid(3));
+        assert!(t.seed(&[opus(111), h264.clone()], &mid(1), false).is_empty(), "first join seeds the table");
+        assert!(t.seed(&[opus(111), h264.clone()], &mid(1), false).is_empty(), "정:IMPL-SUB-SUBSCRIBER-TABLE same tags on a later join are not an exception");
+        let d = t.seed(&[opus(109), h264], &mid(3), false);
         assert_eq!(d.len(), 2, "{d:?}");
         assert!(d[0].ends_with(":111>109") && d[1].ends_with(":1>3"), "정:IMPL-SUB-SUBSCRIBER-TABLE a later join that differs is ignored and reported {d:?}");
         assert_eq!(t.ext.load().mid, Some(1), "ignored — the seeded table stays");
@@ -1072,7 +1113,7 @@ mod tests {
         let t = Table::new(Transport::new(1, "u", "", Role::Both, 0, false), PcMode::One, 40);
         let h264 = JoinCodec { kind: Kind::Video, pt: 102, name: "H264".into(), fmtp: Some("packetization-mode=1;profile-level-id=42e01f".into()), rtx_pt: Some(103) };
         let opus = JoinCodec { kind: Kind::Audio, pt: 111, name: "opus".into(), fmtp: None, rtx_pt: None };
-        t.seed(&[opus, h264], &[]);
+        t.seed(&[opus, h264], &[], false);
         let names: Vec<String> = t.snapshot("e").codecs.video.iter().map(|c| c.codec.clone()).collect();
         assert_eq!(names, vec!["H264".to_string()], "연:SUB.type.MlineTable 1pc video list = join tags ∩ supported");
         let mut c: Vec<Cand> = (0..FULL_VIDEO).map(|i| vid(&format!("h{i}"), "H264", 0)).collect();

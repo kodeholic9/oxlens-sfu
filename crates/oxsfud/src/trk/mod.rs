@@ -24,6 +24,11 @@ pub fn item_misfit(t: &PublishTrack) -> Option<&'static str> {
 }
 
 pub fn item_shape(t: &PublishTrack) -> Option<&'static str> {
+    if let Some(r) = t.red_pt
+        && (t.kind == Kind::Video || r == t.pt)
+    {
+        return Some("red_pt");
+    }
     let simulcast = t.simulcast.unwrap_or(false);
     if simulcast && t.duplex == Some(Duplex::Half) {
         return Some("simulcast");

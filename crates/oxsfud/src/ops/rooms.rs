@@ -33,8 +33,8 @@ fn ok<T: serde::Serialize>(v: &T) -> Result<Value, Failure> {
 }
 
 fn codecs_policy() -> Vec<CodecPolicy> {
-    let v = |n: &str| CodecPolicy { kind: Kind::Video, name: n.to_string(), rtcp_fb: ["nack", "nack pli", "ccm fir", "transport-cc"].iter().map(|x| x.to_string()).collect() };
-    let mut out = vec![CodecPolicy { kind: Kind::Audio, name: "opus".into(), rtcp_fb: vec!["transport-cc".into()] }];
+    let v = |n: &str| CodecPolicy { kind: Kind::Video, name: n.to_string(), rtcp_fb: ["nack", "nack pli", "ccm fir", "transport-cc"].iter().map(|x| x.to_string()).collect(), red: None };
+    let mut out = vec![CodecPolicy { kind: Kind::Audio, name: "opus".into(), rtcp_fb: vec!["transport-cc".into()], red: super::red_policy().then_some(true) }];
     out.extend(crate::trk::SUPPORTED_VIDEO.iter().map(|n| v(n)));
     out
 }
@@ -170,12 +170,12 @@ pub fn join(c: &Ctx, body: &Value) -> Result<Value, Failure> {
     if peer.pc_mode == PcMode::One {
         let codecs = req.codecs.clone().unwrap_or_default();
         let extmap = req.extmap.clone().unwrap_or_default();
-        let differs = table.seed(&codecs, &extmap);
+        let differs = table.seed(&codecs, &extmap, req.audio_red.unwrap_or(false));
         if !differs.is_empty() {
             tracing::info!(kind = "diag", spec = "SV-IMPL-SUB-SUBSCRIBER-TABLE", session = %c.session, user = %c.user, "in.differs" = %differs.join(","), "1pc join number tags differ from the table, ignored");
         }
-    } else {
-        table.mark_seeded();
+    } else if let Some(d) = table.mark_seeded(req.audio_red.unwrap_or(false)) {
+        tracing::info!(kind = "diag", spec = "SV-IMPL-SUB-SUBSCRIBER-TABLE", session = %c.session, user = %c.user, "in.differs" = %d, "2pc join audio_red differs from the table, ignored");
     }
     if let Ok(mut g) = peer.rooms.lock() {
         g.insert(req.room_id.clone(), common::random_hex(8));

@@ -24,6 +24,7 @@ fn video(user: &str, codec: &str, pt: u8, ssrc: u32) -> (Arc<PubStream>, Arc<Pub
         mid: "1".into(),
         pt,
         rtx_pt: None,
+        red_pt: None,
         codec: Some(codec.into()),
         fmtp: None,
         source: None,

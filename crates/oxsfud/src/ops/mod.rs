@@ -65,6 +65,7 @@ pub const DROP_NAMES: &[&str] = &[
     "pli_throttled",
     "pli_unbound",
     "pli_no_source",
+    "red_invalid",
     "nack_audio",
     "nack_no_rtx",
     "rtx_gate",
@@ -126,6 +127,10 @@ pub fn policy() -> &'static Policy {
         Some(s) => &s.policy,
         None => DEFAULT_POLICY.get_or_init(Policy::default),
     }
+}
+
+pub fn red_policy() -> bool {
+    policy().media.audio_red == common::policy::MediaAudiored::On
 }
 
 pub fn pubs() -> &'static Pubs {

@@ -503,6 +503,7 @@ impl Core {
             fmtp: t.fmtp.clone(),
             pt: t.pt,
             rtx_pt: t.rtx.map(|r| r.1),
+            red_pt: None,
             rtx_ssrc: if t.simulcast { None } else { t.rtx.map(|r| r.0) },
             source: if video { Some(Source::Camera) } else { None },
             duplex: Some(if t.half { Duplex::Half } else { Duplex::Full }),

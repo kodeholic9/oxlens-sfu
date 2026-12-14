@@ -47,6 +47,7 @@ pub struct StreamInit {
     pub mid: String,
     pub pt: u8,
     pub rtx_pt: Option<u8>,
+    pub red_pt: Option<u8>,
     pub codec: Option<String>,
     pub fmtp: Option<String>,
     pub source: Option<Source>,
@@ -65,6 +66,7 @@ pub struct PubStream {
     pub mid: String,
     pub pt: u8,
     pub rtx_pt: Option<u8>,
+    pub red_pt: Option<u8>,
     pub codec: Option<String>,
     pub codec_id: Option<crate::trk::CodecId>,
     pub fmtp: Option<String>,
@@ -108,6 +110,7 @@ impl PubStream {
             mid: i.mid,
             pt: i.pt,
             rtx_pt: i.rtx_pt,
+            red_pt: if i.kind == Kind::Audio { i.red_pt } else { None },
             codec_id: crate::trk::CodecId::of(i.kind, i.codec.as_deref()),
             codec: i.codec,
             fmtp: i.fmtp,
@@ -328,6 +331,7 @@ pub struct PubTrack {
     pub rate: Mutex<crate::sim::LayerRate>,
     pub rate_tl: Mutex<[crate::sim::LayerRate; crate::sim::strategy::TL_SLOTS]>,
     pub dd: Mutex<Option<crate::sim::dd::DdStructure>>,
+    pub red: Mutex<crate::fwd::red::Ingress>,
 }
 
 static SRC: AtomicU64 = AtomicU64::new(1);
@@ -356,6 +360,7 @@ impl PubTrack {
             rate: Mutex::new(crate::sim::LayerRate::default()),
             rate_tl: Mutex::new(Default::default()),
             dd: Mutex::new(None),
+            red: Mutex::new(crate::fwd::red::Ingress::default()),
         })
     }
 
@@ -396,7 +401,7 @@ impl PubTrack {
         if self.stream.first_rtp_ms.compare_exchange(0, now_ms, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             crate::ops::first_rtp(&self.stream);
         }
-        if !self.stream.pt_checked.swap(true, Ordering::AcqRel) && rtp.pt != self.stream.pt {
+        if !self.stream.pt_checked.swap(true, Ordering::AcqRel) && rtp.pt != self.stream.pt && Some(rtp.pt) != self.stream.red_pt {
             tracing::warn!(
                 kind = "diag",
                 spec = "SV-IMPL-PUB-ACCEPT",

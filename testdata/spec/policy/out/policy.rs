@@ -82,6 +82,13 @@ pub enum MediaLayerstrategy {
     Halve_wait,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaAudiored {
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Media {
@@ -94,6 +101,7 @@ pub struct Media {
     pub pli_throttle_high_ms: u32,
     pub pli_throttle_low_ms: u32,
     pub pli_reopen_margin_ms: u32,
+    pub audio_red: MediaAudiored,
 }
 impl Default for Media {
     fn default() -> Self {
@@ -107,6 +115,7 @@ impl Default for Media {
             pli_throttle_high_ms: 1_000,
             pli_throttle_low_ms: 500,
             pli_reopen_margin_ms: 100,
+            audio_red: MediaAudiored::On,
         }
     }
 }

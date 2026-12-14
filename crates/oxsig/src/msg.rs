@@ -150,6 +150,8 @@ pub struct CodecPolicy {
     pub kind: Kind,
     pub name: String,
     pub rtcp_fb: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +219,8 @@ pub struct PublishTrack {
     pub pt: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtx_pt: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_pt: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtx_ssrc: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +331,8 @@ pub struct SubCodec {
     pub fmtp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtx_pt: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_pt: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -904,6 +910,8 @@ pub struct RoomJoinReq {
     pub extmap: Option<Vec<ExtMap>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codecs: Option<Vec<JoinCodec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_red: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

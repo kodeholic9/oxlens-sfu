@@ -66,7 +66,7 @@ mod pc_mode_test {
         }
         assert!(pt_row(Codec::Other).is_none());
         let (extmap, codecs) = join_tags();
-        let body = serde_json::to_value(crate::generated::ws_wire::RoomJoinReq { room_id: "r".into(), role: None, select: Some(false), extmap: Some(extmap), codecs: Some(codecs), join_id: None }).unwrap_or_default();
+        let body = serde_json::to_value(crate::generated::ws_wire::RoomJoinReq { room_id: "r".into(), role: None, select: Some(false), extmap: Some(extmap), codecs: Some(codecs), join_id: None, audio_red: None }).unwrap_or_default();
         assert_eq!(body["codecs"][0]["kind"], "audio", "코덱 줄은 kind 를 싣는다(CAND-ROOM-JOIN-CODEC-KIND)");
         assert_eq!(body["extmap"][0]["id"], 1);
     }

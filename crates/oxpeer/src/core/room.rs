@@ -279,7 +279,7 @@ impl Core {
             r.join_sel = sel;
         }
         let (extmap, codecs) = super::pcmode::join_tags();
-        let req = RoomJoinReq { room_id: id.to_string(), role: None, select: Some(sel), extmap: Some(extmap), codecs: Some(codecs), join_id: self.jids.str(jid).map(str::to_string) };
+        let req = RoomJoinReq { room_id: id.to_string(), role: None, select: Some(sel), extmap: Some(extmap), codecs: Some(codecs), join_id: self.jids.str(jid).map(str::to_string), audio_red: None };
         let epoch = self.rooms[id].req_epoch;
         self.request(Op::RoomJoin, super::to_body(&req), Purpose::RoomJoin { room: id.to_string(), epoch, jid });
     }

@@ -109,6 +109,22 @@ pub enum MediaBwemode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum MediaAudiored {
+    On,
+    Off,
+}
+
+impl MediaAudiored {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaAudiored::On => "on",
+            MediaAudiored::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaAutolayer {
     Off,
     V1,
@@ -155,6 +171,7 @@ pub struct Media {
     pub pli_throttle_high_ms: u32,
     pub pli_throttle_low_ms: u32,
     pub pli_reopen_margin_ms: u32,
+    pub audio_red: MediaAudiored,
 }
 impl Default for Media {
     fn default() -> Self {
@@ -168,6 +185,7 @@ impl Default for Media {
             pli_throttle_high_ms: 1_000,
             pli_throttle_low_ms: 500,
             pli_reopen_margin_ms: 100,
+            audio_red: MediaAudiored::On,
         }
     }
 }
@@ -469,6 +487,7 @@ impl Policy {
             ("media.pli_throttle_high_ms".into(), m.pli_throttle_high_ms.to_string()),
             ("media.pli_throttle_low_ms".into(), m.pli_throttle_low_ms.to_string()),
             ("media.pli_reopen_margin_ms".into(), m.pli_reopen_margin_ms.to_string()),
+            ("media.audio_red".into(), m.audio_red.as_str().into()),
         ]
     }
 }
@@ -492,6 +511,9 @@ mod tests {
         assert!(Policy::parse("[media]\npli_reopen_margin_ms = 1000\n").is_ok(), "PL-KEY-MEDIA-PLI-REOPEN-MARGIN-MS 바닥 + 여유가 창 이상이어도 막지 않는다 — 그 층의 다시 열림만 뜻이 없어진다");
         let p = Policy::parse("[media]\nauto_layer = \"v2\"\n").unwrap();
         assert_eq!(p.media.auto_layer, MediaAutolayer::V2);
+        assert_eq!(Policy::default().media.audio_red, MediaAudiored::On, "PL-KEY-MEDIA-AUDIO-RED① 배포 기본 on(202612/20261215a D3)");
+        assert_eq!(Policy::parse("[media]\naudio_red = \"off\"\n").unwrap().media.audio_red, MediaAudiored::Off, "PL-KEY-MEDIA-AUDIO-RED② off 를 읽는다");
+        assert!(Policy::parse("[media]\naudio_red = \"maybe\"\n").is_err(), "PL-KEY-MEDIA-AUDIO-RED② 모르는 값은 기동 실패");
     }
 
     #[test]

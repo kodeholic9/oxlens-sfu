@@ -115,7 +115,7 @@ pub fn subscriber_slots(user: &str, sid: &str, slot_budget: usize) -> Sub {
     let publish = Transport::new(s.next_id(), user, &session, Role::Publish, 0, false);
     let subscribe = Transport::new(s.next_id(), user, &session, Role::Subscribe, 0, false);
     let t = Table::new(subscribe.clone(), PcMode::Two, slot_budget);
-    t.mark_seeded();
+    t.mark_seeded(false);
     s.tables.insert(t.clone());
     let p = Arc::new(Peer {
         user: user.into(),
@@ -172,6 +172,7 @@ pub fn stream_as(user: &str, room: &str, kind: Kind, duplex: Duplex) -> Arc<PubS
         mid: n.to_string(),
         pt: if audio { 111 } else { 102 },
         rtx_pt: if audio { None } else { Some(103) },
+        red_pt: None,
         codec: Some(if audio { "opus" } else { "H264" }.into()),
         fmtp: if audio { None } else { Some("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".into()) },
         source: None,
@@ -381,6 +382,8 @@ pub fn publisher_rtp() -> oxsfud::fwd::Pkt {
         ep: 0,
         pic: None,
         tl: None,
+        red: None,
+        lane: oxsfud::fwd::red::Lane::All,
     }
 }
 
@@ -477,6 +480,7 @@ pub fn sim_publisher(r: &Room, name: &str) -> SimPub {
         mid: n.to_string(),
         pt: 96,
         rtx_pt: Some(97),
+        red_pt: None,
         codec: Some("VP8".into()),
         fmtp: None,
         source: None,
@@ -538,6 +542,8 @@ pub fn pkt_of(t: &Arc<PubTrack>, plain: &bytes::Bytes) -> oxsfud::fwd::Pkt {
         ep: 0,
         pic: oxsfud::fwd::core::vp8_pic(payload),
         tl: oxsfud::sim::temporal::vp8_tl(payload),
+        red: None,
+        lane: oxsfud::fwd::red::Lane::All,
     }
 }
 

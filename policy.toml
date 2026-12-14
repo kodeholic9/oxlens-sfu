@@ -14,6 +14,7 @@ slot_mid_reserve = 40
 pli_throttle_high_ms = 1000
 pli_throttle_low_ms = 500
 pli_reopen_margin_ms = 100
+audio_red = "on"
 auto_layer = "v2"
 layer_strategy = "lowest_temporal"
 

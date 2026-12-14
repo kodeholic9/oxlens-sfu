@@ -36,7 +36,7 @@ fn subscriber_one(user: &str) -> Sub {
     let publish = Transport::new(s.next_id(), user, &session, Role::Publish, 0, false);
     let subscribe = Transport::new(s.next_id(), user, &session, Role::Subscribe, 0, false);
     let t = Table::new(subscribe.clone(), PcMode::One, s.policy.media.slot_mid_reserve as usize);
-    t.mark_seeded();
+    t.mark_seeded(false);
     s.tables.insert(t.clone());
     let p = Arc::new(Peer {
         user: user.into(),

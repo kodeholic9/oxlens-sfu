@@ -9,6 +9,7 @@ pub mod opus_fmtp_default {
     pub const USEINBANDFEC: i64 = 1;
     pub const STEREO: i64 = 0;
 }
+pub const AUDIO_RED: bool = true;
 pub const SIMULCAST_LAYERS_JSON: &str = "[{\"rid\":\"l\",\"scaleResolutionDownBy\":4,\"maxBitrate\":160000,\"maxFramerate\":20,\"scalabilityMode\":\"L1T3\"},{\"rid\":\"m\",\"scaleResolutionDownBy\":2,\"maxBitrate\":450000,\"maxFramerate\":20,\"scalabilityMode\":\"L1T3\"},{\"rid\":\"h\",\"scaleResolutionDownBy\":1,\"maxBitrate\":1650000,\"maxFramerate\":30,\"scalabilityMode\":\"L1T3\"}]";
 pub mod camera_capture {
     pub const WIDTH: i64 = 1280;

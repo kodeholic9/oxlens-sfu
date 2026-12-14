@@ -558,6 +558,24 @@
    "wire": "—"
   },
   {
+   "group": "media",
+   "key": "audio_red",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "on",
+     "off"
+    ]
+   },
+   "def": "on",
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 음성 RED(RFC 2198 — 정:IMPL-FWD-AUDIO-RED · 연:LINK.type.ServerConfig `CodecPolicy.red`). `on` 이면 `server_config.codecs` 의 opus 원소에 `red:true` 를 싣고, 입장에 RED 수신 신고(`audio_red`)를 실은 연결의 구독 표 opus 원소에 `red_pt` 를 준다 — 클라는 발행 줄에 red 를 opus 앞에 둔다. `off` 면 칸을 싣지 않고 신고가 와도 `red_pt` 를 주지 않는다(발행자가 RED 를 보내지 않는다 · 음성은 opus 만). ★바꾼 값은 새 연결부터다 — 구독 표 · 발행 줄은 연결이 사는 동안 그대로. ★켜면 말하는 동안 발화자 상향 · RED 줄 하향이 각각 약 +34 kbps(opus 32 kbps · 중복 1 — 무전 1,000 청취자 방 서버 내보냄 약 +34 Mbps)",
+   "why": "20261215 부장님 결정(202612/20261215a D3 「추천대로」) — 기본 켬(LiveKit client-sdk-js 기본 `red: true` 와 같다 · Jitsi 는 기본 끔). 목적이 모바일 손실이고 말 없을 때(DTX) 비용이 거의 없다",
+   "wire": "`server_config.codecs` opus 원소 `red`"
+  },
+  {
    "group": "floor",
    "key": "queue_max",
    "ty": {
@@ -760,6 +778,7 @@
   "pttTailMs",
   "deviceAcquireTimeoutMs",
   "opusFmtpDefault",
+  "audioRed",
   "simulcastLayers",
   "cameraCapture",
   "screenShare",

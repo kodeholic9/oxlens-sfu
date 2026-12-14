@@ -399,6 +399,7 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                     mid: t.mid.clone(),
                     pt: t.pt,
                     rtx_pt: t.rtx_pt,
+                    red_pt: t.red_pt,
                     codec,
                     fmtp: t.fmtp.clone(),
                     source: t.source,
