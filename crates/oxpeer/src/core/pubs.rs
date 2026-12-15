@@ -26,7 +26,7 @@ use crate::link::send::{ticks, ExtIds, OutFrame, SendTrack, Stamp};
 use crate::link::transport::PubOut;
 use crate::sig::{Outcome, Purpose};
 
-use super::midpool::reseat;
+use super::midpool::{Want, reseat};
 use super::pcmode::{URI_AUDIO_LEVEL, URI_MID, URI_REPAIR_RID, URI_RID, URI_TWCC, ext_id, pt_row};
 
 const SSRC_COLLISION: i64 = 3008;
@@ -256,7 +256,7 @@ impl Core {
         {
             o.set_twcc(ext.twcc);
         }
-        let Some(slot) = self.mid_seat(&server, spec.kind, spec.simulcast) else {
+        let Some(slot) = self.mid_seat(&server, spec.kind, spec.simulcast, &codec) else {
             let _ = tx.send(Err(mid_exhausted()));
             return;
         };
@@ -322,9 +322,9 @@ impl Core {
         self.links.get(server).and_then(|l| l.table.as_ref()).map(|t| t.mlines.iter().filter_map(|m| m.mid.parse().ok()).collect()).unwrap_or_default()
     }
 
-    fn mid_seat(&mut self, server: &str, kind: Kind, simulcast: bool) -> Option<u8> {
+    fn mid_seat(&mut self, server: &str, kind: Kind, simulcast: bool, codec: &str) -> Option<u8> {
         let recv = self.recv_mids(server);
-        reseat(&mut self.pub_mids, "", None, server, kind, simulcast, &recv)
+        reseat(&mut self.pub_mids, "", None, server, Want { kind, simulcast, codec }, &recv)
     }
 
     fn mid_release(&mut self, server: &str, slot: Option<u8>) {
@@ -689,9 +689,9 @@ impl Core {
         if old == server && t.slot.is_some() {
             return true;
         }
-        let (kind, simulcast, held) = (t.kind, t.simulcast, t.slot);
+        let (kind, simulcast, held, codec) = (t.kind, t.simulcast, t.slot, t.codec.clone());
         let recv = self.recv_mids(&server);
-        let slot = reseat(&mut self.pub_mids, &old, held, &server, kind, simulcast, &recv);
+        let slot = reseat(&mut self.pub_mids, &old, held, &server, Want { kind, simulcast, codec: &codec }, &recv);
         let Some(t) = self.pubs.get_mut(&id) else { return false };
         t.slot = slot;
         if let Ok(mut g) = t.io.server.lock() {

@@ -156,39 +156,101 @@ fn h264(f: &[u8]) -> Vec<Vec<u8>> {
 
 #[derive(Debug, Default)]
 pub(crate) struct ParamSets {
-    sps: Option<Vec<u8>>,
-    pps: Option<Vec<u8>>,
+    sps: std::collections::HashMap<u32, Vec<u8>>,
+    pps: std::collections::HashMap<u32, (u32, Vec<u8>)>,
+}
+
+struct Bits {
+    b: Vec<u8>,
+    i: usize,
+}
+
+impl Bits {
+    fn of(nal: &[u8], skip: usize) -> Bits {
+        let mut b = Vec::with_capacity(32);
+        let mut zeros = 0;
+        for &x in nal.iter().skip(skip).take(48) {
+            if zeros >= 2 && x == 3 {
+                zeros = 0;
+                continue;
+            }
+            zeros = if x == 0 { zeros + 1 } else { 0 };
+            b.push(x);
+        }
+        Bits { b, i: 0 }
+    }
+
+    fn bit(&mut self) -> Option<u32> {
+        let v = self.b.get(self.i / 8).map(|x| u32::from((x >> (7 - self.i % 8)) & 1));
+        self.i += 1;
+        v
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut lead = 0;
+        while self.bit()? == 0 {
+            lead += 1;
+            if lead > 31 {
+                return None;
+            }
+        }
+        let mut v = 0u32;
+        for _ in 0..lead {
+            v = (v << 1) | self.bit()?;
+        }
+        Some((1u32 << lead) - 1 + v)
+    }
+}
+
+fn sps_id(n: &[u8]) -> Option<u32> {
+    Bits::of(n, 4).ue()
+}
+
+fn pps_ids(n: &[u8]) -> Option<(u32, u32)> {
+    let mut b = Bits::of(n, 1);
+    Some((b.ue()?, b.ue()?))
+}
+
+fn slice_pps(n: &[u8]) -> Option<u32> {
+    let mut b = Bits::of(n, 1);
+    b.ue()?;
+    b.ue()?;
+    b.ue()
 }
 
 impl ParamSets {
     pub(crate) fn fill<'a>(&mut self, f: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
         let nals = annexb(f);
-        let (mut has_sps, mut has_pps, mut idr) = (false, false, false);
+        let mut idr = None;
         for n in &nals {
             match n[0] & 0x1f {
                 7 => {
-                    has_sps = true;
-                    self.sps = Some(n.to_vec());
+                    if let Some(id) = sps_id(n) {
+                        self.sps.insert(id, n.to_vec());
+                    }
                 }
                 8 => {
-                    has_pps = true;
-                    self.pps = Some(n.to_vec());
+                    if let Some((id, sps)) = pps_ids(n) {
+                        self.pps.insert(id, (sps, n.to_vec()));
+                    }
                 }
-                5 => idr = true,
+                5 if idr.is_none() => idr = slice_pps(n),
                 _ => {}
             }
         }
-        match (&self.sps, &self.pps) {
-            (Some(sps), Some(pps)) if idr && !(has_sps && has_pps) => {
-                let mut out = Vec::with_capacity(f.len() + sps.len() + pps.len() + 8);
-                for n in [sps.as_slice(), pps.as_slice()].into_iter().chain(nals.into_iter().filter(|n| !matches!(n[0] & 0x1f, 7 | 8))) {
-                    out.extend([0, 0, 0, 1]);
-                    out.extend_from_slice(n);
-                }
-                std::borrow::Cow::Owned(out)
-            }
-            _ => std::borrow::Cow::Borrowed(f),
+        let Some(pps_id) = idr else { return std::borrow::Cow::Borrowed(f) };
+        let Some((sps_ref, pps)) = self.pps.get(&pps_id) else { return std::borrow::Cow::Borrowed(f) };
+        let Some(sps) = self.sps.get(sps_ref) else { return std::borrow::Cow::Borrowed(f) };
+        let has = |want: &[u8]| nals.contains(&want);
+        if has(sps) && has(pps) {
+            return std::borrow::Cow::Borrowed(f);
         }
+        let mut out = Vec::with_capacity(f.len() + sps.len() + pps.len() + 8);
+        for n in [sps.as_slice(), pps.as_slice()].into_iter().chain(nals.iter().copied().filter(|n| *n != sps.as_slice() && *n != pps.as_slice())) {
+            out.extend([0, 0, 0, 1]);
+            out.extend_from_slice(n);
+        }
+        std::borrow::Cow::Owned(out)
     }
 }
 
@@ -568,7 +630,7 @@ mod tests {
     #[test]
     fn h264_idr_without_headers_gets_the_last_sps_pps() {
         let mut t = SendTrack::new(0xC1, 102, Some((0xC2, 103)), Codec::H264, true, "1".into(), ExtIds::default());
-        let (sps, pps) = ([0x67u8, 0x42, 0xe0, 0x1f], [0x68u8, 0xce, 0x3c, 0x80]);
+        let (sps, pps) = ([0x67u8, 0x42, 0xe0, 0x1f, 0x80], [0x68u8, 0xce, 0x3c, 0x80]);
         let idr = [0x65u8, 0x88, 0x84, 0x21];
         let first_nals = |pkts: &[Vec<u8>]| -> Vec<Vec<u8>> {
             let mut out = Vec::new();
@@ -603,6 +665,13 @@ mod tests {
         t.frame(&of(&ann(&[&pps2]), false), 12_000, t0, false);
         let p = t.frame(&of(&ann(&[&sps, &idr]), true), 15_000, t0, false);
         assert_eq!(first_nals(&p), vec![sps.to_vec(), pps2.to_vec(), idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4⑤ 하나만 빠져도 마지막 것 둘을 차례대로(SPS · PPS · IDR)");
+        let pps_id1 = [0x68u8, 0x58, 0x80];
+        t.frame(&of(&ann(&[&pps_id1]), false), 18_000, t0, false);
+        let p = t.frame(&of(&ann(&[&idr]), true), 21_000, t0, false);
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps2.to_vec(), idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4⑥ id 마다 쥔다 — 마지막에 본 PPS(id 1)가 아니라 IDR 이 가리키는 PPS(id 0)와 그 SPS");
+        let idr_pps1 = [0x65u8, 0x88, 0x40];
+        let p = t.frame(&of(&ann(&[&idr_pps1]), true), 24_000, t0, false);
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps_id1.to_vec(), idr_pps1.to_vec()], "K-sym-RULE-PLAT-SERVER-4⑥ PPS id 1 을 가리키는 IDR 에는 PPS id 1");
     }
 
     #[test]
