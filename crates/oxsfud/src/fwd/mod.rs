@@ -755,14 +755,14 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
             Err(why) => {
                 crate::ops::drop_count(why);
                 if red_pt.is_some() {
-                    red_drop(track);
+                    red_drop(track, rtp.seq);
                 }
                 return;
             }
         };
         let Some(ep) = fan.admit(&tr.user) else {
             if red_pt.is_some() {
-                red_drop(track);
+                red_drop(track, rtp.seq);
             }
             if pre_release(at_us, tr.release_rx_us.load(Ordering::Acquire)) {
                 crate::ops::drop_count("pre_release_tail");
@@ -797,7 +797,7 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         if let Some(why) = pub_gate(stream, room.as_deref().map(|r| r.as_str())) {
             crate::ops::drop_count(why);
             if red_pt.is_some() {
-                red_drop(track);
+                red_drop(track, rtp.seq);
             }
             return;
         }
@@ -857,9 +857,9 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     BUCKETS.set(by_worker);
 }
 
-fn red_drop(track: &crate::r#pub::PubTrack) {
+fn red_drop(track: &crate::r#pub::PubTrack, seq: u16) {
     if let Ok(mut g) = track.red.lock() {
-        g.on_drop();
+        g.on_drop(seq);
     }
 }
 
@@ -867,6 +867,7 @@ fn red_pass(track: &Arc<crate::r#pub::PubTrack>, dest: red::Dest, rtp: &Rtp<'_>,
     let mut out = [None, None];
     let Ok(mut g) = track.red.lock() else { return out };
     let cut = g.pass(dest, rtp.ts);
+    g.observe(rtp.seq);
     pkt.lane = g.lane(rtp.seq);
     if let red::Body::Red(r) = pkt.body {
         let r = red::Red { cut, ..r };

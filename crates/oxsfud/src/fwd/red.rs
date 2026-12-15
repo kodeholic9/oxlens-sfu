@@ -261,22 +261,24 @@ impl SeqWin {
         if self.bits & (1u64 << back) != 0 { Seen::Yes } else { Seen::No }
     }
 
-    pub fn mark(&mut self, seq: u16) {
+    pub fn advance(&mut self, seq: u16) {
         let Some(top) = self.top else {
             self.top = Some(seq);
-            self.bits = 1;
+            self.bits = 0;
             return;
         };
         let ahead = seq.wrapping_sub(top);
         if (ahead as i16) > 0 {
             self.bits = if ahead >= SEQ_WINDOW { 0 } else { self.bits << ahead };
-            self.bits |= 1;
             self.top = Some(seq);
-        } else {
-            let back = top.wrapping_sub(seq);
-            if back < SEQ_WINDOW {
-                self.bits |= 1u64 << back;
-            }
+        }
+    }
+
+    pub fn mark(&mut self, seq: u16) {
+        self.advance(seq);
+        let back = self.top.unwrap_or(seq).wrapping_sub(seq);
+        if back < SEQ_WINDOW {
+            self.bits |= 1u64 << back;
         }
     }
 
@@ -328,8 +330,14 @@ pub struct Ingress {
 }
 
 impl Ingress {
-    pub fn on_drop(&mut self) {
+    pub fn on_drop(&mut self, seq: u16) {
         self.dropped = true;
+        self.observe(seq);
+    }
+
+    pub fn observe(&mut self, seq: u16) {
+        self.sent.win.advance(seq);
+        self.recovered.advance(seq);
     }
 
     pub fn pass(&mut self, dest: Dest, ts: u32) -> Cut {
@@ -478,7 +486,7 @@ mod tests {
         assert_eq!(g.pass(Dest::Episode(5), 10_000 + TS_WINDOW), Cut::Keep);
         assert_eq!(g.pass(Dest::Episode(5), 9_000), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ past start + 2^14 the cut is latched done");
         assert_eq!(g.pass(Dest::Episode(6), 50_000), Cut::Before(50_000));
-        g.on_drop();
+        g.on_drop(0);
         assert_eq!(g.pass(Dest::Episode(6), 60_000), Cut::Before(60_000));
         assert_eq!(g.pass(Dest::Full, 61_000), Cut::Before(61_000));
     }
@@ -578,6 +586,24 @@ mod tests {
         assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(49, t.wrapping_sub(960))], "the block ts wraps below zero · continuity and the sent window still hold");
         assert!(Cut::Before(0xFFFF_FC00).keeps(t.wrapping_sub(960)), "a start just below the wrap keeps a block across it");
         assert!(!Cut::Before(0xFFFF_FF00).keeps(t.wrapping_sub(960)));
+    }
+
+    #[test]
+    fn windows_slide_with_every_incoming_seq() {
+        let mut g = Ingress::default();
+        g.recovered.mark(1002);
+        for k in 1..=40_000u32 {
+            g.observe(1002u16.wrapping_add(k as u16));
+        }
+        let now = 1002u16.wrapping_add(40_000);
+        assert_eq!(g.lane(now), Lane::All, "S-sym-IMPL-FWD-AUDIO-RED-9 half a seq lap after the last recovery a fresh packet still goes to every row (the window slides with incoming seq, not with the last recovered seq)");
+        assert_eq!(g.lane(now.wrapping_sub(SEQ_WINDOW)), Lane::RedOnly, "a packet older than the window behind the newest incoming seq goes to RED rows only");
+        let mut g = Ingress::default();
+        g.sent(5, 100);
+        for k in 6..40_006u32 {
+            g.on_drop(k as u16);
+        }
+        assert!(g.sent.rebuildable(40_006u16.wrapping_sub(1), 999), "S-sym-IMPL-FWD-AUDIO-RED-9 after a long gate-closed run the sent window has moved on — a fresh label is rebuildable");
     }
 
     #[test]
