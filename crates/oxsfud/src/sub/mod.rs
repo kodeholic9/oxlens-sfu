@@ -361,8 +361,7 @@ impl Table {
         }
         let opus = opus_pt?;
         if self.pc_mode == PcMode::One {
-            let want = format!("{opus}/{opus}");
-            return s.red_tags.iter().find(|(_, f)| f.as_deref().map(str::trim) == Some(want.as_str())).map(|(pt, _)| *pt);
+            return s.red_tags.iter().find(|(_, f)| f.as_deref().is_some_and(|f| red_fmtp_points_at(f, opus))).map(|(pt, _)| *pt);
         }
         let used: BTreeSet<u8> = s.pts.values().flat_map(|(a, b)| [Some(*a), *b]).flatten().chain(s.reserved.iter().copied()).collect();
         let pt = if used.contains(&RED_PT_2PC) { (96u8..=127).chain(35u8..=63).find(|x| !used.contains(x))? } else { RED_PT_2PC };
@@ -922,6 +921,13 @@ impl Tables {
             g.remove(sid);
         }
     }
+}
+
+
+pub fn red_fmtp_points_at(fmtp: &str, opus: u8) -> bool {
+    let tokens = fmtp.trim().split('/');
+    let n = tokens.clone().count();
+    (2..=32).contains(&n) && tokens.into_iter().all(|t| t.parse::<u8>() == Ok(opus))
 }
 
 #[cfg(test)]

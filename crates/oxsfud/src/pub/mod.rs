@@ -401,7 +401,7 @@ impl PubTrack {
         if self.stream.first_rtp_ms.compare_exchange(0, now_ms, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             crate::ops::first_rtp(&self.stream);
         }
-        if !self.stream.pt_checked.swap(true, Ordering::AcqRel) && rtp.pt != self.stream.pt && Some(rtp.pt) != self.stream.red_pt {
+        if !self.stream.pt_checked.swap(true, Ordering::AcqRel) && pt_mismatch(self.stream.pt, self.stream.red_pt, rtp.pt) {
             tracing::warn!(
                 kind = "diag",
                 spec = "SV-IMPL-PUB-ACCEPT",
@@ -607,6 +607,11 @@ pub fn learn(tr: &Arc<Transport>, rtp: &Rtp<'_>) -> Option<Arc<PubTrack>> {
     index_add(tr, &t);
     remember(tr, bound);
     Some(t)
+}
+
+
+pub fn pt_mismatch(declared: u8, red_pt: Option<u8>, first: u8) -> bool {
+    first != declared && Some(first) != red_pt
 }
 
 #[cfg(test)]

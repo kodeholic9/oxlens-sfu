@@ -382,7 +382,7 @@ pub fn publisher_rtp() -> oxsfud::fwd::Pkt {
         ep: 0,
         pic: None,
         tl: None,
-        red: None,
+        body: oxsfud::fwd::red::Body::Plain,
         lane: oxsfud::fwd::red::Lane::All,
     }
 }
@@ -542,7 +542,7 @@ pub fn pkt_of(t: &Arc<PubTrack>, plain: &bytes::Bytes) -> oxsfud::fwd::Pkt {
         ep: 0,
         pic: oxsfud::fwd::core::vp8_pic(payload),
         tl: oxsfud::sim::temporal::vp8_tl(payload),
-        red: None,
+        body: oxsfud::fwd::red::Body::Plain,
         lane: oxsfud::fwd::red::Lane::All,
     }
 }

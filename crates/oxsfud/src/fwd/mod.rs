@@ -159,9 +159,9 @@ impl DownRow {
         (v >> 32 != 0).then_some(v as u32)
     }
 
-    fn keep_red_floor(&self, prev_last_ts: Option<u32>, mapped: &core::Mapped) {
+    fn keep_red_floor(&self, prev_last: Option<core::Last>, mapped: &core::Mapped) {
         if mapped.switched {
-            self.red_floor.store(prev_last_ts.map(|t| (1u64 << 32) | t as u64).unwrap_or(0), Ordering::Relaxed);
+            self.red_floor.store(prev_last.map(|l| (1u64 << 32) | l.ts.wrapping_add(l.covers) as u64).unwrap_or(0), Ordering::Relaxed);
         } else if let Some(f) = self.red_floor()
             && mapped.ts.wrapping_sub(f) >= red::TS_WINDOW
             && (mapped.ts.wrapping_sub(f) as i32) > 0
@@ -355,7 +355,7 @@ pub struct Pkt {
     pub ep: u64,
     pub pic: Option<core::Vp8Pic>,
     pub tl: Option<crate::sim::temporal::Tl>,
-    pub red: Option<Arc<red::Red>>,
+    pub body: red::Body,
     pub lane: red::Lane,
 }
 
@@ -715,7 +715,7 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         audio_level,
         src_key: track.src_key,
         covers: match (&red, stream.kind) {
-            (Some(r), _) => core::opus_toc_samples(&payload[r.primary_at..]),
+            (Some(r), _) => core::opus_toc_samples(&payload[r.primary_at as usize..]),
             (None, Kind::Audio) => core::opus_toc_samples(payload),
             (None, Kind::Video) => 1,
         },
@@ -732,7 +732,10 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         } else {
             None
         },
-        red: None,
+        body: match red {
+            Some(r) => red::Body::Red(r),
+            None => red::Body::Plain,
+        },
         lane: red::Lane::All,
     };
     if keyframe {
@@ -809,8 +812,8 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     }
     let dest = if pkt.ep != 0 { red::Dest::Episode(pkt.ep) } else { red::Dest::Full };
     let recovered = match red_pt {
-        Some(_) => red_pass(track, dest, rtp, payload, red, &mut pkt),
-        None => Vec::new(),
+        Some(_) => red_pass(track, dest, rtp, payload, &mut pkt),
+        None => [None, None],
     };
     if targets.is_empty() {
         TARGETS.set(targets);
@@ -820,7 +823,7 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         Some(m) => m,
         None => return,
     };
-    let last = recovered.len();
+    let last = recovered.iter().flatten().count();
     let mut by_worker = BUCKETS.take();
     by_worker.resize_with(m.workers.len(), Vec::new);
     for t in targets.drain(..) {
@@ -833,14 +836,14 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
             continue;
         }
         if i == w.id {
-            for p in recovered.iter().chain(std::iter::once(&pkt)) {
+            for p in recovered.iter().flatten().chain(std::iter::once(&pkt)) {
                 for (r, rev) in rows.iter() {
                     deliver(w, r, *rev, p);
                 }
             }
             rows.clear();
         } else {
-            for (k, p) in recovered.iter().chain(std::iter::once(&pkt)).enumerate() {
+            for (k, p) in recovered.iter().flatten().chain(std::iter::once(&pkt)).enumerate() {
                 let t = if k == last { std::mem::take(rows) } else { rows.clone() };
                 if let Some(Item::Out(e)) = m.workers[i].offer(w.id + 1, Item::Out(Egress { pkt: p.clone(), targets: t, slot: slot.clone() })) {
                     for (r, _) in &e.targets {
@@ -860,34 +863,25 @@ fn red_drop(track: &crate::r#pub::PubTrack) {
     }
 }
 
-fn red_pass(track: &Arc<crate::r#pub::PubTrack>, dest: red::Dest, rtp: &Rtp<'_>, payload: &[u8], parsed: Option<red::Red>, pkt: &mut Pkt) -> Vec<Pkt> {
-    let Ok(mut g) = track.red.lock() else { return Vec::new() };
+fn red_pass(track: &Arc<crate::r#pub::PubTrack>, dest: red::Dest, rtp: &Rtp<'_>, payload: &[u8], pkt: &mut Pkt) -> [Option<Pkt>; red::RECOVER_MAX] {
+    let mut out = [None, None];
+    let Ok(mut g) = track.red.lock() else { return out };
     let cut = g.pass(dest, rtp.ts);
     pkt.lane = g.lane(rtp.seq);
-    let mut out = Vec::new();
-    if let Some(r) = parsed {
-        let recs = g.recover(&r, payload, rtp.seq, rtp.ts, cut);
-        for x in &recs {
-            g.emitted(x.ts);
-            out.push(recovered_pkt(pkt, track.stream.pt, track.ssrc, x, payload));
+    if let red::Body::Red(r) = pkt.body {
+        let r = red::Red { cut, ..r };
+        pkt.body = red::Body::Red(r);
+        let recs = g.recover(r, payload, rtp.seq, rtp.ts);
+        for (slot, x) in out.iter_mut().zip(recs.as_slice()) {
+            *slot = Some(recovered_pkt(pkt, x));
         }
-        pkt.red = Some(Arc::new(red::kept(&r, rtp.ts, cut)));
     }
-    g.emitted(rtp.ts);
+    g.sent(rtp.seq, rtp.ts);
     out
 }
 
-fn recovered_pkt(base: &Pkt, opus_pt: u8, ssrc: u32, x: &red::Recover, payload: &[u8]) -> Pkt {
-    let mut d = Vec::with_capacity(12 + x.block.len);
-    d.push(0x80);
-    d.push(opus_pt & 0x7f);
-    d.extend_from_slice(&x.seq.to_be_bytes());
-    d.extend_from_slice(&x.ts.to_be_bytes());
-    d.extend_from_slice(&ssrc.to_be_bytes());
-    d.extend_from_slice(&payload[x.block.at..x.block.at + x.block.len]);
+fn recovered_pkt(base: &Pkt, x: &red::Recover) -> Pkt {
     Pkt {
-        data: Bytes::from(d),
-        hlen: 12,
         seq: x.seq,
         ts: x.ts,
         marker: false,
@@ -896,7 +890,7 @@ fn recovered_pkt(base: &Pkt, opus_pt: u8, ssrc: u32, x: &red::Recover, payload: 
         keyframe: false,
         pic: None,
         tl: None,
-        red: None,
+        body: red::Body::Block(x.block),
         lane: red::Lane::StripOnly,
         ..base.clone()
     }
@@ -915,15 +909,21 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64, ou
     let twcc = conn.twcc_seq.fetch_add(1, Ordering::AcqRel);
     let table = row.ext.load();
     out.clear();
-    let b0 = pkt.data[0] & 0x20;
+    let (b0, byte1) = match pkt.body {
+        red::Body::Block(_) => (0, 0),
+        _ => (pkt.data[0] & 0x20, pkt.data[1]),
+    };
     let csrc = if conn.source_tag { pkt.track.as_ref().map(|t| t.stream.csrc) } else { None };
     out.push(0x80 | b0 | u8::from(csrc.is_some()));
     let main_pt = row.pt_of(pkt.track.as_ref().and_then(|t| t.stream.codec_id));
     let payload = &pkt.data[pkt.hlen..];
     let floor = row.red_floor();
-    let red_blocks = pkt.red.as_deref().map(|r| (r, r.blocks.iter().filter(move |b| red::floor_keeps(floor, mapped.ts.wrapping_sub(b.ts_off as u32)))));
+    let red_blocks = match pkt.body {
+        red::Body::Red(r) => Some((r, r.kept(payload, pkt.ts).filter(move |b| red::floor_keeps(floor, mapped.ts.wrapping_sub(b.ts_off as u32))))),
+        _ => None,
+    };
     let red_out = red_blocks.as_ref().filter(|(_, it)| row.takes_red() && it.clone().next().is_some());
-    out.push(core::pt_byte1(pkt.data[1], if red_out.is_some() { row.red_pt.load(Ordering::Relaxed) } else { main_pt }));
+    out.push(core::pt_byte1(byte1, if red_out.is_some() { row.red_pt.load(Ordering::Relaxed) } else { main_pt }));
     out.extend_from_slice(&mapped.seq.to_be_bytes());
     out.extend_from_slice(&mapped.ts.to_be_bytes());
     out.extend_from_slice(&row.ssrc.to_be_bytes());
@@ -936,10 +936,11 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64, ou
         out[0] |= 0x10;
     }
     let body = out.len();
-    match (red_out, &red_blocks) {
-        (Some((r, it)), _) => red::write_red(out, payload, it.clone(), r.primary_at, main_pt),
-        (None, Some((r, _))) => out.extend_from_slice(&payload[r.primary_at..]),
-        (None, None) => out.extend_from_slice(payload),
+    match (red_out, &red_blocks, pkt.body) {
+        (Some((r, it)), _, _) => red::write_red(out, payload, it.clone(), r.primary_at as usize, main_pt),
+        (None, Some((r, _)), _) => out.extend_from_slice(&payload[r.primary_at as usize..]),
+        (None, None, red::Body::Block(b)) => out.extend_from_slice(b.bytes(payload)),
+        (None, None, _) => out.extend_from_slice(payload),
     }
     if let Some(d) = &pkt.pic {
         core::vp8_write(&mut out[body..], d, mapped.pid, mapped.tl0);
@@ -972,9 +973,9 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
     if !pkt.lane.admits(row.takes_red()) {
         return;
     }
-    let (mapped, prev_last_ts) = match row.rw.lock() {
+    let (mapped, prev_last) = match row.rw.lock() {
         Ok(mut rw) => {
-            let prev = rw.last.map(|l| l.ts);
+            let prev = rw.last;
             if row.kind == Kind::Video && rw.src != Some(pkt.src_key) && !pkt.keyframe {
                 drop(rw);
                 crate::ops::drop_count("await_keyframe");
@@ -1005,7 +1006,7 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
         row.last_ep.store(pkt.ep, Ordering::Release);
     }
     if row.kind == Kind::Audio {
-        row.keep_red_floor(prev_last_ts, &mapped);
+        row.keep_red_floor(prev_last, &mapped);
     }
     if (mapped.switched || row.src_track.load().is_none())
         && let Some(t) = &pkt.track

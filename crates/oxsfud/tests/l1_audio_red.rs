@@ -210,30 +210,64 @@ fn opus_pt_packet_on_a_red_track_passes_and_invalid_red_is_counted() {
 }
 
 #[test]
-fn row_floor_drops_blocks_at_or_before_previous_source_end() {
+fn row_floor_drops_blocks_before_the_end_previous_source_covers() {
     let _g = serial();
     let conn = Transport::new(sfu().next_id(), "red-floor", "ses-red-floor", Role::Subscribe, 0, false);
     let row = DownRow::create(conn, "0".into(), Kind::Audio, false, 1, None, Arc::new(AtomicU64::new(1)));
     row.set_codecs(&[(CodecId::Opus, 111, None)]);
     row.set_red_pt(Some(RED));
     let body = red_body(&[(1920, &[F, 1]), (960, &[F, 2])], &[F, 3], 111);
-    let mut d = vec![0x80, RED, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1];
+    let mut d = vec![0x80, RED, 0, 5, 0, 0, 0x27, 0x10, 0, 0, 0, 1];
     d.extend_from_slice(&body);
     let parsed = oxsfud::fwd::red::parse(&body, 111).expect("red");
     let st = stream("red-floor-pub", "red-floor-room", Kind::Audio);
     let ptr = Transport::new(sfu().next_id(), "red-floor-pub", "ses-red-floor-pub", Role::Publish, 0, false);
     let track = PubTrack::new(st.clone(), st.ssrc, None, None, &ptr);
-    let pkt = oxsfud::fwd::Pkt { data: bytes::Bytes::from(d), hlen: 12, red: Some(Arc::new(parsed)), track: Some(track), ..publisher_rtp() };
+    let pkt = oxsfud::fwd::Pkt { data: bytes::Bytes::from(d), hlen: 12, ts: 10_000, body: oxsfud::fwd::red::Body::Red(parsed), track: Some(track), ..publisher_rtp() };
     let mapped = oxsfud::fwd::core::Mapped { seq: 9, ts: 10_000, switched: false, pid: None, tl0: None };
-    row.red_floor.store((1u64 << 32) | (10_000 - 1920), Ordering::Relaxed);
+    row.red_floor.store((1u64 << 32) | (10_000 - 1920 + 1), Ordering::Relaxed);
     let mut out = Vec::new();
     oxsfud::fwd::egress_rtp(&row, &pkt, &mapped, 0, &mut out);
     assert_eq!(out[1] & 0x7f, RED);
-    assert_eq!(&out[out.len() - 9..], &red_body(&[(960, &[F, 2])], &[F, 3], 111)[..], "정:IMPL-FWD-AUDIO-RED a block at or before the floor (previous source's last ts) is dropped");
-    row.red_floor.store((1u64 << 32) | (10_000 - 960), Ordering::Relaxed);
+    assert_eq!(&out[out.len() - 9..], &red_body(&[(960, &[F, 2])], &[F, 3], 111)[..], "S-sym-IMPL-FWD-AUDIO-RED-7 정:IMPL-FWD-AUDIO-RED a block before the floor (the end the previous source covers) is dropped · a block at or after it stays");
+    row.red_floor.store((1u64 << 32) | (10_000 - 960 + 1), Ordering::Relaxed);
     oxsfud::fwd::egress_rtp(&row, &pkt, &mapped, 0, &mut out);
     assert_eq!(out[1] & 0x7f, 111, "all blocks under the floor → primary only with opus PT");
     assert_eq!(&out[out.len() - 2..], &[F, 3]);
+}
+
+#[test]
+fn row_switch_inside_the_previous_frame_drops_the_overlapping_block() {
+    let _g = serial();
+    let r = rig("floorgap");
+    let p = |i: u8| vec![F, i, 3];
+    let last_ts = 70_000u32;
+    r.send(RED, 700, 900_000, &red_body(&[], &p(0), 111));
+    drain(&r.takes.1);
+    if let Ok(mut rw) = r.takes.0.rw.lock() {
+        rw.src = Some(0xdead_beef);
+        rw.last = Some(oxsfud::fwd::core::Last { seq: 40, ts: last_ts, at_ms: common::clock::steady_ms().saturating_sub(31), covers: 960 });
+    }
+    r.send(RED, 701, 900_960, &red_body(&[(960, &p(0))], &p(1), 111));
+    let a = drain(&r.takes.1);
+    assert_eq!(a.len(), 1, "{a:?}");
+    let gap = a[0].2.wrapping_sub(last_ts);
+    assert!((1_440..1_900).contains(&gap), "stand check — the row switched about 31 ms (≈1,500 ticks) after the previous source's last packet · its block lands {} ticks after that packet {a:?}", gap.wrapping_sub(960));
+    assert_eq!(
+        (a[0].0, a[0].3.clone()),
+        (111, p(1)),
+        "S-sym-IMPL-FWD-AUDIO-RED-7 정:IMPL-FWD-AUDIO-RED the switch packet's block lands inside the previous source's last frame (before last ts + covers) — dropped, not overlapped {a:?}"
+    );
+    drain(&r.strips.1);
+}
+
+#[test]
+fn pt_mismatch_knows_the_red_pt() {
+    use oxsfud::r#pub::pt_mismatch;
+    assert!(!pt_mismatch(111, Some(RED), RED), "S-sym-IMPL-FWD-AUDIO-RED-6 a RED track's first packet on red_pt is not a mismatch");
+    assert!(!pt_mismatch(111, Some(RED), 111));
+    assert!(pt_mismatch(111, None, RED), "red_pt not declared → the red PT is a mismatch");
+    assert!(pt_mismatch(111, Some(RED), 109), "정:IMPL-PUB-ACCEPT any other PT is surfaced");
 }
 
 #[test]
@@ -267,6 +301,25 @@ fn table_red_pt_comes_from_report_tags_and_first_join() {
     t.seed(&[opus], &[], true);
     assert_eq!(audio(&t)[0].red_pt, None, "report without a red tag → no RED");
     assert!(oxsfud::ops::red_policy(), "PL-KEY-MEDIA-AUDIO-RED① the default policy has RED on (D3)");
+    let t = Table::new(tr(), PcMode::One, 40);
+    t.seed(&[opus3(), red("111/111/111")], &[], true);
+    assert_eq!(audio(&t)[0].red_pt, Some(63), "연:RULE-LINK-SDP-PUB-MLINE a red tag of three tokens all pointing at the opus PT is RED (libwebrtc CheckRedParameters 2..32)");
+}
+
+fn opus3() -> JoinCodec {
+    JoinCodec { kind: Kind::Audio, pt: 111, name: "opus".into(), fmtp: Some("minptime=10".into()), rtx_pt: None }
+}
+
+#[test]
+fn red_fmtp_tokens_follow_libwebrtc() {
+    use oxsfud::sub::red_fmtp_points_at as at;
+    assert!(at("111/111", 111));
+    assert!(at(" 111/111/111 ", 111), "three tokens · surrounding blanks trimmed");
+    assert!(at(&vec!["111"; 32].join("/"), 111), "32 tokens is the upper bound");
+    assert!(!at(&vec!["111"; 33].join("/"), 111), "33 tokens → no RED");
+    assert!(!at("111", 111), "one token → no RED");
+    assert!(!at("111/109", 111), "a token pointing at another PT → no RED");
+    assert!(!at("111//111", 111), "an empty token → no RED");
 }
 
 #[test]

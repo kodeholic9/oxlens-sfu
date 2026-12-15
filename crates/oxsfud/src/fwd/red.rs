@@ -5,19 +5,66 @@
 pub const MAX_BLOCKS: usize = 32;
 pub const TS_WINDOW: u32 = 1 << 14;
 pub const RECOVER_MAX: usize = 2;
-pub const RECOVERED_WINDOW: u16 = 64;
+pub const SEQ_WINDOW: u16 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Block {
     pub ts_off: u16,
-    pub at: usize,
-    pub len: usize,
+    pub at: u16,
+    pub len: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Block {
+    pub fn bytes(self, payload: &[u8]) -> &[u8] {
+        &payload[self.at as usize..self.at as usize + self.len as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Red {
-    pub blocks: Vec<Block>,
-    pub primary_at: usize,
+    pub n: u8,
+    pub primary_at: u16,
+    pub cut: Cut,
+}
+
+impl Red {
+    pub fn blocks<'a>(self, payload: &'a [u8]) -> Blocks<'a> {
+        Blocks { p: payload, i: 0, n: self.n as usize, at: self.n as usize * 4 + 1 }
+    }
+
+    pub fn kept<'a>(self, payload: &'a [u8], ts: u32) -> impl Iterator<Item = Block> + Clone + 'a {
+        self.blocks(payload).filter(move |b| self.cut.keeps(ts.wrapping_sub(b.ts_off as u32)))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Blocks<'a> {
+    p: &'a [u8],
+    i: usize,
+    n: usize,
+    at: usize,
+}
+
+impl Iterator for Blocks<'_> {
+    type Item = Block;
+
+    fn next(&mut self) -> Option<Block> {
+        if self.i >= self.n {
+            return None;
+        }
+        let h = &self.p[self.i * 4..self.i * 4 + 4];
+        let b = Block { ts_off: ((h[1] as u16) << 6) | (h[2] as u16 >> 2), at: self.at as u16, len: (((h[2] & 0x03) as u16) << 8) | h[3] as u16 };
+        self.i += 1;
+        self.at += b.len as usize;
+        Some(b)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    Plain,
+    Red(Red),
+    Block(Block),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,39 +85,28 @@ impl Lane {
 }
 
 pub fn parse(p: &[u8], opus_pt: u8) -> Option<Red> {
-    let mut i = 0;
-    let mut hdrs: Vec<(u16, usize)> = Vec::new();
+    let mut n = 0usize;
+    let mut sum = 0usize;
     loop {
-        let b = *p.get(i)?;
+        let b = *p.get(n * 4)?;
+        if b & 0x7f != opus_pt {
+            return None;
+        }
         if b & 0x80 == 0 {
-            if b & 0x7f != opus_pt {
-                return None;
-            }
-            i += 1;
             break;
         }
-        if hdrs.len() + 1 >= MAX_BLOCKS {
+        if n + 1 >= MAX_BLOCKS {
             return None;
         }
-        let h = p.get(i..i + 4)?;
-        if h[0] & 0x7f != opus_pt {
-            return None;
-        }
-        let off = ((h[1] as u16) << 6) | (h[2] as u16 >> 2);
-        let len = (((h[2] & 0x03) as usize) << 8) | h[3] as usize;
-        hdrs.push((off, len));
-        i += 4;
+        let h = p.get(n * 4..n * 4 + 4)?;
+        sum += (((h[2] & 0x03) as usize) << 8) | h[3] as usize;
+        n += 1;
     }
-    let mut at = i;
-    let mut blocks = Vec::with_capacity(hdrs.len());
-    for (ts_off, len) in hdrs {
-        if at + len > p.len() {
-            return None;
-        }
-        blocks.push(Block { ts_off, at, len });
-        at += len;
+    let primary_at = n * 4 + 1 + sum;
+    if primary_at > p.len() {
+        return None;
     }
-    Some(Red { blocks, primary_at: at })
+    Some(Red { n: n as u8, primary_at: primary_at as u16, cut: Cut::Keep })
 }
 
 pub fn unpadded(byte0: u8, payload: &[u8]) -> &[u8] {
@@ -103,8 +139,8 @@ pub fn toc_samples(p: &[u8]) -> Option<u32> {
     Some(frame_x10 * 48 * frames / 10)
 }
 
-fn after(a: u32, b: u32) -> bool {
-    (a.wrapping_sub(b) as i32) > 0
+fn not_before(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) >= 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,8 +149,9 @@ pub enum Dest {
     Episode(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Origin {
+    #[default]
     Unset,
     Full { start: u32, done: bool },
     Episode { id: u64, start: u32, done: bool },
@@ -164,12 +201,12 @@ impl Cut {
         match self {
             Cut::Keep => true,
             Cut::All => false,
-            Cut::Before(start) => (block_ts.wrapping_sub(start) as i32) >= 0,
+            Cut::Before(start) => not_before(block_ts, start),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recover {
     pub seq: u16,
     pub ts: u32,
@@ -177,19 +214,117 @@ pub struct Recover {
     pub covers: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recovered {
+    n: u8,
+    items: [Recover; RECOVER_MAX],
+}
+
+impl Recovered {
+    pub fn as_slice(&self) -> &[Recover] {
+        &self.items[..self.n as usize]
+    }
+
+    fn push(&mut self, r: Recover) {
+        self.items[self.n as usize] = r;
+        self.n += 1;
+    }
+
+    fn full(&self) -> bool {
+        self.n as usize >= RECOVER_MAX
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Yes,
+    No,
+    TooOld,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeqWin {
+    top: Option<u16>,
+    bits: u64,
+}
+
+impl SeqWin {
+    pub fn seen(&self, seq: u16) -> Seen {
+        let Some(top) = self.top else { return Seen::No };
+        let back = top.wrapping_sub(seq);
+        if (back as i16) < 0 {
+            return Seen::No;
+        }
+        if back >= SEQ_WINDOW {
+            return Seen::TooOld;
+        }
+        if self.bits & (1u64 << back) != 0 { Seen::Yes } else { Seen::No }
+    }
+
+    pub fn mark(&mut self, seq: u16) {
+        let Some(top) = self.top else {
+            self.top = Some(seq);
+            self.bits = 1;
+            return;
+        };
+        let ahead = seq.wrapping_sub(top);
+        if (ahead as i16) > 0 {
+            self.bits = if ahead >= SEQ_WINDOW { 0 } else { self.bits << ahead };
+            self.bits |= 1;
+            self.top = Some(seq);
+        } else {
+            let back = top.wrapping_sub(seq);
+            if back < SEQ_WINDOW {
+                self.bits |= 1u64 << back;
+            }
+        }
+    }
+
+    fn seqs(&self) -> impl Iterator<Item = u16> + '_ {
+        let top = self.top.unwrap_or(0);
+        let mut bits = self.bits;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let k = bits.trailing_zeros() as u16;
+            bits &= bits - 1;
+            Some(top.wrapping_sub(k))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    win: SeqWin,
+    ts: [u32; SEQ_WINDOW as usize],
+}
+
+impl Default for Sent {
+    fn default() -> Sent {
+        Sent { win: SeqWin::default(), ts: [0; SEQ_WINDOW as usize] }
+    }
+}
+
+impl Sent {
+    pub fn mark(&mut self, seq: u16, ts: u32) {
+        self.win.mark(seq);
+        if self.win.seen(seq) == Seen::Yes {
+            self.ts[(seq % SEQ_WINDOW) as usize] = ts;
+        }
+    }
+
+    pub fn rebuildable(&self, seq: u16, ts: u32) -> bool {
+        self.win.seen(seq) == Seen::No && !self.win.seqs().any(|s| self.ts[(s % SEQ_WINDOW) as usize] == ts)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Ingress {
     pub origin: Origin,
     dropped: bool,
-    max_ts: Option<u32>,
-    rec_top: Option<u16>,
-    rec_bits: u64,
-}
-
-impl Default for Ingress {
-    fn default() -> Ingress {
-        Ingress { origin: Origin::Unset, dropped: false, max_ts: None, rec_top: None, rec_bits: 0 }
-    }
+    sent: Sent,
+    recovered: SeqWin,
 }
 
 impl Ingress {
@@ -218,85 +353,59 @@ impl Ingress {
     }
 
     pub fn lane(&self, seq: u16) -> Lane {
-        let Some(top) = self.rec_top else { return Lane::All };
-        let back = top.wrapping_sub(seq);
-        if (back as i16) < 0 {
-            return Lane::All;
-        }
-        if back >= RECOVERED_WINDOW {
-            return Lane::RedOnly;
-        }
-        if self.rec_bits & (1u64 << back) != 0 { Lane::RedOnly } else { Lane::All }
-    }
-
-    fn mark(&mut self, seq: u16) {
-        match self.rec_top {
-            None => {
-                self.rec_top = Some(seq);
-                self.rec_bits = 1;
-            }
-            Some(top) => {
-                let ahead = seq.wrapping_sub(top);
-                if (ahead as i16) > 0 {
-                    self.rec_bits = if ahead >= RECOVERED_WINDOW { 0 } else { self.rec_bits << ahead };
-                    self.rec_bits |= 1;
-                    self.rec_top = Some(seq);
-                } else {
-                    let back = top.wrapping_sub(seq);
-                    if back < RECOVERED_WINDOW {
-                        self.rec_bits |= 1u64 << back;
-                    }
-                }
-            }
+        match self.recovered.seen(seq) {
+            Seen::No => Lane::All,
+            Seen::Yes | Seen::TooOld => Lane::RedOnly,
         }
     }
 
-    pub fn recover(&mut self, red: &Red, payload: &[u8], seq: u16, ts: u32, cut: Cut) -> Vec<Recover> {
-        let mut out = Vec::new();
+    pub fn recover(&mut self, red: Red, payload: &[u8], seq: u16, ts: u32) -> Recovered {
+        let mut all = [Block::default(); MAX_BLOCKS];
+        let mut n = 0;
+        for b in red.blocks(payload) {
+            all[n] = b;
+            n += 1;
+        }
+        let mut back = Recovered::default();
         let mut next_ts = ts;
         let mut want_seq = seq.wrapping_sub(1);
-        for b in red.blocks.iter().rev() {
-            if out.len() >= RECOVER_MAX || b.len == 0 {
+        for b in all[..n].iter().rev() {
+            if back.full() || b.len == 0 {
                 break;
             }
             let bts = ts.wrapping_sub(b.ts_off as u32);
-            if !cut.keeps(bts) {
+            if !red.cut.keeps(bts) {
                 break;
             }
-            let Some(samples) = toc_samples(&payload[b.at..b.at + b.len]) else { break };
+            let Some(samples) = toc_samples(b.bytes(payload)) else { break };
             if bts.wrapping_add(samples) != next_ts {
                 break;
             }
-            if self.max_ts.is_some_and(|m| !after(bts, m)) {
+            if !self.sent.rebuildable(want_seq, bts) {
                 break;
             }
-            out.push(Recover { seq: want_seq, ts: bts, block: *b, covers: samples });
+            back.push(Recover { seq: want_seq, ts: bts, block: *b, covers: samples });
             next_ts = bts;
             want_seq = want_seq.wrapping_sub(1);
         }
-        out.reverse();
-        for r in &out {
-            self.mark(r.seq);
+        back.items[..back.n as usize].reverse();
+        for r in back.as_slice() {
+            self.recovered.mark(r.seq);
+            self.sent.mark(r.seq, r.ts);
         }
-        out
+        back
     }
 
-    pub fn emitted(&mut self, ts: u32) {
-        if self.max_ts.is_none_or(|m| after(ts, m)) {
-            self.max_ts = Some(ts);
-        }
+    pub fn sent(&mut self, seq: u16, ts: u32) {
+        self.sent.mark(seq, ts);
     }
-}
-
-pub fn kept(red: &Red, ts: u32, cut: Cut) -> Red {
-    Red { blocks: red.blocks.iter().copied().filter(|b| cut.keeps(ts.wrapping_sub(b.ts_off as u32))).collect(), primary_at: red.primary_at }
 }
 
 pub fn floor_keeps(floor: Option<u32>, out_block_ts: u32) -> bool {
-    floor.is_none_or(|f| after(out_block_ts, f))
+    floor.is_none_or(|f| not_before(out_block_ts, f))
 }
 
-pub fn write_red<'a>(out: &mut Vec<u8>, payload: &[u8], blocks: impl Iterator<Item = &'a Block> + Clone, primary_at: usize, opus_pt: u8) {
+pub fn write_red(out: &mut Vec<u8>, payload: &[u8], blocks: impl Iterator<Item = Block> + Clone, primary_at: usize, opus_pt: u8) {
     for b in blocks.clone() {
         out.push(0x80 | (opus_pt & 0x7f));
         out.push((b.ts_off >> 6) as u8);
@@ -305,7 +414,7 @@ pub fn write_red<'a>(out: &mut Vec<u8>, payload: &[u8], blocks: impl Iterator<It
     }
     out.push(opus_pt & 0x7f);
     for b in blocks {
-        out.extend_from_slice(&payload[b.at..b.at + b.len]);
+        out.extend_from_slice(b.bytes(payload));
     }
     out.extend_from_slice(&payload[primary_at..]);
 }
@@ -336,15 +445,14 @@ mod tests {
     fn parse_one_and_two_blocks() {
         let p = red_payload(&[(960, F20)], F20, 111);
         let r = parse(&p, 111).unwrap();
-        assert_eq!(r.blocks, vec![Block { ts_off: 960, at: 5, len: 4 }]);
-        assert_eq!(&p[r.primary_at..], F20);
+        assert_eq!(r.blocks(&p).collect::<Vec<_>>(), vec![Block { ts_off: 960, at: 5, len: 4 }]);
+        assert_eq!(&p[r.primary_at as usize..], F20);
         let p = red_payload(&[(1920, F20), (960, F20)], F20, 111);
         let r = parse(&p, 111).unwrap();
-        assert_eq!(r.blocks.len(), 2);
-        assert_eq!(r.blocks[0].ts_off, 1920);
+        assert_eq!(r.blocks(&p).map(|b| (b.ts_off, b.at)).collect::<Vec<_>>(), vec![(1920, 9), (960, 13)]);
         let p = red_payload(&[], F20, 111);
         let r = parse(&p, 111).unwrap();
-        assert!(r.blocks.is_empty());
+        assert_eq!(r.blocks(&p).count(), 0);
         assert_eq!(r.primary_at, 1);
     }
 
@@ -390,9 +498,9 @@ mod tests {
         let p = red_payload(&[(1920, F20), (960, F20)], F20, 111);
         let r = parse(&p, 111).unwrap();
         let mut g = Ingress::default();
-        g.emitted(100_000 - 3 * 960);
-        let got = g.recover(&r, &p, 50, 100_000, Cut::Keep);
-        assert_eq!(got.iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(48, 100_000 - 1920), (49, 100_000 - 960)]);
+        g.sent(47, 100_000 - 3 * 960);
+        let got = g.recover(r, &p, 50, 100_000);
+        assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(48, 100_000 - 1920), (49, 100_000 - 960)]);
         assert_eq!(g.lane(49), Lane::RedOnly);
         assert_eq!(g.lane(48), Lane::RedOnly);
         assert_eq!(g.lane(47), Lane::All);
@@ -400,33 +508,85 @@ mod tests {
     }
 
     #[test]
-    fn recover_stops_on_time_gap_and_emitted() {
+    fn recover_stops_on_time_gap_and_sent() {
         let p = red_payload(&[(5000, F20)], F20, 111);
         let r = parse(&p, 111).unwrap();
         let mut g = Ingress::default();
-        assert!(g.recover(&r, &p, 50, 100_000, Cut::Keep).is_empty());
+        assert!(g.recover(r, &p, 50, 100_000).as_slice().is_empty());
         let p = red_payload(&[(960, F20)], F20, 111);
         let r = parse(&p, 111).unwrap();
         let mut g = Ingress::default();
-        g.emitted(100_000 - 960);
-        assert!(g.recover(&r, &p, 50, 100_000, Cut::Keep).is_empty());
+        g.sent(49, 100_000 - 960);
+        assert!(g.recover(r, &p, 50, 100_000).as_slice().is_empty(), "S-sym-IMPL-FWD-AUDIO-RED-2⑤ the seq was sent");
         let mut g = Ingress::default();
-        assert!(g.recover(&r, &p, 50, 100_000, Cut::Before(100_000)).is_empty());
+        g.sent(49, 5);
+        assert!(g.recover(r, &p, 50, 100_000).as_slice().is_empty(), "S-sym-IMPL-FWD-AUDIO-RED-5 the label seq already went down with another frame — never a second packet under it");
+        let mut g = Ingress::default();
+        g.sent(48, 100_000 - 960);
+        assert!(g.recover(r, &p, 50, 100_000).as_slice().is_empty(), "S-sym-IMPL-FWD-AUDIO-RED-2⑤ the frame (block ts) was sent under another seq — a probe took the seq between");
+        let mut g = Ingress::default();
+        g.sent(49 + SEQ_WINDOW, 200_000);
+        assert!(g.recover(r, &p, 50, 100_000).as_slice().is_empty(), "S-sym-IMPL-FWD-AUDIO-RED-2⑤ a label older than the sent window is unknown — not rebuilt");
+        let mut g = Ingress::default();
+        assert!(g.recover(Red { cut: Cut::Before(100_000), ..r }, &p, 50, 100_000).as_slice().is_empty());
         let p = red_payload(&[(960, &[])], F20, 111);
         let r = parse(&p, 111).unwrap();
-        assert!(Ingress::default().recover(&r, &p, 50, 100_000, Cut::Keep).is_empty());
+        assert!(Ingress::default().recover(r, &p, 50, 100_000).as_slice().is_empty());
         let p = red_payload(&[(960, &[0x03])], F20, 111);
         let r = parse(&p, 111).unwrap();
-        assert!(Ingress::default().recover(&r, &p, 50, 100_000, Cut::Keep).is_empty());
+        assert!(Ingress::default().recover(r, &p, 50, 100_000).as_slice().is_empty());
+    }
+
+    #[test]
+    fn recover_survives_reorder() {
+        let p = |i: u32, prev: u8, cur: u8| (red_payload(&[(960, &[0xf8, prev])], &[0xf8, cur], 111), 100_000 + i * 960);
+        let mut g = Ingress::default();
+        let (b10, t10) = p(10, 9, 10);
+        g.recover(parse(&b10, 111).unwrap(), &b10, 10, t10);
+        g.sent(10, t10);
+        let (b13, t13) = p(13, 12, 13);
+        let got = g.recover(parse(&b13, 111).unwrap(), &b13, 13, t13);
+        g.sent(13, t13);
+        assert_eq!(got.as_slice().iter().map(|x| x.seq).collect::<Vec<_>>(), vec![12]);
+        let (b12, t12) = p(12, 11, 12);
+        assert_eq!(g.lane(12), Lane::RedOnly);
+        let got = g.recover(parse(&b12, 111).unwrap(), &b12, 12, t12);
+        assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(11, t12 - 960)], "S-sym-IMPL-FWD-AUDIO-RED-2⑥ 11 lost · 13 before 12 — the late 12 still rebuilds 11 (sent window, not the highest ts)");
+    }
+
+    #[test]
+    fn done_latch_holds_past_two_to_the_32() {
+        let mut g = Ingress::default();
+        let s = 7_000u32;
+        assert_eq!(g.pass(Dest::Full, s), Cut::Before(s));
+        assert_eq!(g.pass(Dest::Full, s.wrapping_add(TS_WINDOW)), Cut::Keep);
+        let mut ts = s.wrapping_add(TS_WINDOW);
+        for _ in 0..(1u64 << 32) / (1 << 20) + 2 {
+            ts = ts.wrapping_add(1 << 20);
+            assert_eq!(g.pass(Dest::Full, ts), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ once done, a ts lapping back near the start never reopens the cut");
+        }
+    }
+
+    #[test]
+    fn recover_across_ts_wrap() {
+        let t = 0x0000_0100u32;
+        let p = red_payload(&[(960, F20)], F20, 111);
+        let r = parse(&p, 111).unwrap();
+        let mut g = Ingress::default();
+        g.sent(48, t.wrapping_sub(1920));
+        let got = g.recover(r, &p, 50, t);
+        assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(49, t.wrapping_sub(960))], "the block ts wraps below zero · continuity and the sent window still hold");
+        assert!(Cut::Before(0xFFFF_FC00).keeps(t.wrapping_sub(960)), "a start just below the wrap keeps a block across it");
+        assert!(!Cut::Before(0xFFFF_FF00).keeps(t.wrapping_sub(960)));
     }
 
     #[test]
     fn lane_window() {
         let mut g = Ingress::default();
-        g.mark(1000);
-        assert_eq!(g.lane(1000 - RECOVERED_WINDOW), Lane::RedOnly, "S-sym-IMPL-FWD-AUDIO-RED-2③ older than the recovered window goes to RED rows only");
-        assert_eq!(g.lane(1000 - RECOVERED_WINDOW + 1), Lane::All);
-        g.mark(1000 + 70);
+        g.recovered.mark(1000);
+        assert_eq!(g.lane(1000 - SEQ_WINDOW), Lane::RedOnly, "S-sym-IMPL-FWD-AUDIO-RED-2③ older than the recovered window goes to RED rows only");
+        assert_eq!(g.lane(1000 - SEQ_WINDOW + 1), Lane::All);
+        g.recovered.mark(1000 + 70);
         assert_eq!(g.lane(1000), Lane::RedOnly);
         assert_eq!(g.lane(1070), Lane::RedOnly);
         assert_eq!(g.lane(1069), Lane::All);
@@ -445,7 +605,7 @@ mod tests {
         let p = red_payload(&[(960, F20)], &[0xf8, 9], 111);
         let r = parse(&p, 111).unwrap();
         let mut out = Vec::new();
-        write_red(&mut out, &p, r.blocks.iter(), r.primary_at, 109);
+        write_red(&mut out, &p, r.blocks(&p), r.primary_at as usize, 109);
         assert_eq!(out, red_payload(&[(960, F20)], &[0xf8, 9], 109));
     }
 }
