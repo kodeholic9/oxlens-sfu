@@ -248,10 +248,18 @@ async fn main() {
     println!("{out}");
 }
 
+fn file_codec(a: &Args) -> Option<&'static str> {
+    match (&a.h264, &a.vp8) {
+        (Some(_), _) => Some("H264"),
+        (None, Some(_)) => Some("VP8"),
+        _ => None,
+    }
+}
+
 async fn publish_all(client: &Client, a: &Args, full: bool) -> Result<(LocalTrack, Option<LocalTrack>), oxpeer::Error> {
     let duplex = if full { Duplex::Full } else { Duplex::Half };
     let audio = client.publish(&a.room, TrackSpec { kind: Kind::Audio, duplex, simulcast: false, codec: None }).await?;
-    let video = if full && !matches!(a.mode.as_str(), "churn" | "cycle") && (a.video || a.h264.is_some() || a.vp8.is_some()) { Some(client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast, codec: None }).await?) } else { None };
+    let video = if full && !matches!(a.mode.as_str(), "churn" | "cycle") && (a.video || a.h264.is_some() || a.vp8.is_some()) { Some(client.publish(&a.room, TrackSpec { kind: Kind::Video, duplex: Duplex::Full, simulcast: a.simulcast, codec: file_codec(a) }).await?) } else { None };
     Ok((audio, video))
 }
 

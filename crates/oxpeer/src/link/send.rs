@@ -154,6 +154,44 @@ fn h264(f: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ParamSets {
+    sps: Option<Vec<u8>>,
+    pps: Option<Vec<u8>>,
+}
+
+impl ParamSets {
+    pub(crate) fn fill<'a>(&mut self, f: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let nals = annexb(f);
+        let (mut has_sps, mut has_pps, mut idr) = (false, false, false);
+        for n in &nals {
+            match n[0] & 0x1f {
+                7 => {
+                    has_sps = true;
+                    self.sps = Some(n.to_vec());
+                }
+                8 => {
+                    has_pps = true;
+                    self.pps = Some(n.to_vec());
+                }
+                5 => idr = true,
+                _ => {}
+            }
+        }
+        match (&self.sps, &self.pps) {
+            (Some(sps), Some(pps)) if idr && !(has_sps && has_pps) => {
+                let mut out = Vec::with_capacity(f.len() + sps.len() + pps.len() + 8);
+                for n in [sps.as_slice(), pps.as_slice()].into_iter().chain(nals.into_iter().filter(|n| !matches!(n[0] & 0x1f, 7 | 8))) {
+                    out.extend([0, 0, 0, 1]);
+                    out.extend_from_slice(n);
+                }
+                std::borrow::Cow::Owned(out)
+            }
+            _ => std::borrow::Cow::Borrowed(f),
+        }
+    }
+}
+
 struct Sent {
     seq: u16,
     ts: u32,
@@ -179,6 +217,7 @@ pub(crate) struct SendTrack {
     pub octets: u32,
     last: Option<(u32, Instant)>,
     history: VecDeque<Sent>,
+    params: ParamSets,
 }
 
 impl SendTrack {
@@ -202,6 +241,7 @@ impl SendTrack {
             octets: 0,
             last: None,
             history: VecDeque::new(),
+            params: ParamSets::default(),
         }
     }
 
@@ -265,7 +305,8 @@ impl SendTrack {
 
     pub(crate) fn frame(&mut self, f: &OutFrame, ts: u32, now: Instant, spurt: bool) -> Vec<Vec<u8>> {
         let video = matches!(self.codec, Codec::Vp8 | Codec::H264) || self.clock == 90_000;
-        let parts = packetize(self.codec, &f.data);
+        let data = if self.codec == Codec::H264 { self.params.fill(&f.data) } else { std::borrow::Cow::Borrowed(&f.data[..]) };
+        let parts = packetize(self.codec, &data);
         let n = parts.len();
         let mut out = Vec::with_capacity(n);
         for (i, p) in parts.into_iter().enumerate() {
@@ -522,6 +563,46 @@ mod tests {
         }
         let want: Vec<u8> = [&[0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1][..], &idr].concat();
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn h264_idr_without_headers_gets_the_last_sps_pps() {
+        let mut t = SendTrack::new(0xC1, 102, Some((0xC2, 103)), Codec::H264, true, "1".into(), ExtIds::default());
+        let (sps, pps) = ([0x67u8, 0x42, 0xe0, 0x1f], [0x68u8, 0xce, 0x3c, 0x80]);
+        let idr = [0x65u8, 0x88, 0x84, 0x21];
+        let first_nals = |pkts: &[Vec<u8>]| -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            for p in pkts {
+                let h = rtp_header(p).unwrap();
+                let body = &p[h.start..h.end];
+                if body[0] & 0x1f == 24 {
+                    let mut i = 1;
+                    while i + 2 <= body.len() {
+                        let l = u16::from_be_bytes([body[i], body[i + 1]]) as usize;
+                        out.push(body[i + 2..i + 2 + l].to_vec());
+                        i += 2 + l;
+                    }
+                } else {
+                    out.push(body.to_vec());
+                }
+            }
+            out
+        };
+        let ann = |ns: &[&[u8]]| -> Vec<u8> { ns.iter().flat_map(|n| [&[0u8, 0, 0, 1][..], n].concat()).collect() };
+        let t0 = Instant::now();
+        let p = t.frame(&of(&ann(&[&idr]), true), 0, t0, false);
+        assert_eq!(first_nals(&p), vec![idr.to_vec()], "SDK:RULE-PLAT-SERVER H264 파라미터 셋① 쥔 것이 없으면 붙이지 않는다");
+        let p = t.frame(&of(&ann(&[&sps, &pps, &idr]), true), 3_000, t0, false);
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "② 앱이 헤더를 넣은 IDR 은 그대로(겹쳐 붙이지 않는다)");
+        let p = t.frame(&of(&ann(&[&[0x41, 0x9a, 0x02]]), false), 6_000, t0, false);
+        assert_eq!(first_nals(&p), vec![vec![0x41, 0x9a, 0x02]], "③ IDR 이 아닌 프레임에는 붙이지 않는다");
+        let p = t.frame(&of(&ann(&[&idr]), true), 9_000, t0, false);
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "④ 헤더 없이 온 IDR 앞에 마지막 SPS · PPS(STAP-A)");
+        assert_eq!(p[0][rtp_header(&p[0]).unwrap().start] & 0x1f, 24, "④ 첫 패킷이 SPS · PPS 를 묶은 STAP-A");
+        let pps2 = [0x68u8, 0xce, 0x3c, 0x81];
+        t.frame(&of(&ann(&[&pps2]), false), 12_000, t0, false);
+        let p = t.frame(&of(&ann(&[&sps, &idr]), true), 15_000, t0, false);
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps2.to_vec(), idr.to_vec()], "⑤ 하나만 빠져도 마지막 것 둘을 차례대로(SPS · PPS · IDR)");
     }
 
     #[test]
