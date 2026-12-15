@@ -145,46 +145,22 @@ fn not_before(a: u32, b: u32) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dest {
-    Full,
-    Episode(u64),
+    Full(u64),
+    Episode(u64, u64),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Origin {
     #[default]
     Unset,
-    Full { start: u32, done: bool },
-    Episode { id: u64, start: u32, done: bool },
+    Set { dest: Dest, start: u32, done: bool },
 }
 
 impl Origin {
     fn dest(self) -> Option<Dest> {
         match self {
             Origin::Unset => None,
-            Origin::Full { .. } => Some(Dest::Full),
-            Origin::Episode { id, .. } => Some(Dest::Episode(id)),
-        }
-    }
-
-    fn anchored(dest: Dest, start: u32) -> Origin {
-        match dest {
-            Dest::Full => Origin::Full { start, done: false },
-            Dest::Episode(id) => Origin::Episode { id, start, done: false },
-        }
-    }
-
-    fn parts(self) -> Option<(u32, bool)> {
-        match self {
-            Origin::Unset => None,
-            Origin::Full { start, done } | Origin::Episode { start, done, .. } => Some((start, done)),
-        }
-    }
-
-    fn finish(self) -> Origin {
-        match self {
-            Origin::Full { start, .. } => Origin::Full { start, done: true },
-            Origin::Episode { id, start, .. } => Origin::Episode { id, start, done: true },
-            Origin::Unset => Origin::Unset,
+            Origin::Set { dest, .. } => Some(dest),
         }
     }
 }
@@ -302,6 +278,18 @@ pub struct Sent {
     ts: [u32; SEQ_WINDOW as usize],
 }
 
+impl SeqWin {
+    fn after_count(&self, seq: u16) -> u16 {
+        let Some(top) = self.top else { return 0 };
+        let back = top.wrapping_sub(seq);
+        if (back as i16) <= 0 {
+            return 0;
+        }
+        let mask = if back >= SEQ_WINDOW { u64::MAX } else { (1u64 << back) - 1 };
+        (self.bits & mask).count_ones() as u16
+    }
+}
+
 impl Default for Sent {
     fn default() -> Sent {
         Sent { win: SeqWin::default(), ts: [0; SEQ_WINDOW as usize] }
@@ -317,7 +305,11 @@ impl Sent {
     }
 
     pub fn rebuildable(&self, seq: u16, ts: u32) -> bool {
-        self.win.seen(seq) == Seen::No && !self.win.seqs().any(|s| self.ts[(s % SEQ_WINDOW) as usize] == ts)
+        self.win.seen(seq) == Seen::No && !self.has_ts(ts)
+    }
+
+    pub fn has_ts(&self, ts: u32) -> bool {
+        self.win.seqs().any(|s| self.ts[(s % SEQ_WINDOW) as usize] == ts)
     }
 }
 
@@ -325,27 +317,49 @@ impl Sent {
 pub struct Ingress {
     pub origin: Origin,
     dropped: bool,
+    dropped_hi: Option<u32>,
     sent: Sent,
-    recovered: SeqWin,
+    recovered: Sent,
+    padded: SeqWin,
+    pad_total: u16,
 }
 
 impl Ingress {
-    pub fn on_drop(&mut self, seq: u16) {
-        self.dropped = true;
-        self.observe(seq);
+    pub fn padding(&mut self, raw: u16) {
+        if self.padded.seen(raw) != Seen::Yes {
+            self.padded.mark(raw);
+            self.pad_total = self.pad_total.wrapping_add(1);
+        }
     }
 
-    pub fn observe(&mut self, seq: u16) {
+    pub fn fold(&mut self, raw: u16) -> u16 {
+        self.padded.advance(raw);
+        let seq = raw.wrapping_sub(self.pad_total).wrapping_add(self.padded.after_count(raw));
         self.sent.win.advance(seq);
-        self.recovered.advance(seq);
+        self.recovered.win.advance(seq);
+        seq
+    }
+
+    pub fn on_drop(&mut self, raw: u16, ts: u32) {
+        self.dropped = true;
+        self.dropped_hi = Some(match self.dropped_hi {
+            Some(h) if not_before(h, ts) => h,
+            _ => ts,
+        });
+        self.fold(raw);
     }
 
     pub fn pass(&mut self, dest: Dest, ts: u32) -> Cut {
         if self.dropped || self.origin.dest() != Some(dest) {
-            self.origin = Origin::anchored(dest, ts);
+            let start = match self.dropped_hi {
+                Some(h) if not_before(h, ts) => h.wrapping_add(1),
+                _ => ts,
+            };
+            self.origin = Origin::Set { dest, start, done: false };
+            self.dropped_hi = None;
         }
         self.dropped = false;
-        let Some((start, done)) = self.origin.parts() else { return Cut::Keep };
+        let Origin::Set { dest, start, done } = self.origin else { return Cut::Keep };
         if done {
             return Cut::Keep;
         }
@@ -353,17 +367,18 @@ impl Ingress {
         if d < 0 {
             Cut::All
         } else if d as u32 >= TS_WINDOW {
-            self.origin = self.origin.finish();
+            self.origin = Origin::Set { dest, start, done: true };
             Cut::Keep
         } else {
             Cut::Before(start)
         }
     }
 
-    pub fn lane(&self, seq: u16) -> Lane {
-        match self.recovered.seen(seq) {
-            Seen::No => Lane::All,
+    pub fn lane(&self, seq: u16, ts: u32) -> Lane {
+        match self.recovered.win.seen(seq) {
             Seen::Yes | Seen::TooOld => Lane::RedOnly,
+            Seen::No if self.recovered.has_ts(ts) => Lane::RedOnly,
+            Seen::No => Lane::All,
         }
     }
 
@@ -398,7 +413,7 @@ impl Ingress {
         }
         back.items[..back.n as usize].reverse();
         for r in back.as_slice() {
-            self.recovered.mark(r.seq);
+            self.recovered.mark(r.seq, r.ts);
             self.sent.mark(r.seq, r.ts);
         }
         back
@@ -480,23 +495,23 @@ mod tests {
     #[test]
     fn cut_three_ways_and_done_latch() {
         let mut g = Ingress::default();
-        assert_eq!(g.pass(Dest::Episode(5), 10_000), Cut::Before(10_000));
-        assert_eq!(g.pass(Dest::Episode(5), 9_040), Cut::All, "S-sym-IMPL-FWD-AUDIO-RED-1③ a packet before the start drops every redundant block");
-        assert_eq!(g.pass(Dest::Episode(5), 10_960), Cut::Before(10_000));
-        assert_eq!(g.pass(Dest::Episode(5), 10_000 + TS_WINDOW), Cut::Keep);
-        assert_eq!(g.pass(Dest::Episode(5), 9_000), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ past start + 2^14 the cut is latched done");
-        assert_eq!(g.pass(Dest::Episode(6), 50_000), Cut::Before(50_000));
-        g.on_drop(0);
-        assert_eq!(g.pass(Dest::Episode(6), 60_000), Cut::Before(60_000));
-        assert_eq!(g.pass(Dest::Full, 61_000), Cut::Before(61_000));
+        assert_eq!(g.pass(Dest::Episode(0, 5), 10_000), Cut::Before(10_000));
+        assert_eq!(g.pass(Dest::Episode(0, 5), 9_040), Cut::All, "S-sym-IMPL-FWD-AUDIO-RED-1③ a packet before the start drops every redundant block");
+        assert_eq!(g.pass(Dest::Episode(0, 5), 10_960), Cut::Before(10_000));
+        assert_eq!(g.pass(Dest::Episode(0, 5), 10_000 + TS_WINDOW), Cut::Keep);
+        assert_eq!(g.pass(Dest::Episode(0, 5), 9_000), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ past start + 2^14 the cut is latched done");
+        assert_eq!(g.pass(Dest::Episode(0, 6), 50_000), Cut::Before(50_000));
+        g.on_drop(0, 0);
+        assert_eq!(g.pass(Dest::Episode(0, 6), 60_000), Cut::Before(60_000));
+        assert_eq!(g.pass(Dest::Full(0), 61_000), Cut::Before(61_000));
     }
 
     #[test]
     fn cut_wraps() {
         let mut g = Ingress::default();
         let s = 0xFFFF_FF00u32;
-        assert_eq!(g.pass(Dest::Full, s), Cut::Before(s));
-        let c = g.pass(Dest::Full, s.wrapping_add(960));
+        assert_eq!(g.pass(Dest::Full(0), s), Cut::Before(s));
+        let c = g.pass(Dest::Full(0), s.wrapping_add(960));
         assert!(c.keeps(s.wrapping_add(960).wrapping_sub(960)));
         assert!(!c.keeps(s.wrapping_sub(960)));
     }
@@ -509,10 +524,10 @@ mod tests {
         g.sent(47, 100_000 - 3 * 960);
         let got = g.recover(r, &p, 50, 100_000);
         assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(48, 100_000 - 1920), (49, 100_000 - 960)]);
-        assert_eq!(g.lane(49), Lane::RedOnly);
-        assert_eq!(g.lane(48), Lane::RedOnly);
-        assert_eq!(g.lane(47), Lane::All);
-        assert_eq!(g.lane(50), Lane::All);
+        assert_eq!(g.lane(49, 1), Lane::RedOnly);
+        assert_eq!(g.lane(48, 1), Lane::RedOnly);
+        assert_eq!(g.lane(47, 1), Lane::All);
+        assert_eq!(g.lane(50, 1), Lane::All);
     }
 
     #[test]
@@ -557,7 +572,7 @@ mod tests {
         g.sent(13, t13);
         assert_eq!(got.as_slice().iter().map(|x| x.seq).collect::<Vec<_>>(), vec![12]);
         let (b12, t12) = p(12, 11, 12);
-        assert_eq!(g.lane(12), Lane::RedOnly);
+        assert_eq!(g.lane(12, 1), Lane::RedOnly);
         let got = g.recover(parse(&b12, 111).unwrap(), &b12, 12, t12);
         assert_eq!(got.as_slice().iter().map(|x| (x.seq, x.ts)).collect::<Vec<_>>(), vec![(11, t12 - 960)], "S-sym-IMPL-FWD-AUDIO-RED-2⑥ 11 lost · 13 before 12 — the late 12 still rebuilds 11 (sent window, not the highest ts)");
     }
@@ -566,12 +581,12 @@ mod tests {
     fn done_latch_holds_past_two_to_the_32() {
         let mut g = Ingress::default();
         let s = 7_000u32;
-        assert_eq!(g.pass(Dest::Full, s), Cut::Before(s));
-        assert_eq!(g.pass(Dest::Full, s.wrapping_add(TS_WINDOW)), Cut::Keep);
+        assert_eq!(g.pass(Dest::Full(0), s), Cut::Before(s));
+        assert_eq!(g.pass(Dest::Full(0), s.wrapping_add(TS_WINDOW)), Cut::Keep);
         let mut ts = s.wrapping_add(TS_WINDOW);
         for _ in 0..(1u64 << 32) / (1 << 20) + 2 {
             ts = ts.wrapping_add(1 << 20);
-            assert_eq!(g.pass(Dest::Full, ts), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ once done, a ts lapping back near the start never reopens the cut");
+            assert_eq!(g.pass(Dest::Full(0), ts), Cut::Keep, "S-sym-IMPL-FWD-AUDIO-RED-1③ once done, a ts lapping back near the start never reopens the cut");
         }
     }
 
@@ -591,31 +606,75 @@ mod tests {
     #[test]
     fn windows_slide_with_every_incoming_seq() {
         let mut g = Ingress::default();
-        g.recovered.mark(1002);
+        g.recovered.mark(1002, 7);
         for k in 1..=40_000u32 {
-            g.observe(1002u16.wrapping_add(k as u16));
+            g.fold(1002u16.wrapping_add(k as u16));
         }
         let now = 1002u16.wrapping_add(40_000);
-        assert_eq!(g.lane(now), Lane::All, "S-sym-IMPL-FWD-AUDIO-RED-9 half a seq lap after the last recovery a fresh packet still goes to every row (the window slides with incoming seq, not with the last recovered seq)");
-        assert_eq!(g.lane(now.wrapping_sub(SEQ_WINDOW)), Lane::RedOnly, "a packet older than the window behind the newest incoming seq goes to RED rows only");
+        assert_eq!(g.lane(now, 1), Lane::All, "S-sym-IMPL-FWD-AUDIO-RED-9 half a seq lap after the last recovery a fresh packet still goes to every row (the window slides with incoming seq, not with the last recovered seq)");
+        assert_eq!(g.lane(now.wrapping_sub(SEQ_WINDOW), 1), Lane::RedOnly, "a packet older than the window behind the newest incoming seq goes to RED rows only");
         let mut g = Ingress::default();
         g.sent(5, 100);
         for k in 6..40_006u32 {
-            g.on_drop(k as u16);
+            g.on_drop(k as u16, k);
         }
         assert!(g.sent.rebuildable(40_006u16.wrapping_sub(1), 999), "S-sym-IMPL-FWD-AUDIO-RED-9 after a long gate-closed run the sent window has moved on — a fresh label is rebuildable");
     }
 
     #[test]
+    fn gate_dropped_frames_stay_cut_when_an_older_packet_anchors_the_start() {
+        let mut g = Ingress::default();
+        g.on_drop(0, 0);
+        g.on_drop(2, 1920);
+        let c = g.pass(Dest::Episode(0, 1), 960);
+        assert_eq!(c, Cut::All, "S-sym-IMPL-FWD-AUDIO-RED-10 a pre-grant packet arriving late after the grant is before the start (latest gate-dropped ts + 1) — its blocks are all cut");
+        let c = g.pass(Dest::Episode(0, 1), 2880);
+        assert!(!c.keeps(1920), "S-sym-IMPL-FWD-AUDIO-RED-10 the frame the gate dropped is not rebuilt from the next packet's block");
+        assert!(c.keeps(2880));
+        let mut g = Ingress::default();
+        g.on_drop(0, 0);
+        assert_eq!(g.pass(Dest::Episode(0, 1), 960), Cut::Before(960), "the usual order — the start is the first passing packet");
+    }
+
+    #[test]
+    fn same_episode_number_in_another_slot_reanchors() {
+        let mut g = Ingress::default();
+        assert_eq!(g.pass(Dest::Episode(7, 3), 10_000), Cut::Before(10_000));
+        assert_eq!(g.pass(Dest::Episode(7, 3), 10_000 + TS_WINDOW), Cut::Keep);
+        assert_eq!(g.pass(Dest::Episode(8, 3), 30_000), Cut::Before(30_000), "S-sym-IMPL-FWD-AUDIO-RED-11 another slot with the same episode number is another destination");
+        assert_eq!(g.pass(Dest::Full(1), 40_000), Cut::Before(40_000));
+        assert_eq!(g.pass(Dest::Full(2), 50_000), Cut::Before(50_000), "another publish room is another destination");
+    }
+
+    #[test]
+    fn padding_seqs_fold_out_of_the_track() {
+        let mut g = Ingress::default();
+        assert_eq!(g.fold(800), 800);
+        g.padding(801);
+        g.padding(803);
+        assert_eq!(g.fold(804), 802, "S-sym-IMPL-FWD-AUDIO-RED-12 every seq after a terminated padding packet is pulled back by one — no hole on any row");
+        assert_eq!(g.fold(802), 801, "a late packet between two paddings folds by the paddings before it only");
+        assert_eq!(g.fold(805), 803);
+    }
+
+    #[test]
+    fn late_original_of_a_recovered_frame_goes_to_red_rows_even_under_another_seq() {
+        let mut g = Ingress::default();
+        g.recovered.mark(50, 4_000);
+        assert_eq!(g.lane(49, 4_000), Lane::RedOnly, "S-sym-IMPL-FWD-AUDIO-RED-2② the late original of a rebuilt frame is RED-only by its ts even when its seq differs from the label");
+        assert_eq!(g.lane(49, 3_040), Lane::All);
+    }
+
+    #[test]
     fn lane_window() {
         let mut g = Ingress::default();
-        g.recovered.mark(1000);
-        assert_eq!(g.lane(1000 - SEQ_WINDOW), Lane::RedOnly, "S-sym-IMPL-FWD-AUDIO-RED-2③ older than the recovered window goes to RED rows only");
-        assert_eq!(g.lane(1000 - SEQ_WINDOW + 1), Lane::All);
-        g.recovered.mark(1000 + 70);
-        assert_eq!(g.lane(1000), Lane::RedOnly);
-        assert_eq!(g.lane(1070), Lane::RedOnly);
-        assert_eq!(g.lane(1069), Lane::All);
+        g.recovered.mark(1000, 7);
+        assert_eq!(g.lane(1000 - SEQ_WINDOW, 1), Lane::RedOnly, "S-sym-IMPL-FWD-AUDIO-RED-2③ older than the recovered window goes to RED rows only");
+        assert_eq!(g.lane(1000 - SEQ_WINDOW + 1, 1), Lane::All);
+        g.recovered.mark(1000 + 70, 8);
+        assert_eq!(g.lane(1000, 1), Lane::RedOnly);
+        assert_eq!(g.lane(1070, 1), Lane::RedOnly);
+        assert_eq!(g.lane(1069, 1), Lane::All);
     }
 
     #[test]

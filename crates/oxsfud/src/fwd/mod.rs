@@ -277,7 +277,10 @@ impl Episode {
     }
 }
 
+static SLOT_IDS: AtomicU64 = AtomicU64::new(1);
+
 pub struct SlotFan {
+    pub id: u64,
     pub audio: bool,
     pub rows: ArcSwap<Vec<Arc<DownRow>>>,
     pub ep: ArcSwap<Episode>,
@@ -287,6 +290,7 @@ pub struct SlotFan {
 impl SlotFan {
     pub fn new(audio: bool) -> SlotFan {
         SlotFan {
+            id: SLOT_IDS.fetch_add(1, Ordering::Relaxed),
             audio,
             rows: ArcSwap::from_pointee(Vec::new()),
             ep: ArcSwap::from_pointee(Episode::new(1 << 40, None, None)),
@@ -691,6 +695,9 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     let red_pt = if stream.kind == Kind::Audio { stream.red_pt } else { None };
     let body = red::unpadded(plain[0], payload);
     if red_pt.is_some() && body.is_empty() {
+        if let Ok(mut g) = track.red.lock() {
+            g.padding(rtp.seq);
+        }
         crate::ops::drop_count("red_padding");
         return;
     }
@@ -755,14 +762,14 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
             Err(why) => {
                 crate::ops::drop_count(why);
                 if red_pt.is_some() {
-                    red_drop(track, rtp.seq);
+                    red_drop(track, rtp.seq, rtp.ts);
                 }
                 return;
             }
         };
         let Some(ep) = fan.admit(&tr.user) else {
             if red_pt.is_some() {
-                red_drop(track, rtp.seq);
+                red_drop(track, rtp.seq, rtp.ts);
             }
             if pre_release(at_us, tr.release_rx_us.load(Ordering::Acquire)) {
                 crate::ops::drop_count("pre_release_tail");
@@ -797,7 +804,7 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
         if let Some(why) = pub_gate(stream, room.as_deref().map(|r| r.as_str())) {
             crate::ops::drop_count(why);
             if red_pt.is_some() {
-                red_drop(track, rtp.seq);
+                red_drop(track, rtp.seq, rtp.ts);
             }
             return;
         }
@@ -810,7 +817,10 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
             targets.push((r.clone(), rev));
         }
     }
-    let dest = if pkt.ep != 0 { red::Dest::Episode(pkt.ep) } else { red::Dest::Full };
+    let dest = match &slot {
+        Some((fan, ep)) => red::Dest::Episode(fan.id, *ep),
+        None => red::Dest::Full(tr.pub_room.load().as_ref().map(|r| Arc::as_ptr(r) as u64).unwrap_or(0)),
+    };
     let recovered = match red_pt {
         Some(_) => red_pass(track, dest, rtp, payload, &mut pkt),
         None => [None, None],
@@ -857,27 +867,28 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     BUCKETS.set(by_worker);
 }
 
-fn red_drop(track: &crate::r#pub::PubTrack, seq: u16) {
+fn red_drop(track: &crate::r#pub::PubTrack, seq: u16, ts: u32) {
     if let Ok(mut g) = track.red.lock() {
-        g.on_drop(seq);
+        g.on_drop(seq, ts);
     }
 }
 
 fn red_pass(track: &Arc<crate::r#pub::PubTrack>, dest: red::Dest, rtp: &Rtp<'_>, payload: &[u8], pkt: &mut Pkt) -> [Option<Pkt>; red::RECOVER_MAX] {
     let mut out = [None, None];
     let Ok(mut g) = track.red.lock() else { return out };
+    let seq = g.fold(rtp.seq);
+    pkt.seq = seq;
     let cut = g.pass(dest, rtp.ts);
-    g.observe(rtp.seq);
-    pkt.lane = g.lane(rtp.seq);
+    pkt.lane = g.lane(seq, rtp.ts);
     if let red::Body::Red(r) = pkt.body {
         let r = red::Red { cut, ..r };
         pkt.body = red::Body::Red(r);
-        let recs = g.recover(r, payload, rtp.seq, rtp.ts);
+        let recs = g.recover(r, payload, seq, rtp.ts);
         for (slot, x) in out.iter_mut().zip(recs.as_slice()) {
             *slot = Some(recovered_pkt(pkt, x));
         }
     }
-    g.sent(rtp.seq, rtp.ts);
+    g.sent(seq, rtp.ts);
     out
 }
 

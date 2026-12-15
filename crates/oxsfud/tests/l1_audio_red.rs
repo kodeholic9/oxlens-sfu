@@ -421,9 +421,9 @@ fn padding_only_probe_is_terminated_and_does_not_cut_the_next_block() {
     r.send(RED, 602, 400_960, &red_body(&[(960, &p(0))], &p(2), 111));
     let a = drain(&r.takes.1);
     let b = drain(&r.strips.1);
-    assert_eq!(a.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), vec![(111, 600), (RED, 602)], "S-sym-IMPL-FWD-AUDIO-RED-1④ the probe does not go down and does not re-anchor — the next packet keeps its block {a:?}");
+    assert_eq!(a.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), vec![(111, 600), (RED, 601)], "S-sym-IMPL-FWD-AUDIO-RED-1④ S-sym-IMPL-FWD-AUDIO-RED-12 the probe does not go down and does not re-anchor — the next packet keeps its block · its seq is folded over the probe (no hole) {a:?}");
     assert_eq!(a[1].3, red_body(&[(960, &p(0))], &p(2), 111));
-    assert_eq!(b.iter().map(|x| x.1).collect::<Vec<_>>(), vec![600, 602], "{b:?}");
+    assert_eq!(b.iter().map(|x| x.1).collect::<Vec<_>>(), vec![600, 601], "{b:?}");
 }
 
 #[test]
@@ -440,8 +440,8 @@ fn recovery_label_never_collides_with_a_forwarded_packet_when_probes_interleave(
     let b = drain(&r.strips.1);
     assert_eq!(
         b.iter().map(|x| (x.1, x.2, x.3.clone())).collect::<Vec<_>>(),
-        vec![(800, t, p(0)), (803, t + 960, p(2)), (804, t + 1920, p(4))],
-        "S-sym-IMPL-FWD-AUDIO-RED-2① media 802 was lost between two probes — rebuilt under label 803 (a probe seq never sent down) · ts and body are the lost frame's {b:?}"
+        vec![(800, t, p(0)), (801, t + 960, p(2)), (802, t + 1920, p(4))],
+        "S-sym-IMPL-FWD-AUDIO-RED-2① S-sym-IMPL-FWD-AUDIO-RED-12 media 802 was lost between two probes — the probes fold out of the track (801 · 803 gone) so the lost frame is rebuilt under its own folded seq 801 and the next goes out as 802 — no hole, no probe seq as a label {b:?}"
     );
     let seqs: Vec<u16> = b.iter().map(|x| x.1).collect();
     let mut uniq = seqs.clone();
@@ -449,3 +449,57 @@ fn recovery_label_never_collides_with_a_forwarded_packet_when_probes_interleave(
     assert_eq!(seqs, uniq, "S-sym-IMPL-FWD-AUDIO-RED-5 no seq goes down twice on the strip row");
     drain(&r.takes.1);
 }
+
+#[test]
+fn moving_to_another_room_with_the_same_episode_number_reanchors() {
+    let _g = serial();
+    media_up();
+    let rx = room("red-mv-x");
+    let ry = room("red-mv-y");
+    let user = "red-mv-pub";
+    let tr = Transport::new(sfu().next_id(), user, "ses-red-mv-pub", Role::Publish, 0, false);
+    let ssrc = 0x5300_0001;
+    let st = PubStream::new(StreamInit {
+        track_id: "t-red-mv".into(),
+        user: user.into(),
+        session: "ses-red-mv-pub".into(),
+        kind: Kind::Audio,
+        mid: "0".into(),
+        pt: 111,
+        rtx_pt: None,
+        red_pt: Some(RED),
+        codec: Some("opus".into()),
+        fmtp: None,
+        source: None,
+        simulcast: false,
+        duplex: Duplex::Half,
+        room: rx.id.clone(),
+        ssrc,
+        rtx_ssrc: None,
+    });
+    tr.pub_room.store(Some(Arc::new(rx.id.clone())));
+    let t = PubTrack::new(st.clone(), ssrc, None, None, &tr);
+    tr.ingress.store(Arc::new(HashMap::from([(ssrc, t)])));
+    let fx = oxsfud::ops::slot_of(&rx.id, Kind::Audio).expect("stand check — slot x");
+    let fy = oxsfud::ops::slot_of(&ry.id, Kind::Audio).expect("stand check — slot y");
+    let (xr, xs) = row("red-mv-rx", 0x6300_0001, 111, Some(RED));
+    let (yr, ys) = row("red-mv-ry", 0x6300_0002, 111, Some(RED));
+    fx.rows.store(Arc::new(vec![xr]));
+    fy.rows.store(Arc::new(vec![yr]));
+    let w = media_up().workers[0].clone();
+    let send = |seq: u16, ts: u32, body: Vec<u8>| on_rtp(&w, &tr, rtp(RED, seq, ts, ssrc, &body), common::clock::mono_us());
+    let p = |i: u8| vec![F, i, 0x66];
+    let ex = fx.bind(Some(Arc::new(user.to_string())), 1);
+    let ey = fy.bind(Some(Arc::new(user.to_string())), 1);
+    assert_eq!(ex, ey, "stand check — two fresh slots give the same episode number");
+    let x = 700_000u32;
+    send(900, x, red_body(&[], &p(0), 111));
+    send(901, x + TS_HALF, red_body(&[(960, &p(0))], &p(1), 111));
+    tr.pub_room.store(Some(Arc::new(ry.id.clone())));
+    send(902, x + TS_HALF + 960, red_body(&[(960, &p(1))], &p(2), 111));
+    let a = drain(&ys);
+    assert_eq!(a.iter().map(|y| (y.0, y.3.clone())).collect::<Vec<_>>(), vec![(111, p(2))], "S-sym-IMPL-FWD-AUDIO-RED-11 moving the publish room to another slot with the same episode number re-anchors — the frame spoken in room x never rides room y's first packet {a:?}");
+    drain(&xs);
+}
+
+const TS_HALF: u32 = 1 << 15;
