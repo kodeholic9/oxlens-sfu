@@ -591,18 +591,18 @@ mod tests {
         let ann = |ns: &[&[u8]]| -> Vec<u8> { ns.iter().flat_map(|n| [&[0u8, 0, 0, 1][..], n].concat()).collect() };
         let t0 = Instant::now();
         let p = t.frame(&of(&ann(&[&idr]), true), 0, t0, false);
-        assert_eq!(first_nals(&p), vec![idr.to_vec()], "SDK:RULE-PLAT-SERVER H264 파라미터 셋① 쥔 것이 없으면 붙이지 않는다");
+        assert_eq!(first_nals(&p), vec![idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4① 쥔 것이 없으면 붙이지 않는다");
         let p = t.frame(&of(&ann(&[&sps, &pps, &idr]), true), 3_000, t0, false);
-        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "② 앱이 헤더를 넣은 IDR 은 그대로(겹쳐 붙이지 않는다)");
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4② 앱이 헤더를 넣은 IDR 은 그대로(겹쳐 붙이지 않는다)");
         let p = t.frame(&of(&ann(&[&[0x41, 0x9a, 0x02]]), false), 6_000, t0, false);
-        assert_eq!(first_nals(&p), vec![vec![0x41, 0x9a, 0x02]], "③ IDR 이 아닌 프레임에는 붙이지 않는다");
+        assert_eq!(first_nals(&p), vec![vec![0x41, 0x9a, 0x02]], "K-sym-RULE-PLAT-SERVER-4③ IDR 이 아닌 프레임에는 붙이지 않는다");
         let p = t.frame(&of(&ann(&[&idr]), true), 9_000, t0, false);
-        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "④ 헤더 없이 온 IDR 앞에 마지막 SPS · PPS(STAP-A)");
-        assert_eq!(p[0][rtp_header(&p[0]).unwrap().start] & 0x1f, 24, "④ 첫 패킷이 SPS · PPS 를 묶은 STAP-A");
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps.to_vec(), idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4④ 헤더 없이 온 IDR 앞에 마지막 SPS · PPS(STAP-A)");
+        assert_eq!(p[0][rtp_header(&p[0]).unwrap().start] & 0x1f, 24, "K-sym-RULE-PLAT-SERVER-4④ 첫 패킷이 SPS · PPS 를 묶은 STAP-A");
         let pps2 = [0x68u8, 0xce, 0x3c, 0x81];
         t.frame(&of(&ann(&[&pps2]), false), 12_000, t0, false);
         let p = t.frame(&of(&ann(&[&sps, &idr]), true), 15_000, t0, false);
-        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps2.to_vec(), idr.to_vec()], "⑤ 하나만 빠져도 마지막 것 둘을 차례대로(SPS · PPS · IDR)");
+        assert_eq!(first_nals(&p), vec![sps.to_vec(), pps2.to_vec(), idr.to_vec()], "K-sym-RULE-PLAT-SERVER-4⑤ 하나만 빠져도 마지막 것 둘을 차례대로(SPS · PPS · IDR)");
     }
 
     #[test]
