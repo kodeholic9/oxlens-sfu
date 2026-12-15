@@ -689,12 +689,16 @@ fn forward(w: &Arc<Worker>, tr: &Arc<Transport>, track: &Arc<crate::r#pub::PubTr
     let audio_level = if stream.kind == Kind::Audio { ext_get(rtp.ext, ids.audio_level).and_then(|v| v.first().copied()) } else { None };
     let payload = &plain[rtp.hlen..];
     let red_pt = if stream.kind == Kind::Audio { stream.red_pt } else { None };
+    let body = red::unpadded(plain[0], payload);
+    if red_pt.is_some() && body.is_empty() {
+        crate::ops::drop_count("red_padding");
+        return;
+    }
     let red = match red_pt {
-        Some(rp) if rtp.pt == rp => match red::parse(payload, stream.pt) {
+        Some(rp) if rtp.pt == rp => match red::parse(body, stream.pt) {
             Some(r) => Some(r),
             None => {
                 crate::ops::drop_count("red_invalid");
-                red_drop(track);
                 return;
             }
         },

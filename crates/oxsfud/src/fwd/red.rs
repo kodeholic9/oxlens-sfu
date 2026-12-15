@@ -73,6 +73,17 @@ pub fn parse(p: &[u8], opus_pt: u8) -> Option<Red> {
     Some(Red { blocks, primary_at: at })
 }
 
+pub fn unpadded(byte0: u8, payload: &[u8]) -> &[u8] {
+    if byte0 & 0x20 == 0 {
+        return payload;
+    }
+    let pad = payload.last().copied().unwrap_or(0) as usize;
+    if pad == 0 || pad > payload.len() {
+        return payload;
+    }
+    &payload[..payload.len() - pad]
+}
+
 pub fn toc_samples(p: &[u8]) -> Option<u32> {
     let toc = *p.first()?;
     let config = toc >> 3;
@@ -419,6 +430,14 @@ mod tests {
         assert_eq!(g.lane(1000), Lane::RedOnly);
         assert_eq!(g.lane(1070), Lane::RedOnly);
         assert_eq!(g.lane(1069), Lane::All);
+    }
+
+    #[test]
+    fn unpadded_strips_rtp_padding() {
+        assert_eq!(unpadded(0x80, &[1, 2, 3]), &[1, 2, 3]);
+        assert_eq!(unpadded(0xa0, &[1, 2, 0, 2]), &[1, 2], "S-sym-IMPL-FWD-AUDIO-RED-1④ RTP padding is not part of the RED body");
+        assert!(unpadded(0xa0, &[0, 0, 3]).is_empty(), "a padding-only packet has no body");
+        assert_eq!(unpadded(0xa0, &[1, 0]), &[1, 0], "a zero padding count is left alone");
     }
 
     #[test]

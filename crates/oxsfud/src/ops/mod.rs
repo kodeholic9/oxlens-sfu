@@ -66,6 +66,7 @@ pub const DROP_NAMES: &[&str] = &[
     "pli_unbound",
     "pli_no_source",
     "red_invalid",
+    "red_padding",
     "nack_audio",
     "nack_no_rtx",
     "rtx_gate",

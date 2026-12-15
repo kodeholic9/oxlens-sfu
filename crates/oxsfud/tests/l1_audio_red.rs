@@ -343,3 +343,56 @@ fn ptt_episode_start_cuts_pre_grant_frames_on_every_row() {
     assert_eq!(a.iter().map(|x| x.0).collect::<Vec<_>>(), vec![111, RED, 111], "first packet of each episode: blocks cut → opus PT · second packet keeps its in-episode block {a:?}");
     assert_eq!(a[1].3, red_body(&[(960, &p(1))], &p(2), 111), "distance-2 block (frame 0) cut · distance-1 block (frame 1) kept");
 }
+
+fn pad_rtp(seq: u16, ts: u32, ssrc: u32) -> bytes::Bytes {
+    let mut pad = vec![0xa0, RED];
+    pad.extend_from_slice(&seq.to_be_bytes());
+    pad.extend_from_slice(&ts.to_be_bytes());
+    pad.extend_from_slice(&ssrc.to_be_bytes());
+    pad.extend_from_slice(&[0u8; 199]);
+    pad.push(200);
+    bytes::Bytes::from(pad)
+}
+
+#[test]
+fn padding_only_probe_is_terminated_and_does_not_cut_the_next_block() {
+    let _g = serial();
+    let r = rig("padding");
+    let w = media_up().workers[0].clone();
+    let p = |i: u8| vec![F, i, 9];
+    r.send(RED, 600, 400_000, &red_body(&[], &p(0), 111));
+    let (x0, y0) = (n("red_invalid"), n("red_padding"));
+    on_rtp(&w, &r.tr, pad_rtp(601, 400_000, r.st.ssrc), common::clock::mono_us());
+    assert_eq!(n("red_invalid"), x0, "S-sym-IMPL-FWD-AUDIO-RED-1④ a padding-only packet (bandwidth probe) is not a broken RED packet");
+    assert_eq!(n("red_padding"), y0 + 1, "정:RULE-OPS-DROPS red_padding — the probe is terminated at the server");
+    r.send(RED, 602, 400_960, &red_body(&[(960, &p(0))], &p(2), 111));
+    let a = drain(&r.takes.1);
+    let b = drain(&r.strips.1);
+    assert_eq!(a.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), vec![(111, 600), (RED, 602)], "S-sym-IMPL-FWD-AUDIO-RED-1④ the probe does not go down and does not re-anchor — the next packet keeps its block {a:?}");
+    assert_eq!(a[1].3, red_body(&[(960, &p(0))], &p(2), 111));
+    assert_eq!(b.iter().map(|x| x.1).collect::<Vec<_>>(), vec![600, 602], "{b:?}");
+}
+
+#[test]
+fn recovery_label_never_collides_with_a_forwarded_packet_when_probes_interleave() {
+    let _g = serial();
+    let r = rig("padmix");
+    let w = media_up().workers[0].clone();
+    let p = |i: u8| vec![F, i, 4];
+    let t = 500_000u32;
+    r.send(RED, 800, t, &red_body(&[], &p(0), 111));
+    on_rtp(&w, &r.tr, pad_rtp(801, t, r.st.ssrc), common::clock::mono_us());
+    on_rtp(&w, &r.tr, pad_rtp(803, t + 960, r.st.ssrc), common::clock::mono_us());
+    r.send(RED, 804, t + 1920, &red_body(&[(960, &p(2))], &p(4), 111));
+    let b = drain(&r.strips.1);
+    assert_eq!(
+        b.iter().map(|x| (x.1, x.2, x.3.clone())).collect::<Vec<_>>(),
+        vec![(800, t, p(0)), (803, t + 960, p(2)), (804, t + 1920, p(4))],
+        "S-sym-IMPL-FWD-AUDIO-RED-2① media 802 was lost between two probes — rebuilt under label 803 (a probe seq never sent down) · ts and body are the lost frame's {b:?}"
+    );
+    let seqs: Vec<u16> = b.iter().map(|x| x.1).collect();
+    let mut uniq = seqs.clone();
+    uniq.dedup();
+    assert_eq!(seqs, uniq, "S-sym-IMPL-FWD-AUDIO-RED-5 no seq goes down twice on the strip row");
+    drain(&r.takes.1);
+}
