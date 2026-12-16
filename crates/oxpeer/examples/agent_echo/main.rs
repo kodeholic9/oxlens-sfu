@@ -28,7 +28,7 @@ mod media;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use oxpeer::{Client, Config, Duplex, Event, Kind, LocalTrack, OutFrame, TokenReq, TrackSpec};
+use oxpeer::{Client, Config, Duplex, Event, Kind, Layer, LocalTrack, OutFrame, TokenReq, TrackSpec};
 use serde_json::{Value, json};
 
 struct Args {
@@ -49,9 +49,10 @@ struct Args {
     api_secret: String,
     raw: Option<String>,
     cycles: u64,
+    no_recv: bool,
 }
 
-const USAGE: &str = "사용: agent --base http://host:port/media --room <방> [--secs N] [--user id] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 방] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--api-key K] [--api-secret S] [--opus a.ogg] [--h264 v.h264 | --vp8 v.ivf] [--raw DIR]";
+const USAGE: &str = "사용: agent --base http://host:port/media --room <방> [--secs N] [--user id] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 방] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--api-key K] [--api-secret S] [--opus a.ogg] [--h264 v.h264 | --vp8 v.ivf] [--no-recv] [--raw DIR]";
 
 fn args() -> Args {
     parse(std::env::args().skip(1)).unwrap_or_else(|why| {
@@ -61,7 +62,7 @@ fn args() -> Args {
 }
 
 fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { base: String::new(), room: String::new(), secs: None, user: "oxpeer-agent".into(), mode: "echo".into(), video: false, simulcast: false, room2: String::new(), reconnect_at: 3, tls_root: None, opus: None, h264: None, vp8: None, api_key: "ox_k_demo".into(), api_secret: "ox_s_demo".into(), raw: None, cycles: 33 };
+    let mut a = Args { base: String::new(), room: String::new(), secs: None, user: "oxpeer-agent".into(), mode: "echo".into(), video: false, simulcast: false, room2: String::new(), reconnect_at: 3, tls_root: None, opus: None, h264: None, vp8: None, api_key: "ox_k_demo".into(), api_secret: "ox_s_demo".into(), raw: None, cycles: 33, no_recv: false };
     let mut it = argv.into_iter();
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_default();
@@ -72,6 +73,7 @@ fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--user" => a.user = v(),
             "--mode" => a.mode = v(),
             "--video" => a.video = true,
+            "--no-recv" => a.no_recv = true,
             "--simulcast" => a.simulcast = true,
             "--room2" => a.room2 = v(),
             "--reconnect-at" => a.reconnect_at = v().parse().unwrap_or(3),
@@ -233,7 +235,7 @@ async fn main() {
     if a.mode == "echo" {
         echo(&client, &mut events, &mut media, audio, &me, &a.room, &mut stop, &mut out).await;
     } else if a.mode == "file" {
-        file(&a, &mut events, audio, video, &mut stop, &mut out).await;
+        file(&client, &a, &me, &mut events, audio, video, &mut stop, &mut out).await;
     } else {
         beacon(&client, &a, &mut events, audio, video, &mut stop, &mut out).await;
     }
@@ -511,7 +513,8 @@ fn fault_json(e: &oxpeer::Error) -> Value {
     json!({ "code": e.code, "name": e.name, "category": e.category.as_str(), "permanent": e.permanent, "details": e.details, "cause": e.cause.as_deref().map(fault_json) })
 }
 
-async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: Option<LocalTrack>, stop: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>, out: &mut Value) {
+#[allow(clippy::too_many_arguments)]
+async fn file(client: &Client, a: &Args, me: &str, events: &mut oxpeer::Events, audio: LocalTrack, video: Option<LocalTrack>, stop: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>, out: &mut Value) {
     let read = |p: &Option<String>| p.as_ref().map(|x| std::fs::read(x).unwrap_or_else(|e| panic!("표본 {x}: {e}")));
     let opus = read(&a.opus).map(|b| media::read_ogg(&b)).unwrap_or_default();
     let frames: Vec<(Bytes, bool)> = match (read(&a.h264), read(&a.vp8)) {
@@ -544,6 +547,12 @@ async fn file(a: &Args, events: &mut oxpeer::Events, audio: LocalTrack, video: O
                 Some(Event::KeyframeRequested { .. }) => {
                     vi = keys.iter().copied().find(|k| *k >= vi).unwrap_or(0);
                     kreq.push(t0.elapsed().as_millis() as u64);
+                }
+                Some(Event::Tracks { tracks, .. }) if a.no_recv => {
+                    for t in tracks.iter().filter(|t| t.user_id.as_deref() != Some(me)) {
+                        let (c, id) = (client.clone(), t.track_id.clone());
+                        tokio::spawn(async move { c.set_layer(&id, Layer { paused: Some(true), ..Layer::default() }).await });
+                    }
                 }
                 Some(Event::Closed { .. }) | None => break,
                 _ => {}
