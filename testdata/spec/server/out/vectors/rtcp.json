@@ -13,7 +13,7 @@
   "L": "받음 · large 또는 음수(16비트)"
  },
  "nack_ledger_constants": {
-  "maxPerSeq": 3,
+  "maxPerSeq": 10,
   "repeatGapMs": 100,
   "slots": 1024,
   "freshMs": 2000,
@@ -1040,7 +1040,7 @@
    "repeats": 0
   },
   {
-   "name": "같은 seq — 100ms 안 다시 청함은 무시 · 그 뒤는 반복(재전송) · 상한 3번",
+   "name": "같은 seq — 100ms 안 다시 청함은 무시 · 그 뒤는 반복(재전송) · 상한 10번",
    "steps": [
     {
      "seq": 7,
@@ -1078,20 +1078,76 @@
      "seq": 7,
      "at_ms": 450,
      "age_ms": 500,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 600,
+     "age_ms": 650,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 750,
+     "age_ms": 800,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 900,
+     "age_ms": 950,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 1050,
+     "age_ms": 1100,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 1200,
+     "age_ms": 1250,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 1350,
+     "age_ms": 1400,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    },
+    {
+     "seq": 7,
+     "at_ms": 1500,
+     "age_ms": 1550,
      "send": false,
      "repeated": false,
      "why": "limit"
     },
     {
      "seq": 7,
-     "at_ms": 600,
-     "age_ms": 650,
+     "at_ms": 1650,
+     "age_ms": 1700,
      "send": false,
      "repeated": false,
      "why": "limit"
     }
    ],
-   "repeats": 2
+   "repeats": 9
   },
   {
    "name": "같은 칸 다른 seq(칸 수만큼 떨어짐)는 새 seq · 오래된 칸(살아 있는 시간 넘음)도 새 seq",

@@ -4,7 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-pub const MAX_PER_SEQ: u8 = 3;
+pub const MAX_PER_SEQ: u8 = 10;
 pub const REPEAT_GAP_MS: u64 = 100;
 pub const SLOTS: usize = 1024;
 pub const FRESH_MS: u64 = 2_000;
