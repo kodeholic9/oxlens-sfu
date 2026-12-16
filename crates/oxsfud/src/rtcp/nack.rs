@@ -49,19 +49,13 @@ struct Cell {
     at: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Ledger {
     cells: Vec<Option<Cell>>,
     pub repeats: u64,
     pub wait_key: bool,
     queue: VecDeque<u16>,
     queued: HashSet<u16>,
-}
-
-impl Default for Ledger {
-    fn default() -> Self {
-        Ledger { cells: vec![None; SLOTS], repeats: 0, wait_key: false, queue: VecDeque::new(), queued: HashSet::new() }
-    }
 }
 
 #[derive(Debug)]
@@ -115,6 +109,9 @@ impl Ledger {
         }
         if age_ms > MAX_AGE_MS {
             return Step { send: false, repeated: false, why: Why::Old };
+        }
+        if self.cells.is_empty() {
+            self.cells = vec![None; SLOTS];
         }
         let i = seq as usize % SLOTS;
         let fresh = self.cells[i].filter(|c| c.seq == seq && now.saturating_sub(c.at) <= FRESH_MS);
