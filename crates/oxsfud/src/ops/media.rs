@@ -570,9 +570,12 @@ pub fn ready(c: &Ctx, body: &Value) -> Result<Value, Failure> {
 }
 
 fn ready_pli(room: &Room, user: &str) {
+    let now = common::clock::steady_ms();
     for st in room_streams(&room.id) {
         if st.kind == Kind::Video && st.user != user && !st.is_half() {
-            for t in st.physical() {
+            let rows = st.rows.load();
+            let mine = rows.iter().find(|r| r.user == user).map(|r| r.as_ref());
+            for t in crate::sim::ready_keys(&st.physical(), mine, now) {
                 crate::rtcp::request_pli(&t, crate::rtcp::PLI_READY);
             }
         }

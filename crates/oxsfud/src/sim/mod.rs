@@ -181,6 +181,24 @@ pub fn live(t: &PubTrack, now: u64) -> u8 {
     live_layers(&layer_at(t), now)
 }
 
+pub fn ready_layer(want: Option<u8>, live: u8, have: u8) -> Option<u8> {
+    let avail = if live & have != 0 { live & have } else { have };
+    if avail == 0 {
+        return None;
+    }
+    Some(fit(want.filter(|&w| w <= LAYER_TOP).unwrap_or(LAYER_TOP), avail))
+}
+
+pub fn ready_keys(phys: &[Arc<PubTrack>], mine: Option<&DownRow>, now: u64) -> Vec<Arc<PubTrack>> {
+    if phys.iter().any(|t| t.rid.is_none()) {
+        return phys.to_vec();
+    }
+    let have = phys.iter().filter_map(|t| t.rid).filter(|&r| r <= LAYER_TOP).fold(0u8, |m, r| m | (1 << r));
+    let live = phys.first().map(|t| live(t, now)).unwrap_or(0);
+    let Some(l) = ready_layer(mine.map(want), live, have) else { return Vec::new() };
+    phys.iter().filter(|t| t.rid == Some(l)).cloned().collect()
+}
+
 pub fn adopt_state(row: &DownRow, now: u64, live: u8) -> Option<u8> {
     let s = layer_state(row);
     let w = fit(want(row), live);
