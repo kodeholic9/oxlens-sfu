@@ -255,7 +255,8 @@ pub struct SockBufs {
 
 impl SockBufs {
     pub fn short(&self) -> bool {
-        self.recv < self.want || self.send < self.want
+        let read_back = if cfg!(target_os = "linux") { 2 } else { 1 };
+        self.recv < self.want * read_back || self.send < self.want * read_back
     }
 }
 
