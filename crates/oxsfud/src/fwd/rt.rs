@@ -246,17 +246,42 @@ pub fn control_send(tr: &Transport, data: &[u8]) {
     }
 }
 
-fn bind_udp(addr: SocketAddr, reuse: bool) -> std::io::Result<UdpSocket> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SockBufs {
+    pub want: usize,
+    pub recv: usize,
+    pub send: usize,
+}
+
+impl SockBufs {
+    pub fn short(&self) -> bool {
+        self.recv < self.want || self.send < self.want
+    }
+}
+
+pub fn bind_udp_sized(addr: SocketAddr, reuse: bool, want: usize) -> std::io::Result<(UdpSocket, SockBufs)> {
     let s = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if reuse {
         s.set_reuse_address(true)?;
         s.set_reuse_port(true)?;
     }
-    let _ = s.set_send_buffer_size(crate::link::SOCKET_BUF);
-    let _ = s.set_recv_buffer_size(crate::link::SOCKET_BUF);
+    let _ = s.set_send_buffer_size(want);
+    let _ = s.set_recv_buffer_size(want);
+    let bufs = SockBufs { want, recv: s.recv_buffer_size().unwrap_or(0), send: s.send_buffer_size().unwrap_or(0) };
     s.bind(&addr.into())?;
     s.set_nonblocking(true)?;
-    Ok(s.into())
+    Ok((s.into(), bufs))
+}
+
+fn bind_udp(addr: SocketAddr, reuse: bool) -> std::io::Result<UdpSocket> {
+    let (s, bufs) = bind_udp_sized(addr, reuse, crate::link::SOCKET_BUF)?;
+    if bufs.short() {
+        tracing::warn!(
+            kind = "diag", spec = "SV-RULE-LINK-TRANSPORT", "in.addr" = %addr, "in.want" = bufs.want, "in.recv" = bufs.recv, "in.send" = bufs.send,
+            "udp socket buffer smaller than requested (linux: raise net.core.rmem_max / net.core.wmem_max)"
+        );
+    }
+    Ok(s)
 }
 
 pub struct StartCfg {
