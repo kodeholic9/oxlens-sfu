@@ -344,7 +344,7 @@ fn sim_congestion_vectors() {
                     continue;
                 }
                 "padding" => {
-                    assert_eq!(c.padding(us), st["out"].as_i64().unwrap_or(-1), "S-sym-RULE-SIM-TICK-17① · S-sym-RULE-SIM-TICK-26① — 패딩으로 오르는 동안 패딩 예산 = min(목표 속도, 바라는 양 × 배분 이력 배) {name} 걸음 {i}");
+                    assert_eq!(c.padding(us), st["out"].as_i64().unwrap_or(-1), "S-sym-RULE-SIM-TICK-17① — 패딩으로 오르는 동안 패딩 예산 = 목표 속도 {name} 걸음 {i}");
                     continue;
                 }
                 "rtt" => {
@@ -357,10 +357,6 @@ fn sim_congestion_vectors() {
                     continue;
                 }
                 "network" => c.set_network(true, us),
-                "deficient" => {
-                    c.set_deficient(st["value"].as_bool().unwrap_or(true));
-                    continue;
-                }
                 "desired" => c.set_desired(st["bps"].as_i64().unwrap_or(0), us),
                 "process" => c.process(us),
                 "feedback" => {
