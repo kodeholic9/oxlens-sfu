@@ -543,6 +543,9 @@ fn distribute(tr: &Transport, s: &mut ConnSim, sim: &Rows, fixed: &Rows, by: &st
     let cands = candidates(s, sim, fixed, now_ms);
     s.priced = shape(&cands);
     let (grants, left) = s.alloc.distribute(available, &cands);
+    if let Some(c) = s.congestion.as_mut() {
+        c.set_deficient(grants.iter().any(|g| g.reason != alloc::Blocked::Top));
+    }
     for g in &grants {
         let Some((r, t)) = sim.iter().find(|(r, _)| Arc::as_ptr(r) as usize as u64 == g.id) else { continue };
         s.allocated.insert(g.id as usize, true);

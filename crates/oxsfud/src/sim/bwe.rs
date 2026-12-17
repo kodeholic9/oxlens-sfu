@@ -309,6 +309,10 @@ impl ProbeController {
         Vec::new()
     }
 
+    pub fn max_allocated(&self) -> i64 {
+        self.max_allocated
+    }
+
     pub fn on_max_allocated(&mut self, bps: i64, now_us: i64) -> Vec<Cluster> {
         if self.state == ProbeState::Complete && bps > self.max_allocated && self.estimate < self.max && self.estimate < bps {
             self.max_allocated = bps;
@@ -1236,6 +1240,14 @@ impl TargetRate {
 pub const CONGESTION_START_BPS: i64 = 600_000;
 pub const CONGESTION_PROCESS_US: i64 = 100_000;
 pub const CONGESTION_PROBE_DROP_THROUGHPUT: f64 = 0.85;
+
+pub fn padding_rate(padding: bool, deficient: bool, target: i64, desired: i64) -> i64 {
+    match (padding, deficient, desired > 0) {
+        (false, _, _) => 0,
+        (true, false, true) => target.min(scale(desired, crate::sim::alloc::HYSTERESIS)),
+        (true, _, _) => target,
+    }
+}
 pub const CONGESTION_STREAM_TIMEOUT_US: i64 = 2_000_000;
 
 #[derive(Debug, Clone, Copy)]
@@ -1369,6 +1381,7 @@ pub struct Congestion {
     pub rate: TargetRate,
     pub alr: Alr,
     pub probes: ProbeController,
+    pub deficient: bool,
     pub prober: Prober,
     pub estimator: ProbeEstimator,
     pub padder: Padder,
@@ -1392,6 +1405,7 @@ impl Congestion {
             rate: TargetRate::default(),
             alr: Alr::default(),
             probes: ProbeController::default(),
+            deficient: true,
             prober: Prober::default(),
             estimator: ProbeEstimator::default(),
             padder: Padder::default(),
@@ -1424,7 +1438,7 @@ impl Congestion {
     }
 
     pub fn padding(&mut self, now_us: i64) -> i64 {
-        let rate = if self.rate.loss_state == LossState::Padding { self.rate.target() } else { 0 };
+        let rate = padding_rate(self.rate.loss_state == LossState::Padding, self.deficient, self.rate.target(), self.probes.max_allocated());
         self.padder.due(now_us, rate)
     }
 
@@ -1432,6 +1446,10 @@ impl Congestion {
         let opened = self.probes.on_network(available, now_us);
         self.open(opened);
         self.step(None, None, None)
+    }
+
+    pub fn set_deficient(&mut self, deficient: bool) {
+        self.deficient = deficient;
     }
 
     pub fn set_desired(&mut self, bps: i64, now_us: i64) -> Step {
