@@ -1241,8 +1241,28 @@ pub const CONGESTION_START_BPS: i64 = 600_000;
 pub const CONGESTION_PROCESS_US: i64 = 100_000;
 pub const CONGESTION_PROBE_DROP_THROUGHPUT: f64 = 0.85;
 
-pub fn estimate_max(desired: i64) -> i64 {
-    if desired > 0 { scale(desired, crate::sim::core::AIMD_INCREASE_BY_THROUGHPUT) } else { INF }
+pub const DESIRED_TREND_DECREASE_PER_SEC: f64 = 0.05;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Trend {
+    pub value: i64,
+    pub highest: i64,
+    pub highest_at_us: i64,
+}
+
+pub fn desired_trend(t: Trend, bps: i64, now_us: i64) -> Trend {
+    if t.value == 0 || bps >= t.value {
+        return Trend { value: bps, highest: bps, highest_at_us: now_us };
+    }
+    if bps == 0 {
+        return Trend { value: t.value, highest: t.value, highest_at_us: now_us };
+    }
+    let sub = (t.highest as f64 * DESIRED_TREND_DECREASE_PER_SEC * (now_us - t.highest_at_us) as f64 / 1_000_000.0) as i64;
+    Trend { value: bps.max(if t.highest > sub { t.highest - sub } else { bps }), ..t }
+}
+
+pub fn estimate_max(trend: i64) -> i64 {
+    if trend > 0 { CONGESTION_START_BPS.max(scale(trend, crate::sim::core::AIMD_INCREASE_BY_THROUGHPUT)) } else { CONGESTION_START_BPS }
 }
 
 pub fn limit_moves(now: i64, next: i64) -> bool {
@@ -1394,6 +1414,7 @@ pub struct Congestion {
     last: Option<Notified>,
     opened: Vec<Cluster>,
     estimate_limit: i64,
+    desired: Trend,
 }
 
 impl Congestion {
@@ -1418,6 +1439,7 @@ impl Congestion {
             last: None,
             opened: Vec::new(),
             estimate_limit: INF,
+            desired: Trend::default(),
         };
         c.rate.set_limits(BWE_MIN, INF);
         c.delay.aimd.set_min(BWE_MIN);
@@ -1453,7 +1475,8 @@ impl Congestion {
     }
 
     pub fn set_desired(&mut self, bps: i64, now_us: i64) -> Step {
-        let max = estimate_max(bps);
+        self.desired = desired_trend(self.desired, bps, now_us);
+        let max = estimate_max(self.desired.value);
         if limit_moves(self.estimate_limit, max) {
             self.estimate_limit = max;
             self.rate.set_limits(BWE_MIN, max);

@@ -295,6 +295,7 @@ fn sim_congestion_vectors() {
     let v = load("sim.json");
     let k = &v["constants"];
     assert_eq!(CONGESTION_START_BPS, k["congestion"]["startBps"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK 대역 추정 수치 startBps — 원천 SIM.model.CONGESTION");
+    assert_eq!(DESIRED_TREND_DECREASE_PER_SEC, k["desired_trend"]["decreasePerSec"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 바라는 양 추세 수치 decreasePerSec — 원천 SIM.model.DESIRED_TREND (S-sym-RULE-SIM-TICK-26⑦)");
     assert_eq!(CONGESTION_PROCESS_US, k["congestion"]["processUs"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK 대역 추정 수치 processUs");
     assert_eq!(PROBE_FIRST, k["probe"]["first"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 탐색 수치 first — 원천 SIM.model.PROBE");
     assert_eq!(PROBE_SECOND, k["probe"]["second"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 탐색 수치 second");
@@ -402,6 +403,7 @@ fn sim_congestion_vectors() {
             prev_state = state;
             assert_eq!(c.alr.started_at.is_some(), o["alr"].as_bool().unwrap_or(false), "정:RULE-SIM-TICK — 여유 구간 {name} 걸음 {i}({op} @{us})");
             assert_eq!(c.throughput.bitrate(), o["throughput"].as_i64(), "정:RULE-SIM-TICK — 처리량 {name} 걸음 {i}({op} @{us})");
+            assert_eq!(c.estimate_limit(), o["limit"].as_i64().unwrap_or(oxsfud::sim::core::INF), "S-sym-RULE-SIM-TICK-26① — 대역 추정 위 한도 {name} 걸음 {i}({op} @{us})");
         }
         assert!(!sent_tags.is_empty(), "sim 벡터 대역 추정 {name} — 보낸 패킷이 없다");
         if name.starts_with("패딩이 한도에서 끝남") {
