@@ -51,7 +51,6 @@ pub const AIMD_REDUCE_MIN_US: i64 = 10_000;
 pub const AIMD_REDUCE_MAX_US: i64 = 200_000;
 pub const AIMD_MAX_BPS: i64 = 30_000_000;
 pub const AIMD_HEADROOM_BPS: i64 = 10_000;
-pub const AIMD_INCREASE_BY_THROUGHPUT: f64 = 1.5;
 pub const AIMD_DECREASE_MARGIN_BPS: i64 = 5_000;
 pub const AIMD_MIN_MUL_BPS: i64 = 1_000;
 pub const AIMD_ALPHA: f64 = 1.08;
@@ -219,7 +218,7 @@ impl Aimd {
                 if est > self.cap_upper() {
                     self.cap = None;
                 }
-                let limit = ((AIMD_INCREASE_BY_THROUGHPUT * est as f64).round() as i64).saturating_add(AIMD_HEADROOM_BPS);
+                let limit = ((1.5 * est as f64).round() as i64).saturating_add(AIMD_HEADROOM_BPS);
                 if self.rate < limit {
                     let inc = if self.cap.is_some() {
                         self.near_rate().saturating_mul(now_us.saturating_sub(self.last_change.unwrap_or(now_us))) / 1_000_000
