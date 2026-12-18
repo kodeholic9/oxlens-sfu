@@ -309,6 +309,10 @@ impl ProbeController {
         Vec::new()
     }
 
+    pub fn limit_max(&mut self, max: i64) {
+        self.max = if max != INF { max } else { PROBE_MAX_BPS };
+    }
+
     pub fn on_max_allocated(&mut self, bps: i64, now_us: i64) -> Vec<Cluster> {
         if self.state == ProbeState::Complete && bps > self.max_allocated && self.estimate < self.max && self.estimate < bps {
             self.max_allocated = bps;
@@ -1236,6 +1240,14 @@ impl TargetRate {
 pub const CONGESTION_START_BPS: i64 = 600_000;
 pub const CONGESTION_PROCESS_US: i64 = 100_000;
 pub const CONGESTION_PROBE_DROP_THROUGHPUT: f64 = 0.85;
+
+pub fn estimate_max(desired: i64) -> i64 {
+    if desired > 0 { scale(desired, crate::sim::core::AIMD_INCREASE_BY_THROUGHPUT) } else { INF }
+}
+
+pub fn limit_moves(now: i64, next: i64) -> bool {
+    next > now || scale(next, crate::sim::alloc::HYSTERESIS) < now
+}
 pub const CONGESTION_STREAM_TIMEOUT_US: i64 = 2_000_000;
 
 #[derive(Debug, Clone, Copy)]
@@ -1381,6 +1393,7 @@ pub struct Congestion {
     offset_us: Option<i64>,
     last: Option<Notified>,
     opened: Vec<Cluster>,
+    estimate_limit: i64,
 }
 
 impl Congestion {
@@ -1404,6 +1417,7 @@ impl Congestion {
             offset_us: None,
             last: None,
             opened: Vec::new(),
+            estimate_limit: INF,
         };
         c.rate.set_limits(BWE_MIN, INF);
         c.delay.aimd.set_min(BWE_MIN);
@@ -1417,6 +1431,10 @@ impl Congestion {
 
     pub fn available(&self) -> i64 {
         self.rate.target()
+    }
+
+    pub fn estimate_limit(&self) -> i64 {
+        self.estimate_limit
     }
 
     pub fn twccless(&self, now_us: i64) -> bool {
@@ -1435,6 +1453,12 @@ impl Congestion {
     }
 
     pub fn set_desired(&mut self, bps: i64, now_us: i64) -> Step {
+        let max = estimate_max(bps);
+        if limit_moves(self.estimate_limit, max) {
+            self.estimate_limit = max;
+            self.rate.set_limits(BWE_MIN, max);
+            self.probes.limit_max(max);
+        }
         let opened = self.probes.on_max_allocated(bps, now_us);
         self.open(opened);
         self.step(None, None, None)

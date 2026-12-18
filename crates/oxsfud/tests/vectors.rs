@@ -225,6 +225,7 @@ fn sim_aimd_vectors() {
     assert_eq!(AIMD_MAX_BPS, k["maxBps"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK AIMD 수치 maxBps");
     assert_eq!(AIMD_ALPHA, k["alpha"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK AIMD 수치 alpha");
     assert_eq!(AIMD_FRAME_US, k["frameUs"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK AIMD 수치 frameUs");
+    assert_eq!(AIMD_INCREASE_BY_THROUGHPUT, k["increaseByThroughput"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK AIMD 수치 increaseByThroughput — 지연 기반 증가 한도 · 대역 추정 위 한도 배(S-sym-RULE-SIM-TICK-26①)");
     for c in cases(&v, "aimd") {
         let name = c["name"].as_str().unwrap_or("");
         let mut a = Aimd::new();
@@ -311,6 +312,8 @@ fn sim_congestion_vectors() {
         let mut g: Option<Congestion> = None;
         let mut shot: Option<Shot> = None;
         let mut sent_tags: Vec<Option<Tag>> = Vec::new();
+        let mut prev_state = String::new();
+        let mut pad_ends: Vec<String> = Vec::new();
         for (i, st) in c["steps"].as_array().unwrap_or(&vec![]).iter().enumerate() {
             let us = st["us"].as_i64().unwrap_or(0);
             let op = st["op"].as_str().unwrap_or("");
@@ -392,10 +395,18 @@ fn sim_congestion_vectors() {
             assert_eq!(c.delay.trend.state().name(), o["usage"].as_str().unwrap_or(""), "정:RULE-SIM-TICK — 지연 기울기 판정 {name} 걸음 {i}");
             assert_eq!(c.delay.aimd.rate, o["aimd"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK — 지연 기반 속도 {name} 걸음 {i}({op} @{us})");
             assert_eq!(c.rate.loss_state.name(), o["loss_state"].as_str().unwrap_or(""), "S-sym-RULE-SIM-TICK-8 — 손실 기반 상태 {name} 걸음 {i}({op} @{us})");
+            let state = c.rate.loss_state.name().to_string();
+            if prev_state == "padding" && state != "padding" {
+                pad_ends.push(format!("{state}@{}/{}", c.available(), c.estimate_limit()));
+            }
+            prev_state = state;
             assert_eq!(c.alr.started_at.is_some(), o["alr"].as_bool().unwrap_or(false), "정:RULE-SIM-TICK — 여유 구간 {name} 걸음 {i}({op} @{us})");
             assert_eq!(c.throughput.bitrate(), o["throughput"].as_i64(), "정:RULE-SIM-TICK — 처리량 {name} 걸음 {i}({op} @{us})");
         }
         assert!(!sent_tags.is_empty(), "sim 벡터 대역 추정 {name} — 보낸 패킷이 없다");
+        if name.starts_with("패딩이 한도에서 끝남") {
+            assert!(!pad_ends.is_empty() && pad_ends.iter().all(|s| s.split_once('@').is_some_and(|(st, at)| st == "delay" && at.split_once('/').is_some_and(|(t, l)| t == l))), "S-sym-RULE-SIM-TICK-26④ — 패딩 상태는 목표가 한도에 닿아 지연 상태로 끝난다(줄이는 상태로 떨어지지 않는다) {name}: {pad_ends:?}");
+        }
     }
 }
 
