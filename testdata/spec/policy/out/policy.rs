@@ -102,6 +102,10 @@ pub struct Media {
     pub pli_throttle_low_ms: u32,
     pub pli_reopen_margin_ms: u32,
     pub audio_red: MediaAudiored,
+    pub rtcp_rr_ms: u32,
+    pub rtcp_remb_ms: u32,
+    pub rtcp_idle_periods: u16,
+    pub rtcp_idle_rr_ms: u32,
 }
 impl Default for Media {
     fn default() -> Self {
@@ -116,6 +120,10 @@ impl Default for Media {
             pli_throttle_low_ms: 500,
             pli_reopen_margin_ms: 100,
             audio_red: MediaAudiored::On,
+            rtcp_rr_ms: 1_000,
+            rtcp_remb_ms: 1_000,
+            rtcp_idle_periods: 0,
+            rtcp_idle_rr_ms: 5_000,
         }
     }
 }
@@ -239,6 +247,10 @@ impl Policy {
         if !(300..=10000).contains(&self.media.pli_throttle_high_ms) { return bad(format!("media.pli_throttle_high_ms {} 는 300~10000 밖", self.media.pli_throttle_high_ms)); }
         if !(300..=10000).contains(&self.media.pli_throttle_low_ms) { return bad(format!("media.pli_throttle_low_ms {} 는 300~10000 밖", self.media.pli_throttle_low_ms)); }
         if !(0..=1000).contains(&self.media.pli_reopen_margin_ms) { return bad(format!("media.pli_reopen_margin_ms {} 는 0~1000 밖", self.media.pli_reopen_margin_ms)); }
+        if !(200..=10000).contains(&self.media.rtcp_rr_ms) { return bad(format!("media.rtcp_rr_ms {} 는 200~10000 밖", self.media.rtcp_rr_ms)); }
+        if !(200..=10000).contains(&self.media.rtcp_remb_ms) { return bad(format!("media.rtcp_remb_ms {} 는 200~10000 밖", self.media.rtcp_remb_ms)); }
+        if !(0..=600).contains(&self.media.rtcp_idle_periods) { return bad(format!("media.rtcp_idle_periods {} 는 0~600 밖", self.media.rtcp_idle_periods)); }
+        if !(0..=60000).contains(&self.media.rtcp_idle_rr_ms) { return bad(format!("media.rtcp_idle_rr_ms {} 는 0~60000 밖", self.media.rtcp_idle_rr_ms)); }
         if !(1..=253).contains(&self.floor.queue_max) { return bad(format!("floor.queue_max {} 는 1~253 밖", self.floor.queue_max)); }
         if !(5..=600).contains(&self.floor.t2_stop_talking_secs) { return bad(format!("floor.t2_stop_talking_secs {} 는 5~600 밖", self.floor.t2_stop_talking_secs)); }
         if !(0..=10000).contains(&self.floor.talk_min_ms) { return bad(format!("floor.talk_min_ms {} 는 0~10000 밖", self.floor.talk_min_ms)); }

@@ -576,6 +576,72 @@
    "wire": "`server_config.codecs` opus 원소 `red`"
   },
   {
+   "group": "media",
+   "key": "rtcp_rr_ms",
+   "ty": {
+    "k": "u32",
+    "min": 200,
+    "max": 10000
+   },
+   "def": 1000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 발행 전송로에 짓는 Ingress RR 의 주기 — 업링크가 흐르는 동안(정:IMPL-RTCP-TERMINATE 「Ingress RR」). 이 주기마다 업링크 스트림마다 블록 하나짜리 RR 을 보낸다 · 구간 값(받은 수 · 손실 비율)도 이 주기로 끊긴다. 대기의 셈(정책:media.rtcp_idle_periods)도 이 주기를 한 칸으로 센다. ★기동 때 한 번 읽는다",
+   "why": "★지금 동작 그대로(바뀜 0 · 옛 상수 1,000) — 선례 mediasoup 3.32.2 타이머 1.0 ~ 1.5 초 · LiveKit 1.13.11 패킷 도착 때 1 초에 한 번. RFC 3550 §6.2 고정 최소 5 초는 「권장」(대역 비례 축소는 72 kb/s 넘을 때만 그 아래). 실측(D-M2 · 202612/20261219a)으로 정한다",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "rtcp_remb_ms",
+   "ty": {
+    "k": "u32",
+    "min": 200,
+    "max": 10000
+   },
+   "def": 1000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 ★`transport-cc` 를 협상하지 않은 발행 전송로에 짓는 Ingress REMB 의 주기(정:IMPL-RTCP-TERMINATE 「Ingress REMB」 · 값은 정책:media.ingress_remb_max_bps). 대기로 친 업링크 스트림(정책:media.rtcp_idle_periods)은 REMB 에 싣지 않고, 실을 스트림이 없으면 보내지 않는다. ★기동 때 한 번 읽는다",
+   "why": "★지금 동작 그대로(바뀜 0 · 옛 상수 1,000) — REMB 는 응용 피드백이라 RFC 주기 의무 밖 · 선례 mediasoup 3.32.2 제한 REMB 는 앱이 상한을 걸 때만 · LiveKit 은 발행자에게 짓지 않는다. 실측(D-M2)으로 정한다",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "rtcp_idle_periods",
+   "ty": {
+    "k": "u16",
+    "min": 0,
+    "max": 600,
+    "zeroMeans": "대기를 가르지 않는다 — 받은 것이 없던 스트림도 흐르는 스트림처럼 정책:media.rtcp_rr_ms 마다 블록을 싣는다(옛 동작)"
+   },
+   "def": 0,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 업링크 스트림을 ★대기로 치는 기준 — RR 주기(정책:media.rtcp_rr_ms) 칸으로 센 연속 칸 수 동안 그 스트림에서 받은 RTP 가 0 이면 대기다(정:IMPL-RTCP-TERMINATE 「대기 업링크」). 대기 스트림은 RR 블록 · REMB 에 싣지 않는다(RFC 3550 §6.4 — 블록은 지난 보고 뒤 RTP 를 받은 소스에만). 한 패킷이라도 받으면 그 칸부터 다시 흐름이다. 발행 전송로의 업링크 스트림이 모두 대기면 그 전송로가 ★대기 연결이다 — 그때 보낼 것은 정책:media.rtcp_idle_rr_ms 가 정한다. ★기동 때 한 번 읽는다",
+   "why": "★지금 동작 그대로(바뀜 0 — 0 = 가르지 않음) · RFC 3550 §6.4 와 LiveKit 1.13.11(구간 기대 패킷 0 이면 블록 없음 `rtpstats_receiver.go:854`)은 1 칸 · mediasoup 3.32.2 는 가르지 않는다(0 과 같다). 무엇이 나은지는 실측(D-M2 — 화면 꺼진 단말의 대기 · 깨움 · 전력)으로 정한다(202612/20261219a P2 · 20261220 부장님 지시 「정답을 모르는 값은 설정으로 빼고 실측으로 밝힌다」)",
+   "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "rtcp_idle_rr_ms",
+   "ty": {
+    "k": "u32",
+    "min": 0,
+    "max": 60000,
+    "zeroMeans": "침묵 — 대기 연결엔 서버 RTCP 를 보내지 않는다(연결이 살았는지는 ICE 동의 STUN 이 본다)"
+   },
+   "def": 5000,
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 ★대기 연결(정책:media.rtcp_idle_periods — 발행 전송로의 업링크 스트림이 모두 대기)에 보내는 RTCP 의 주기 — 이 간격마다 ★블록 없는 RR(RC = 0 · sender SSRC 1) 하나(RFC 3550 §6.1 · §6.4.2 — 보낼 블록이 없으면 빈 RR). 첫 것은 마지막으로 블록을 실은 RR 뒤 이 간격이다. 정책:media.rtcp_idle_periods 가 0 이면 대기 연결이 없어 이 값이 닿지 않는다. ★기동 때 한 번 읽는다",
+   "why": "1차 5,000 — RFC 3550 §6.2 정규 RTCP 고정 최소 간격 권장값(대기를 켤 때 RFC 꼴) · 0(침묵)은 LiveKit 1.13.11 꼴. 기본 정책:media.rtcp_idle_periods 0 에선 닿지 않는다(바뀜 0). 실측(D-M2)으로 정한다",
+   "wire": "—"
+  },
+  {
    "group": "floor",
    "key": "queue_max",
    "ty": {
@@ -794,6 +860,11 @@
   "massJitterMs",
   "unreachableAfter",
   "wakeDetectMs",
+  "stunIntervalMs",
+  "stunIdleIntervalMs",
+  "pttMaxDelayMs",
+  "playoutHoldMs",
+  "connectTimeoutMs",
   "frameTap",
   "statsIntervalMs",
   "quality",

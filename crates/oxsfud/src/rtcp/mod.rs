@@ -21,9 +21,7 @@ use crate::sub::ext::{ExtInput, build as ext_build};
 use core::TwccRecv;
 
 pub const SENDER_SSRC: u32 = 1;
-pub const RR_MS: u64 = 1_000;
 pub const TWCC_MS: u64 = 100;
-pub const REMB_MS: u64 = 1_000;
 pub const SIM_MS: u64 = 1_000;
 pub const SENT_KEEP: usize = 1 << 15;
 pub const PLI_BURST_MS: [u64; 3] = [0, 500, 1_500];
@@ -47,10 +45,9 @@ pub struct Sent {
 pub struct ConnRtcp {
     pub twcc_rx: Mutex<TwccRecv>,
     pub media_ssrc: AtomicU32,
-    pub next_rr: AtomicU64,
     pub next_twcc: AtomicU64,
-    pub next_remb: AtomicU64,
     pub next_keepalive: AtomicU64,
+    pub up: Mutex<core::UpTimer>,
     pub next_sim: AtomicU64,
     pub sr: Mutex<HashMap<u32, Sr>>,
     pub sent: Mutex<VecDeque<Sent>>,
@@ -83,6 +80,12 @@ pub fn build_rr(ssrc: u32, r: &core::Report, lsr: u32, dlsr: u32) -> Vec<u8> {
     b.extend_from_slice(&r.jitter.to_be_bytes());
     b.extend_from_slice(&lsr.to_be_bytes());
     b.extend_from_slice(&dlsr.to_be_bytes());
+    b
+}
+
+pub fn build_rr_empty() -> Vec<u8> {
+    let mut b = header(0, 201, 1);
+    b.extend_from_slice(&SENDER_SSRC.to_be_bytes());
     b
 }
 
@@ -518,6 +521,10 @@ fn uplink_tracks(tr: &Transport) -> Vec<Arc<PubTrack>> {
     v
 }
 
+pub fn up_knobs(m: &common::policy::Media) -> core::UpKnobs {
+    core::UpKnobs { rr_ms: m.rtcp_rr_ms as u64, remb_ms: m.rtcp_remb_ms as u64, idle_periods: m.rtcp_idle_periods, idle_rr_ms: m.rtcp_idle_rr_ms as u64 }
+}
+
 pub fn ingress_remb(twcc_ext: u8, cap: u64) -> Option<u64> {
     if twcc_ext != 0 { None } else { Some(cap) }
 }
@@ -582,6 +589,54 @@ fn keepalive(tr: &Transport) {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct UpOut {
+    pub packets: Vec<Vec<u8>>,
+    pub idle: Option<bool>,
+}
+
+pub fn uplink_rtcp(tr: &Transport, ups: &[Arc<PubTrack>], k: &core::UpKnobs, remb: Option<u64>, now: u64) -> UpOut {
+    let mut out = UpOut::default();
+    let rr_due = tr.rtc.up.lock().map(|mut u| u.rr_due(k, now)).unwrap_or(false);
+    if rr_due {
+        let srs = tr.rtc.sr.lock().map(|g| g.clone()).unwrap_or_default();
+        let mut blocks = 0usize;
+        for t in ups {
+            let (r, quiet) = match t.recv.lock() {
+                Ok(mut s) => {
+                    let q = s.close_period();
+                    (s.report(), q)
+                }
+                Err(_) => continue,
+            };
+            let Some(r) = r else { continue };
+            if core::stream_idle(k.idle_periods, quiet) {
+                continue;
+            }
+            blocks += 1;
+            let (lsr, dlsr) = match srs.get(&t.ssrc) {
+                Some(s) => (((s.ntp >> 16) & 0xffff_ffff) as u32, ((mono_us().saturating_sub(s.at_us) * 65_536 / 1_000_000) as u32).max(1)),
+                None => (0, 0),
+            };
+            out.packets.push(build_rr(t.ssrc, &r, lsr, dlsr));
+        }
+        out.idle = tr.rtc.up.lock().ok().and_then(|mut u| u.after_rr(k, now, blocks));
+    }
+    if tr.rtc.up.lock().map(|mut u| u.empty_rr_due(k, now)).unwrap_or(false) {
+        out.packets.push(build_rr_empty());
+    }
+    if let Some(bps) = remb
+        && tr.rtc.up.lock().map(|mut u| u.remb_due(k, now)).unwrap_or(false)
+    {
+        let quiets: Vec<(u32, u32)> = ups.iter().map(|t| (t.ssrc, t.recv.lock().map(|s| s.quiet_periods()).unwrap_or(0))).collect();
+        let ssrcs = core::remb_ssrcs(k.idle_periods, &quiets);
+        if !ssrcs.is_empty() {
+            out.packets.push(build_remb(bps, &ssrcs));
+        }
+    }
+    out
+}
+
 fn uplink(w: &Worker, tr: &Arc<Transport>, ups: &[Arc<PubTrack>], now: u64, now_us: u64) {
     for t in ups {
         if t.stream.kind == Kind::Video {
@@ -598,26 +653,19 @@ fn uplink(w: &Worker, tr: &Arc<Transport>, ups: &[Arc<PubTrack>], now: u64, now_
             pli_tick(w, tr, t, now);
         }
     }
-    if due(&tr.rtc.next_rr, now, RR_MS) {
-        let srs = tr.rtc.sr.lock().map(|g| g.clone()).unwrap_or_default();
-        for t in ups {
-            let r = match t.recv.lock().ok().and_then(|mut s| s.report()) {
-                Some(r) => r,
-                None => continue,
-            };
-            let (lsr, dlsr) = match srs.get(&t.ssrc) {
-                Some(s) => (((s.ntp >> 16) & 0xffff_ffff) as u32, ((mono_us().saturating_sub(s.at_us) * 65_536 / 1_000_000) as u32).max(1)),
-                None => (0, 0),
-            };
-            send_rtcp(w, tr, &build_rr(t.ssrc, &r, lsr, dlsr));
-        }
-    }
+    let m = &crate::ops::policy().media;
+    let k = up_knobs(m);
     let twcc = tr.ext_ids.load().twcc;
-    if let Some(bps) = ingress_remb(twcc, crate::ops::policy().media.ingress_remb_max_bps as u64)
-        && due(&tr.rtc.next_remb, now, REMB_MS)
-    {
-        let ssrcs: Vec<u32> = ups.iter().map(|t| t.ssrc).collect();
-        send_rtcp(w, tr, &build_remb(bps, &ssrcs));
+    let out = uplink_rtcp(tr, ups, &k, ingress_remb(twcc, m.ingress_remb_max_bps as u64), now);
+    if let Some(idle) = out.idle {
+        tracing::info!(
+            kind = "diag", spec = "SV-IMPL-RTCP-TERMINATE", session = %tr.session, user = %tr.user,
+            "in.idle" = idle, "in.streams" = ups.len(), "in.idle_periods" = k.idle_periods, "in.idle_rr_ms" = k.idle_rr_ms,
+            "rtcp idle"
+        );
+    }
+    for p in &out.packets {
+        send_rtcp(w, tr, p);
     }
     if twcc != 0 && due(&tr.rtc.next_twcc, now, TWCC_MS) {
         for p in twcc_feedbacks(tr) {

@@ -25,6 +25,8 @@ pub struct RecvStats {
     started: bool,
     pub packets: u64,
     pub bytes: u64,
+    packets_prior: u64,
+    quiet: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +122,16 @@ impl RecvStats {
         if self.clock == 0 { 0.0 } else { self.jitter / self.clock as f64 }
     }
 
+    pub fn close_period(&mut self) -> u32 {
+        self.quiet = if self.packets == self.packets_prior { self.quiet.saturating_add(1) } else { 0 };
+        self.packets_prior = self.packets;
+        self.quiet
+    }
+
+    pub fn quiet_periods(&self) -> u32 {
+        self.quiet
+    }
+
     pub fn report(&mut self) -> Option<Report> {
         if !self.started || self.probation > 0 {
             return None;
@@ -138,6 +150,64 @@ impl RecvStats {
             ((lost_interval << 8) / expected_interval as i64).min(255) as u8
         };
         Some(Report { fraction, lost, extended_max: ext, jitter: self.jitter as u32 })
+    }
+}
+
+pub fn stream_idle(idle_periods: u16, quiet: u32) -> bool {
+    idle_periods > 0 && quiet >= idle_periods as u32
+}
+
+pub fn remb_ssrcs(idle_periods: u16, streams: &[(u32, u32)]) -> Vec<u32> {
+    streams.iter().filter(|(_, q)| !stream_idle(idle_periods, *q)).map(|(s, _)| *s).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpKnobs {
+    pub rr_ms: u64,
+    pub remb_ms: u64,
+    pub idle_periods: u16,
+    pub idle_rr_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpTimer {
+    pub next_rr: u64,
+    pub next_remb: u64,
+    pub next_idle_rr: u64,
+    pub idle: bool,
+}
+
+impl UpTimer {
+    fn due(slot: &mut u64, now: u64, every: u64) -> bool {
+        if now >= *slot {
+            *slot = now + every;
+            return true;
+        }
+        false
+    }
+
+    pub fn rr_due(&mut self, k: &UpKnobs, now: u64) -> bool {
+        Self::due(&mut self.next_rr, now, k.rr_ms)
+    }
+
+    pub fn remb_due(&mut self, k: &UpKnobs, now: u64) -> bool {
+        Self::due(&mut self.next_remb, now, k.remb_ms)
+    }
+
+    pub fn after_rr(&mut self, k: &UpKnobs, now: u64, blocks: usize) -> Option<bool> {
+        let idle = k.idle_periods > 0 && blocks == 0;
+        if blocks > 0 || self.next_idle_rr == 0 {
+            self.next_idle_rr = now + k.idle_rr_ms;
+        }
+        if self.idle == idle {
+            return None;
+        }
+        self.idle = idle;
+        Some(idle)
+    }
+
+    pub fn empty_rr_due(&mut self, k: &UpKnobs, now: u64) -> bool {
+        self.idle && k.idle_rr_ms > 0 && Self::due(&mut self.next_idle_rr, now, k.idle_rr_ms)
     }
 }
 
