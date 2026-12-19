@@ -152,6 +152,9 @@ pub fn step(s: LayerState, l: u8, keyframe: bool, now: u64, retry_due: bool, fal
         if l == tgt && keyframe {
             return Step { next: Some(LayerState { layer: tgt, ..s }), fwd: true, pli: Pli::None };
         }
+        if cur == LAYER_PAUSE && l < tgt && keyframe {
+            return Step { next: Some(LayerState { layer: l, target: tgt, since: now }), fwd: true, pli: Pli::None };
+        }
         let pli = if retry_due { Pli::Retry(tgt) } else { Pli::None };
         if l == cur {
             return keep(true, pli);
@@ -181,12 +184,22 @@ pub fn live(t: &PubTrack, now: u64) -> u8 {
     live_layers(&layer_at(t), now)
 }
 
+fn avail(live: u8, have: u8) -> u8 {
+    if live & have != 0 { live & have } else { have }
+}
+
 pub fn ready_layer(want: Option<u8>, live: u8, have: u8) -> Option<u8> {
-    let avail = if live & have != 0 { live & have } else { have };
-    if avail == 0 {
+    let a = avail(live, have);
+    if a == 0 {
         return None;
     }
-    Some(fit(want.filter(|&w| w <= LAYER_TOP).unwrap_or(LAYER_TOP), avail))
+    Some(fit(want.filter(|&w| w <= LAYER_TOP).unwrap_or(LAYER_TOP), a))
+}
+
+pub fn ready_layers(want: Option<u8>, fresh: bool, live: u8, have: u8) -> Vec<u8> {
+    let Some(t) = ready_layer(want, live, have) else { return Vec::new() };
+    let low = avail(live, have).trailing_zeros() as u8;
+    if fresh && want.is_some_and(|w| w <= LAYER_TOP) && low < t { vec![low, t] } else { vec![t] }
 }
 
 pub fn ready_keys(phys: &[Arc<PubTrack>], mine: Option<&DownRow>, now: u64) -> Vec<Arc<PubTrack>> {
@@ -195,8 +208,9 @@ pub fn ready_keys(phys: &[Arc<PubTrack>], mine: Option<&DownRow>, now: u64) -> V
     }
     let have = phys.iter().filter_map(|t| t.rid).filter(|&r| r <= LAYER_TOP).fold(0u8, |m, r| m | (1 << r));
     let live = phys.first().map(|t| live(t, now)).unwrap_or(0);
-    let Some(l) = ready_layer(mine.map(want), live, have) else { return Vec::new() };
-    phys.iter().filter(|t| t.rid == Some(l)).cloned().collect()
+    let fresh = mine.is_some_and(|r| layer_state(r).layer == LAYER_PAUSE);
+    let layers = ready_layers(mine.map(want), fresh, live, have);
+    phys.iter().filter(|t| t.rid.is_some_and(|r| layers.contains(&r))).cloned().collect()
 }
 
 pub fn adopt_state(row: &DownRow, now: u64, live: u8) -> Option<u8> {
