@@ -744,9 +744,10 @@ pub fn drive(w: &Worker, tr: &Arc<Transport>, now_ms: u64, now_us: u64) -> Optio
         if padding != s.padding {
             s.padding = padding;
             let target = s.congestion.as_ref().map(|c| c.available()).unwrap_or(0);
+            let cap = s.congestion.as_ref().map(|c| c.pad_cap()).unwrap_or(0);
             tracing::info!(
                 kind = "diag", spec = "SV-RULE-SIM-TICK", session = %tr.session, user = %tr.user,
-                "in.padding" = padding, "in.target" = target, "in.v2" = true,
+                "in.padding" = padding, "in.target" = target, "in.cap" = cap, "in.v2" = true,
                 "padding to the target {}", if padding { "on" } else { "off" }
             );
         }

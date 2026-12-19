@@ -225,6 +225,7 @@ fn sim_aimd_vectors() {
     assert_eq!(AIMD_MAX_BPS, k["maxBps"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK AIMD 수치 maxBps");
     assert_eq!(AIMD_ALPHA, k["alpha"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK AIMD 수치 alpha");
     assert_eq!(AIMD_FRAME_US, k["frameUs"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK AIMD 수치 frameUs");
+    assert_eq!(AIMD_INCREASE_BY_THROUGHPUT, k["increaseByThroughput"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK AIMD 수치 increaseByThroughput — 지연 기반 증가 한도 · 회복 패딩 상한 배(S-sym-RULE-SIM-TICK-26①)");
     for c in cases(&v, "aimd") {
         let name = c["name"].as_str().unwrap_or("");
         let mut a = Aimd::new();
@@ -305,12 +306,15 @@ fn sim_congestion_vectors() {
     assert_eq!(TP_WINDOW_PACKETS as u64, k["throughput"]["windowPackets"].as_u64().unwrap_or(0), "정:RULE-SIM-TICK 처리량 수치 windowPackets — 원천 SIM.model.THROUGHPUT");
     assert_eq!(LOSS_MAX_INCREASE, k["loss"]["maxIncrease"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 손실 기반 수치 maxIncrease — 원천 SIM.model.LOSS");
     assert_eq!(LOSS_WINDOW as u64, k["loss"]["window"].as_u64().unwrap_or(0), "정:RULE-SIM-TICK 손실 기반 수치 window");
+    assert_eq!(LOSS_PAD_CAP_LOSS, k["loss"]["padCapLoss"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 손실 기반 수치 padCapLoss — 회복 패딩 상한 위에서 줄이는 상태로 가는 평균 손실(S-sym-RULE-SIM-TICK-26③)");
+    assert_eq!(DESIRED_TREND_DECREASE_PER_SEC, k["desired_trend"]["decreasePerSec"].as_f64().unwrap_or(f64::NAN), "정:RULE-SIM-TICK 바라는 양 추세 수치 decreasePerSec — 원천 SIM.model.DESIRED_TREND (S-sym-RULE-SIM-TICK-26⑤)");
     assert_eq!(TARGET_MAX_RTT_US, k["target"]["maxRttUs"].as_i64().unwrap_or(-1), "정:RULE-SIM-TICK 목표 속도 수치 maxRttUs — 원천 SIM.model.TARGET");
     for c in cases(&v, "congestion") {
         let name = c["name"].as_str().unwrap_or("");
         let mut g: Option<Congestion> = None;
         let mut shot: Option<Shot> = None;
         let mut sent_tags: Vec<Option<Tag>> = Vec::new();
+        let mut states: Vec<String> = Vec::new();
         for (i, st) in c["steps"].as_array().unwrap_or(&vec![]).iter().enumerate() {
             let us = st["us"].as_i64().unwrap_or(0);
             let op = st["op"].as_str().unwrap_or("");
@@ -394,8 +398,19 @@ fn sim_congestion_vectors() {
             assert_eq!(c.rate.loss_state.name(), o["loss_state"].as_str().unwrap_or(""), "S-sym-RULE-SIM-TICK-8 — 손실 기반 상태 {name} 걸음 {i}({op} @{us})");
             assert_eq!(c.alr.started_at.is_some(), o["alr"].as_bool().unwrap_or(false), "정:RULE-SIM-TICK — 여유 구간 {name} 걸음 {i}({op} @{us})");
             assert_eq!(c.throughput.bitrate(), o["throughput"].as_i64(), "정:RULE-SIM-TICK — 처리량 {name} 걸음 {i}({op} @{us})");
+            assert_eq!(c.pad_cap(), o["pad_cap"].as_i64().unwrap_or(oxsfud::sim::core::INF), "S-sym-RULE-SIM-TICK-26① — 회복 패딩 상한 {name} 걸음 {i}({op} @{us})");
+            if c.rate.loss_state == LossState::Padding {
+                assert!(c.available() < c.pad_cap(), "S-sym-RULE-SIM-TICK-26② — 패딩 상태의 목표는 회복 패딩 상한 아래다 {name} 걸음 {i}({op} @{us}): {} / {}", c.available(), c.pad_cap());
+            }
+            if states.last().map(String::as_str) != Some(c.rate.loss_state.name()) {
+                states.push(c.rate.loss_state.name().to_string());
+            }
         }
         assert!(!sent_tags.is_empty(), "sim 벡터 대역 추정 {name} — 보낸 패킷이 없다");
+        if name.starts_with("회복 패딩 상한") {
+            let after: Vec<&str> = states.iter().skip_while(|s| s.as_str() != "padding").map(String::as_str).collect();
+            assert_eq!(after, ["padding", "decreasing", "delay"], "S-sym-RULE-SIM-TICK-26③ — 상한에 닿으면 패딩이 끝나고 손실이 남은 동안만 줄이는 상태 · 손실이 끝나면 지연 상태 {name}: {states:?}");
+        }
     }
 }
 

@@ -641,6 +641,7 @@ pub const LOSS_HOLD_INIT_US: i64 = 300_000;
 pub const LOSS_HOLD_MAX_US: i64 = 60_000_000;
 pub const LOSS_HOLD_FACTOR: f64 = 2.0;
 pub const LOSS_PADDING_US: i64 = 2_000_000;
+pub const LOSS_PAD_CAP_LOSS: f64 = 0.02;
 pub const PADDING_CATCH_UP_US: i64 = 25_000;
 pub const PADDING_DEBT_US: i64 = 500_000;
 
@@ -760,6 +761,7 @@ pub struct LossController {
     upper: Option<i64>,
     lower: Option<i64>,
     recovering_at: Option<i64>,
+    pub pad_cap: i64,
 }
 
 impl Default for LossController {
@@ -786,6 +788,7 @@ impl Default for LossController {
             upper: None,
             lower: None,
             recovering_at: None,
+            pad_cap: INF,
         }
     }
 }
@@ -894,13 +897,13 @@ impl LossController {
             self.result_bitrate = self.hold.bitrate.min(bounded);
             return;
         }
-        if self.increasing_when_limited(self.result_bitrate, bounded) && self.can_keep_increasing(bounded, last_send) && bounded < self.delay_based && bounded < self.max {
+        if self.increasing_when_limited(self.result_bitrate, bounded) && self.can_keep_increasing(bounded, last_send) && bounded < self.delay_based && bounded < self.max && bounded < self.pad_cap {
             if LOSS_PADDING_US > 0 && bounded > self.pad_rate {
                 self.pad_rate = bounded;
                 self.pad_at = Some(last_send);
             }
             self.result_state = if LOSS_PADDING_US > 0 { LossState::Padding } else { LossState::Increasing };
-        } else if bounded < self.delay_based && bounded < self.max {
+        } else if bounded < self.delay_based && bounded < self.max && (bounded < self.pad_cap || self.avg_loss >= LOSS_PAD_CAP_LOSS) {
             if self.result_state != LossState::Decreasing {
                 self.hold = Hold { at_us: last_send + self.hold.duration_us, duration_us: LOSS_HOLD_MAX_US.min((self.hold.duration_us as f64 * LOSS_HOLD_FACTOR).round() as i64), bitrate: bounded };
             }
@@ -1168,6 +1171,10 @@ impl TargetRate {
         self.loss.set_acked(bps);
     }
 
+    pub fn set_pad_cap(&mut self, cap: i64) {
+        self.loss.pad_cap = cap;
+    }
+
     pub fn set_send(&mut self, bps: i64) {
         self.delay_limit = INF;
         self.set(bps);
@@ -1236,6 +1243,30 @@ impl TargetRate {
 pub const CONGESTION_START_BPS: i64 = 600_000;
 pub const CONGESTION_PROCESS_US: i64 = 100_000;
 pub const CONGESTION_PROBE_DROP_THROUGHPUT: f64 = 0.85;
+
+pub const DESIRED_TREND_DECREASE_PER_SEC: f64 = 0.05;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Trend {
+    pub value: i64,
+    pub highest: i64,
+    pub highest_at_us: i64,
+}
+
+pub fn desired_trend(t: Trend, bps: i64, now_us: i64) -> Trend {
+    if t.value == 0 || bps >= t.value {
+        return Trend { value: bps, highest: bps, highest_at_us: now_us };
+    }
+    if bps == 0 {
+        return Trend { value: t.value, highest: t.value, highest_at_us: now_us };
+    }
+    let sub = (t.highest as f64 * DESIRED_TREND_DECREASE_PER_SEC * (now_us - t.highest_at_us) as f64 / 1_000_000.0) as i64;
+    Trend { value: bps.max(if t.highest > sub { t.highest - sub } else { bps }), ..t }
+}
+
+pub fn padding_cap(trend: i64) -> i64 {
+    if trend > 0 { CONGESTION_START_BPS.max(scale(trend, crate::sim::core::AIMD_INCREASE_BY_THROUGHPUT)) } else { INF }
+}
 pub const CONGESTION_STREAM_TIMEOUT_US: i64 = 2_000_000;
 
 #[derive(Debug, Clone, Copy)]
@@ -1381,6 +1412,8 @@ pub struct Congestion {
     offset_us: Option<i64>,
     last: Option<Notified>,
     opened: Vec<Cluster>,
+    desired: Trend,
+    pad_cap: i64,
 }
 
 impl Congestion {
@@ -1404,6 +1437,8 @@ impl Congestion {
             offset_us: None,
             last: None,
             opened: Vec::new(),
+            desired: Trend::default(),
+            pad_cap: INF,
         };
         c.rate.set_limits(BWE_MIN, INF);
         c.delay.aimd.set_min(BWE_MIN);
@@ -1417,6 +1452,10 @@ impl Congestion {
 
     pub fn available(&self) -> i64 {
         self.rate.target()
+    }
+
+    pub fn pad_cap(&self) -> i64 {
+        self.pad_cap
     }
 
     pub fn twccless(&self, now_us: i64) -> bool {
@@ -1435,6 +1474,9 @@ impl Congestion {
     }
 
     pub fn set_desired(&mut self, bps: i64, now_us: i64) -> Step {
+        self.desired = desired_trend(self.desired, bps, now_us);
+        self.pad_cap = padding_cap(self.desired.value);
+        self.rate.set_pad_cap(self.pad_cap);
         let opened = self.probes.on_max_allocated(bps, now_us);
         self.open(opened);
         self.step(None, None, None)
