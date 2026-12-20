@@ -424,6 +424,10 @@ impl Ingress {
     }
 }
 
+pub fn sends_red(takes_red: bool, kept_any: bool, bare: common::policy::MediaAudioredbare) -> bool {
+    takes_red && (kept_any || bare == common::policy::MediaAudioredbare::Red)
+}
+
 pub fn floor_keeps(floor: Option<u32>, out_block_ts: u32) -> bool {
     floor.is_none_or(|f| not_before(out_block_ts, f))
 }

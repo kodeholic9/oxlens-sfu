@@ -89,6 +89,13 @@ pub enum MediaAudiored {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaAudioredbare {
+    Opus,
+    Red,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Media {
@@ -102,6 +109,7 @@ pub struct Media {
     pub pli_throttle_low_ms: u32,
     pub pli_reopen_margin_ms: u32,
     pub audio_red: MediaAudiored,
+    pub audio_red_bare: MediaAudioredbare,
     pub rtcp_rr_ms: u32,
     pub rtcp_remb_ms: u32,
     pub rtcp_idle_periods: u16,
@@ -120,6 +128,7 @@ impl Default for Media {
             pli_throttle_low_ms: 500,
             pli_reopen_margin_ms: 100,
             audio_red: MediaAudiored::On,
+            audio_red_bare: MediaAudioredbare::Opus,
             rtcp_rr_ms: 1_000,
             rtcp_remb_ms: 1_000,
             rtcp_idle_periods: 0,

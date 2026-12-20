@@ -125,6 +125,22 @@ impl MediaAudiored {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum MediaAudioredbare {
+    Opus,
+    Red,
+}
+
+impl MediaAudioredbare {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaAudioredbare::Opus => "opus",
+            MediaAudioredbare::Red => "red",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaAutolayer {
     Off,
     V1,
@@ -172,6 +188,7 @@ pub struct Media {
     pub pli_throttle_low_ms: u32,
     pub pli_reopen_margin_ms: u32,
     pub audio_red: MediaAudiored,
+    pub audio_red_bare: MediaAudioredbare,
     pub rtcp_rr_ms: u32,
     pub rtcp_remb_ms: u32,
     pub rtcp_idle_periods: u16,
@@ -190,6 +207,7 @@ impl Default for Media {
             pli_throttle_low_ms: 500,
             pli_reopen_margin_ms: 100,
             audio_red: MediaAudiored::On,
+            audio_red_bare: MediaAudioredbare::Opus,
             rtcp_rr_ms: 1_000,
             rtcp_remb_ms: 1_000,
             rtcp_idle_periods: 0,
@@ -508,6 +526,7 @@ impl Policy {
             ("media.pli_throttle_low_ms".into(), m.pli_throttle_low_ms.to_string()),
             ("media.pli_reopen_margin_ms".into(), m.pli_reopen_margin_ms.to_string()),
             ("media.audio_red".into(), m.audio_red.as_str().into()),
+            ("media.audio_red_bare".into(), m.audio_red_bare.as_str().into()),
             ("media.rtcp_rr_ms".into(), m.rtcp_rr_ms.to_string()),
             ("media.rtcp_remb_ms".into(), m.rtcp_remb_ms.to_string()),
             ("media.rtcp_idle_periods".into(), m.rtcp_idle_periods.to_string()),
@@ -538,6 +557,9 @@ mod tests {
         assert_eq!(Policy::default().media.audio_red, MediaAudiored::On, "PL-KEY-MEDIA-AUDIO-RED① 배포 기본 on(202612/20261215a D3)");
         assert_eq!(Policy::parse("[media]\naudio_red = \"off\"\n").unwrap().media.audio_red, MediaAudiored::Off, "PL-KEY-MEDIA-AUDIO-RED② off 를 읽는다");
         assert!(Policy::parse("[media]\naudio_red = \"maybe\"\n").is_err(), "PL-KEY-MEDIA-AUDIO-RED② 모르는 값은 기동 실패");
+        assert_eq!(Policy::default().media.audio_red_bare, MediaAudioredbare::Opus, "PL-KEY-MEDIA-AUDIO-RED-BARE① 기본 opus — 지금 동작");
+        assert_eq!(Policy::parse("[media]\naudio_red_bare = \"red\"\n").unwrap().media.audio_red_bare, MediaAudioredbare::Red, "PL-KEY-MEDIA-AUDIO-RED-BARE② red 를 읽는다");
+        assert!(Policy::parse("[media]\naudio_red_bare = \"keep\"\n").is_err(), "PL-KEY-MEDIA-AUDIO-RED-BARE④ 모르는 값은 기동 실패");
     }
 
     #[test]

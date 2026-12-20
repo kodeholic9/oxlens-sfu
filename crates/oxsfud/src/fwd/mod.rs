@@ -934,7 +934,8 @@ pub fn egress_rtp(row: &DownRow, pkt: &Pkt, mapped: &core::Mapped, t_us: u64, ou
         red::Body::Red(r) => Some((r, r.kept(payload, pkt.ts).filter(move |b| red::floor_keeps(floor, mapped.ts.wrapping_sub(b.ts_off as u32))))),
         _ => None,
     };
-    let red_out = red_blocks.as_ref().filter(|(_, it)| row.takes_red() && it.clone().next().is_some());
+    let bare = crate::ops::policy().media.audio_red_bare;
+    let red_out = red_blocks.as_ref().filter(|(_, it)| red::sends_red(row.takes_red(), it.clone().next().is_some(), bare));
     out.push(core::pt_byte1(byte1, if red_out.is_some() { row.red_pt.load(Ordering::Relaxed) } else { main_pt }));
     out.extend_from_slice(&mapped.seq.to_be_bytes());
     out.extend_from_slice(&mapped.ts.to_be_bytes());

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.16 · 정:IMPL-FWD-AUDIO-RED · 연:RULE-LINK-EGRESS-REWRITE · 정:IMPL-SUB-SUBSCRIBER-TABLE · 연:PUB.type.PublishTrack · model: claude-opus-5-5
+// spec: v1.16 · 정:IMPL-FWD-AUDIO-RED · 정책:media.audio_red_bare · 연:RULE-LINK-EGRESS-REWRITE · 정:IMPL-SUB-SUBSCRIBER-TABLE · 연:PUB.type.PublishTrack · model: claude-opus-5-5
 //! 1층 동작 — 음성 RED: 연결 표의 red PT(신고 · 정책 · 1pc 번호표 · 2pc 씨앗 · 첫 입장 값) · 받는 줄은 RED 그대로(블록 PT 를 그 연결 opus PT 로) · 못 받는 줄은 주 블록만 + 빠진 앞 패킷 복구 · 출처 시작 ts 앞 블록은 어느 줄로도 안 감 · 복구된 seq 의 늦은 원본은 RED 줄만 · 줄 출처 전환 바닥 · 발행 칸 대조(context 202612/20261215a).
 
 mod support;
@@ -503,3 +503,17 @@ fn moving_to_another_room_with_the_same_episode_number_reanchors() {
 }
 
 const TS_HALF: u32 = 1 << 15;
+
+#[test]
+fn an_all_cut_red_packet_follows_the_bare_policy() {
+    use common::policy::MediaAudioredbare::{Opus, Red as Bare};
+    use oxsfud::fwd::red::{sends_red, write_red};
+    assert!(!sends_red(true, false, Opus), "PL-KEY-MEDIA-AUDIO-RED-BARE① opus: a RED row gets the primary block alone as opus");
+    assert!(sends_red(true, false, Bare), "PL-KEY-MEDIA-AUDIO-RED-BARE② red: a RED row gets RED with no redundant block");
+    assert!(!sends_red(false, false, Bare), "PL-KEY-MEDIA-AUDIO-RED-BARE② a row that cannot take RED gets opus either way");
+    assert!(sends_red(true, true, Opus) && sends_red(true, true, Bare), "PL-KEY-MEDIA-AUDIO-RED-BARE③ blocks left means RED either way");
+    let p = red_body(&[], &[F, 1, 2], 111);
+    let mut out = Vec::new();
+    write_red(&mut out, &p, std::iter::empty::<oxsfud::fwd::red::Block>(), 1, 109);
+    assert_eq!(out, [109, F, 1, 2], "PL-KEY-MEDIA-AUDIO-RED-BARE② RED with no redundant block is the one-byte header and the primary block (RFC 2198 §3)");
+}

@@ -577,6 +577,24 @@
   },
   {
    "group": "media",
+   "key": "audio_red_bare",
+   "ty": {
+    "k": "enum",
+    "values": [
+     "opus",
+     "red"
+    ]
+   },
+   "def": "opus",
+   "reads": [
+    "sfud"
+   ],
+   "doc": "sfud 가 ★RED 를 받는 줄에 중복 블록이 다 잘린 RED 패킷을 무엇으로 보내나(정:IMPL-FWD-AUDIO-RED 「나갈 때」 표 「RED · 중복 블록 없음」 행 — DTX 묵음 뒤 말 시작 · 출처 시작 자르기 · 줄 바닥으로 블록이 다 떨어진 패킷). `opus` = 주 블록만 · PT = 그 연결 opus PT. `red` = 중복 블록 0 인 RED(1바이트 헤더 + 주 블록 · PT = 그 연결 `red_pt` — RFC 2198 §3 이 중복 블록 없는 RED 를 허용한다). 못 받는 줄은 둘 다 주 블록만 · opus PT. 정책:media.audio_red 가 `off` 면 쓰이지 않는다. ★기동 때 한 번 읽는다",
+   "why": "★지금 동작 그대로(바뀜 0) — 20261220 부장님 지시 「정답 모르는 값은 설정으로 빼고 실측으로」. G1 음성 지연의 판 사이 폭이 RED 몫이고(RED 켬 17 판 63 ~ 104ms · 끔 6 판 65 ~ 73ms) 말 시작 패킷의 PT 가 RED → opus 로 바뀌는 꼴이 세 서버 가운데 OxLens 에만 보였다(202612/20261217b ③). 실측 A/B 로 기본값을 정한다",
+   "wire": "—"
+  },
+  {
+   "group": "media",
    "key": "rtcp_rr_ms",
    "ty": {
     "k": "u32",
