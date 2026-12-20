@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-RTCP-TERMINATE · 정책:media · model: claude-opus-5-5
-//! 1층 — 서버가 짓는 업링크 RTCP 의 주기와 대기(정책 키 넷 · context 202612/20261219a P2-1): Ingress RR · REMB 는 정책 주기마다 · 받은 RTP 가 없는 칸을 정책 칸 수만큼 센 스트림은 블록 · REMB 에서 빠지고 · 모두 빠진 연결엔 정책 간격마다 블록 없는 RR. 기본값은 옛 동작(1,000ms · 대기 가르지 않음).
+//! 1층 — 서버가 짓는 업링크 RTCP 의 주기와 대기(정책 키 넷 · context 202612/20261219a P2-1): Ingress RR · REMB 는 정책 주기마다 · 받은 RTP 가 없는 칸을 정책 칸 수만큼 센 스트림은 블록 · REMB 에서 빠지고 · 모두 빠진 연결엔 정책 간격마다 블록 없는 RR. 기본값은 RR · REMB 1,000ms · 대기 1 칸 · 빈 RR 5,000ms(D-M2 실측 · 20261221 결재).
 
 mod support;
 
@@ -62,7 +62,7 @@ fn read(out: &UpOut) -> Vec<Pkt> {
 fn the_rr_and_remb_periods_are_the_policy_values() {
     let _g = serial();
     sfu();
-    assert_eq!(up_knobs(&common::policy::Policy::default().media), knobs(1_000, 1_000, 0, 5_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS the defaults are the old behaviour — 1,000ms each, no idle split");
+    assert_eq!(up_knobs(&common::policy::Policy::default().media), knobs(1_000, 1_000, 1, 5_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS the defaults — 1,000ms each, idle after one quiet period, an empty RR every 5,000ms");
     let p = common::policy::Policy::parse("[media]\nrtcp_rr_ms = 500\nrtcp_remb_ms = 2000\nrtcp_idle_periods = 3\nrtcp_idle_rr_ms = 7000\n").expect("policy");
     assert_eq!(up_knobs(&p.media), knobs(500, 2_000, 3, 7_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS each key reaches its own knob");
     let (tr, ts) = rig("idle-period", 1);
@@ -83,7 +83,9 @@ fn the_rr_and_remb_periods_are_the_policy_values() {
     let step = |now| read(&uplink_rtcp(&tr, &ts, &k, REMB, now));
     assert_eq!(step(20_000), vec![Pkt::Rr(s), Pkt::Remb(vec![s])], "PL-KEY-MEDIA-RTCP-RR-MS default — first tick");
     assert_eq!(step(20_999), vec![], "PL-KEY-MEDIA-RTCP-RR-MS default — nothing inside 1,000ms");
-    assert_eq!(step(21_000), vec![Pkt::Rr(s), Pkt::Remb(vec![s])], "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS default — RR and REMB every 1,000ms as the old constants");
+    feed(&ts[0], 20_900);
+    assert_eq!(step(21_000), vec![Pkt::Rr(s), Pkt::Remb(vec![s])], "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS default — RR and REMB every 1,000ms while the stream flows");
+    assert_eq!(step(22_000), vec![], "PL-KEY-MEDIA-RTCP-IDLE-PERIODS default 1 — one quiet period leaves the block and the REMB");
 }
 
 #[test]
@@ -190,6 +192,6 @@ fn an_idle_connection_gets_an_empty_rr_on_the_policy_interval() {
             turned += out.idle.is_some() as usize;
             empties += read(&out).iter().filter(|p| **p == Pkt::Empty).count();
         }
-        assert_eq!((turned, empties), (0, 0), "PL-KEY-MEDIA-RTCP-IDLE-PERIODS default 0 — no idle connection (sent before: {fed}), the idle RR interval never applies");
+        assert_eq!((turned, empties), (1, 5), "PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS default 1 · 5,000 — the connection turns idle once and gets an empty RR every 5,000ms over 30s (sent before: {fed})");
     }
 }

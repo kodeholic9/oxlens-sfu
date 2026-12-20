@@ -210,7 +210,7 @@ impl Default for Media {
             audio_red_bare: MediaAudioredbare::Opus,
             rtcp_rr_ms: 1_000,
             rtcp_remb_ms: 1_000,
-            rtcp_idle_periods: 0,
+            rtcp_idle_periods: 1,
             rtcp_idle_rr_ms: 5_000,
         }
     }
