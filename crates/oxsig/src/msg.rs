@@ -101,6 +101,10 @@ pub struct ServerConfigIce {
     pub subscribe_pwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stun_interval_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stun_idle_interval_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

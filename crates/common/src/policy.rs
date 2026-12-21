@@ -193,6 +193,8 @@ pub struct Media {
     pub rtcp_remb_ms: u32,
     pub rtcp_idle_periods: u16,
     pub rtcp_idle_rr_ms: u32,
+    pub stun_interval_ms: u32,
+    pub stun_idle_interval_ms: u32,
 }
 impl Default for Media {
     fn default() -> Self {
@@ -210,8 +212,10 @@ impl Default for Media {
             audio_red_bare: MediaAudioredbare::Opus,
             rtcp_rr_ms: 1_000,
             rtcp_remb_ms: 1_000,
-            rtcp_idle_periods: 1,
+            rtcp_idle_periods: 8,
             rtcp_idle_rr_ms: 5_000,
+            stun_interval_ms: 2_500,
+            stun_idle_interval_ms: 10_000,
         }
     }
 }
@@ -393,6 +397,12 @@ impl Policy {
         if self.media.rtcp_idle_rr_ms > 60000 {
             return bad(format!("media.rtcp_idle_rr_ms {} 는 0~60000 밖", self.media.rtcp_idle_rr_ms));
         }
+        if !(500..=10000).contains(&self.media.stun_interval_ms) {
+            return bad(format!("media.stun_interval_ms {} 는 500~10000 밖", self.media.stun_interval_ms));
+        }
+        if !(1000..=14000).contains(&self.media.stun_idle_interval_ms) {
+            return bad(format!("media.stun_idle_interval_ms {} 는 1000~14000 밖", self.media.stun_idle_interval_ms));
+        }
         if !(1..=253).contains(&self.floor.queue_max) {
             return bad(format!("floor.queue_max {} 는 1~253 밖", self.floor.queue_max));
         }
@@ -434,6 +444,9 @@ impl Policy {
         }
         if self.media.ingress_remb_max_bps < self.media.max_bitrate_bps {
             return bad("remb-ge-encoder: media.ingress_remb_max_bps ≥ media.max_bitrate_bps");
+        }
+        if self.media.stun_idle_interval_ms < self.media.stun_interval_ms {
+            return bad("stun-idle-ge-active: media.stun_idle_interval_ms ≥ media.stun_interval_ms");
         }
         if self.hook.retry_max as usize > self.hook.retry_backoff_ms.len() {
             return bad("hook-retry: hook.retry_max ≤ hook.retry_backoff_ms 길이");
@@ -531,6 +544,8 @@ impl Policy {
             ("media.rtcp_remb_ms".into(), m.rtcp_remb_ms.to_string()),
             ("media.rtcp_idle_periods".into(), m.rtcp_idle_periods.to_string()),
             ("media.rtcp_idle_rr_ms".into(), m.rtcp_idle_rr_ms.to_string()),
+            ("media.stun_interval_ms".into(), m.stun_interval_ms.to_string()),
+            ("media.stun_idle_interval_ms".into(), m.stun_idle_interval_ms.to_string()),
         ]
     }
 }

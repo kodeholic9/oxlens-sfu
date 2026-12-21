@@ -18,8 +18,10 @@ audio_red = "on"
 audio_red_bare = "opus"
 rtcp_rr_ms = 1000
 rtcp_remb_ms = 1000
-rtcp_idle_periods = 1
+rtcp_idle_periods = 8
 rtcp_idle_rr_ms = 5000
+stun_interval_ms = 2500
+stun_idle_interval_ms = 10000
 auto_layer = "v2"
 layer_strategy = "lowest_temporal"
 

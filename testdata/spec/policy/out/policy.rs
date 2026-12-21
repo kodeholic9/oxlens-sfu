@@ -114,6 +114,8 @@ pub struct Media {
     pub rtcp_remb_ms: u32,
     pub rtcp_idle_periods: u16,
     pub rtcp_idle_rr_ms: u32,
+    pub stun_interval_ms: u32,
+    pub stun_idle_interval_ms: u32,
 }
 impl Default for Media {
     fn default() -> Self {
@@ -131,8 +133,10 @@ impl Default for Media {
             audio_red_bare: MediaAudioredbare::Opus,
             rtcp_rr_ms: 1_000,
             rtcp_remb_ms: 1_000,
-            rtcp_idle_periods: 1,
+            rtcp_idle_periods: 8,
             rtcp_idle_rr_ms: 5_000,
+            stun_interval_ms: 2_500,
+            stun_idle_interval_ms: 10_000,
         }
     }
 }
@@ -260,6 +264,8 @@ impl Policy {
         if !(200..=10000).contains(&self.media.rtcp_remb_ms) { return bad(format!("media.rtcp_remb_ms {} 는 200~10000 밖", self.media.rtcp_remb_ms)); }
         if !(0..=600).contains(&self.media.rtcp_idle_periods) { return bad(format!("media.rtcp_idle_periods {} 는 0~600 밖", self.media.rtcp_idle_periods)); }
         if !(0..=60000).contains(&self.media.rtcp_idle_rr_ms) { return bad(format!("media.rtcp_idle_rr_ms {} 는 0~60000 밖", self.media.rtcp_idle_rr_ms)); }
+        if !(500..=10000).contains(&self.media.stun_interval_ms) { return bad(format!("media.stun_interval_ms {} 는 500~10000 밖", self.media.stun_interval_ms)); }
+        if !(1000..=14000).contains(&self.media.stun_idle_interval_ms) { return bad(format!("media.stun_idle_interval_ms {} 는 1000~14000 밖", self.media.stun_idle_interval_ms)); }
         if !(1..=253).contains(&self.floor.queue_max) { return bad(format!("floor.queue_max {} 는 1~253 밖", self.floor.queue_max)); }
         if !(5..=600).contains(&self.floor.t2_stop_talking_secs) { return bad(format!("floor.t2_stop_talking_secs {} 는 5~600 밖", self.floor.t2_stop_talking_secs)); }
         if !(0..=10000).contains(&self.floor.talk_min_ms) { return bad(format!("floor.talk_min_ms {} 는 0~10000 밖", self.floor.talk_min_ms)); }
@@ -272,6 +278,7 @@ impl Policy {
         if self.hook.ext_sweep_secs < 1 { return bad(format!("hook.ext_sweep_secs {} 는 1 미만", self.hook.ext_sweep_secs)); }
         if self.hub.heartbeat_timeout_ms < 2 * self.hub.heartbeat_interval_ms { return bad("hb-timeout: hub.heartbeat_timeout_ms ≥ 2 × hub.heartbeat_interval_ms".to_string()); }
         if self.hub.resume_window_ms < 52_000 { return bad("resume-window: hub.resume_window_ms ≥ 52,000 — 연:RULE-SES-BACKOFF-LADDER 백오프 합계(44~52초)보다 길어야 정상 재접속이 세션을 잃지 않는다".to_string()); }
+        if self.media.stun_idle_interval_ms < self.media.stun_interval_ms { return bad("stun-idle-ge-active: media.stun_idle_interval_ms ≥ media.stun_interval_ms — 대기 주기가 활동 주기보다 짧으면 대기에 무선을 더 깨운다".to_string()); }
         if self.media.auto_layer == MediaAutolayer::V2 && self.media.bwe_mode != MediaBwemode::Twcc { return bad("v2-twcc: media.auto_layer = v2 면 media.bwe_mode = twcc(정:RULE-SIM-TICK v2 = TWCC send-side)".to_string()); }
         if self.media.ingress_remb_max_bps < 2_260_000 { return bad("bitrate-layers: media.ingress_remb_max_bps ≥ 2,260,000 — 카메라 시뮬캐스트 층 비트레이트 합(SDK 기본값 simulcastLayers l 160,000 + m 450,000 + h 1,650,000). 작으면 Ingress REMB 가 업링크를 그 아래로 묶어 h 층이 서지 않는다 — transport-cc 를 협상하지 않은 발행자 몫(협상한 전송로엔 REMB 가 없다 · 20261205)(20261028 결재 · 층 셋 202611/20261122a S4 · 20261123 REMB 상한이 이 키로 갈라져 옮김 — media.max_bitrate_bps 는 인코딩마다의 상한이라 층 합과 견줄 값이 아니다)".to_string()); }
         if self.media.ingress_remb_max_bps < self.media.max_bitrate_bps { return bad("remb-ge-encoder: media.ingress_remb_max_bps ≥ media.max_bitrate_bps — REMB 상한이 클라 인코더 상한보다 작으면 인코더에 준 상한을 업링크가 못 낸다(20261123)".to_string()); }

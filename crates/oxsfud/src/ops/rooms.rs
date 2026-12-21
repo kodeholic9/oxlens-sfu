@@ -53,6 +53,8 @@ pub fn server_config(s: &super::Sfu, p: &Peer) -> ServerConfig {
             subscribe_ufrag: sc.ufrag,
             subscribe_pwd: sc.pwd,
             tcp_port: s.tcp_port,
+            stun_interval_ms: Some(s.policy.media.stun_interval_ms),
+            stun_idle_interval_ms: Some(s.policy.media.stun_idle_interval_ms),
         },
         dtls: ServerConfigDtls { fingerprint: s.fingerprint.clone(), setup: DtlsSetup::Passive },
         codecs: codecs_policy(),

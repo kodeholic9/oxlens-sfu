@@ -36,6 +36,11 @@ pub const WS_PROBE_TIMEOUT_MS: i64 = 2000;
 pub const MASS_JITTER_MS: i64 = 5000;
 pub const UNREACHABLE_AFTER: i64 = 3;
 pub const WAKE_DETECT_MS: i64 = 2000;
+pub const STUN_INTERVAL_MS: i64 = 2500;
+pub const STUN_IDLE_INTERVAL_MS: i64 = 10000;
+pub const PTT_MAX_DELAY_MS: i64 = 280;
+pub const PLAYOUT_HOLD_MS: i64 = 30000;
+pub const CONNECT_TIMEOUT_MS: i64 = 10000;
 pub const FRAME_TAP: bool = true;
 pub const STATS_INTERVAL_MS: i64 = 5000;
 pub mod quality {

@@ -97,6 +97,8 @@ const RANGED: &[(&str, &str, Option<u64>, Option<u64>)] = &[
     ("media", "rtcp_remb_ms", Some(200), Some(10000)),
     ("media", "rtcp_idle_periods", Some(0), Some(600)),
     ("media", "rtcp_idle_rr_ms", Some(0), Some(60000)),
+    ("media", "stun_interval_ms", Some(500), Some(10000)),
+    ("media", "stun_idle_interval_ms", Some(1000), Some(14000)),
     ("floor", "queue_max", Some(1), Some(253)),
     ("floor", "t2_stop_talking_secs", Some(5), Some(600)),
     ("floor", "talk_min_ms", Some(0), Some(10000)),
@@ -109,7 +111,10 @@ const RANGED: &[(&str, &str, Option<u64>, Option<u64>)] = &[
 ];
 
 fn with(group: &str, key: &str, v: u64) -> String {
-    format!("[{group}]\n{key} = {v}\n")
+    match (group, key) {
+        ("media", "stun_idle_interval_ms") => format!("[{group}]\n{key} = {v}\nstun_interval_ms = 500\n"),
+        _ => format!("[{group}]\n{key} = {v}\n"),
+    }
 }
 
 #[test]
@@ -135,7 +140,7 @@ fn every_default_is_the_book_value() {
     assert_eq!((p.logging.spool_max_bytes, p.logging.socket_rcvbuf_bytes, p.logging.history_max_lines, p.logging.history_window_secs, p.logging.stat_interval_ms), (67_108_864, 4_194_304, 5_000, 3_600, 5_000));
     assert_eq!((p.media.slot_mid_reserve, p.media.max_bitrate_bps, p.media.ingress_remb_max_bps), (40, 2_500_000, 5_000_000));
     assert_eq!((p.media.pli_throttle_high_ms, p.media.pli_throttle_low_ms, p.media.pli_reopen_margin_ms), (1_000, 500, 100));
-    assert_eq!((p.media.rtcp_rr_ms, p.media.rtcp_remb_ms, p.media.rtcp_idle_periods, p.media.rtcp_idle_rr_ms), (1_000, 1_000, 1, 5_000));
+    assert_eq!((p.media.rtcp_rr_ms, p.media.rtcp_remb_ms, p.media.rtcp_idle_periods, p.media.rtcp_idle_rr_ms, p.media.stun_interval_ms, p.media.stun_idle_interval_ms), (1_000, 1_000, 8, 5_000, 2_500, 10_000));
     assert_eq!((p.floor.queue_max, p.floor.t2_stop_talking_secs, p.floor.talk_min_ms), (10, 30, 500));
     assert_eq!((p.hub.token_ttl_secs, p.hub.heartbeat_interval_ms, p.hub.heartbeat_timeout_ms, p.hub.resume_window_ms, p.hub.ws_flow_window), (3_600, 10_000, 30_000, 60_000, 8));
     assert_eq!((p.hub.room_unused_ttl_secs, p.hub.room_departure_ttl_secs, p.hub.room_default_capacity, p.hub.metadata_max_bytes), (0, 0, 1_000, 2_048));

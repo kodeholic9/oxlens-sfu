@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-RTCP-TERMINATE · 정책:media · model: claude-opus-5-5
-//! 1층 — 서버가 짓는 업링크 RTCP 의 주기와 대기(정책 키 넷 · context 202612/20261219a P2-1): Ingress RR · REMB 는 정책 주기마다 · 받은 RTP 가 없는 칸을 정책 칸 수만큼 센 스트림은 블록 · REMB 에서 빠지고 · 모두 빠진 연결엔 정책 간격마다 블록 없는 RR. 기본값은 RR · REMB 1,000ms · 대기 1 칸 · 빈 RR 5,000ms(D-M2 실측 · 20261221 결재).
+//! 1층 — 서버가 짓는 업링크 RTCP 의 주기와 대기(정책 키 넷 · context 202612/20261219a P2-1): Ingress RR · REMB 는 정책 주기마다 · 받은 RTP 가 없는 칸을 정책 칸 수만큼 센 스트림은 블록 · REMB 에서 빠지고 · 모두 빠진 연결엔 정책 간격마다 블록 없는 RR. 기본값은 RR · REMB 1,000ms · 대기 8 칸(libwebrtc 수신 쪽 8 초 · 20261221 결재) · 빈 RR 5,000ms.
 
 mod support;
 
@@ -62,7 +62,7 @@ fn read(out: &UpOut) -> Vec<Pkt> {
 fn the_rr_and_remb_periods_are_the_policy_values() {
     let _g = serial();
     sfu();
-    assert_eq!(up_knobs(&common::policy::Policy::default().media), knobs(1_000, 1_000, 1, 5_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS the defaults — 1,000ms each, idle after one quiet period, an empty RR every 5,000ms");
+    assert_eq!(up_knobs(&common::policy::Policy::default().media), knobs(1_000, 1_000, 8, 5_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS the defaults — 1,000ms each, idle after eight quiet periods (libwebrtc 8s), an empty RR every 5,000ms");
     let p = common::policy::Policy::parse("[media]\nrtcp_rr_ms = 500\nrtcp_remb_ms = 2000\nrtcp_idle_periods = 3\nrtcp_idle_rr_ms = 7000\n").expect("policy");
     assert_eq!(up_knobs(&p.media), knobs(500, 2_000, 3, 7_000), "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS each key reaches its own knob");
     let (tr, ts) = rig("idle-period", 1);
@@ -85,7 +85,10 @@ fn the_rr_and_remb_periods_are_the_policy_values() {
     assert_eq!(step(20_999), vec![], "PL-KEY-MEDIA-RTCP-RR-MS default — nothing inside 1,000ms");
     feed(&ts[0], 20_900);
     assert_eq!(step(21_000), vec![Pkt::Rr(s), Pkt::Remb(vec![s])], "PL-KEY-MEDIA-RTCP-RR-MS PL-KEY-MEDIA-RTCP-REMB-MS default — RR and REMB every 1,000ms while the stream flows");
-    assert_eq!(step(22_000), vec![], "PL-KEY-MEDIA-RTCP-IDLE-PERIODS default 1 — one quiet period leaves the block and the REMB");
+    for t in (22_000..=28_000).step_by(1_000) {
+        assert_eq!(step(t), vec![Pkt::Rr(s), Pkt::Remb(vec![s])], "PL-KEY-MEDIA-RTCP-IDLE-PERIODS default 8 — up to seven quiet periods the block and the REMB stay ({t})");
+    }
+    assert_eq!(step(29_000), vec![], "PL-KEY-MEDIA-RTCP-IDLE-PERIODS default 8 — the eighth quiet period leaves the block and the REMB");
 }
 
 #[test]
@@ -179,7 +182,7 @@ fn an_idle_connection_gets_an_empty_rr_on_the_policy_interval() {
     let sent: usize = (1..=30).map(|i| read(&uplink_rtcp(&tr, &ts, &k, REMB, i * 1_000)).iter().filter(|p| **p == Pkt::Empty).count()).sum();
     assert_eq!(sent, 0, "PL-KEY-MEDIA-RTCP-IDLE-RR-MS 0 = silence — no empty RR in 30s of idle");
 
-    for (name, fed) in [("idle-rr-default", true), ("idle-rr-default-never", false)] {
+    for (name, fed, want) in [("idle-rr-default", true, (1, 4)), ("idle-rr-default-never", false, (1, 5))] {
         let (tr, ts) = rig(name, 1);
         let k = up_knobs(&common::policy::Policy::default().media);
         if fed {
@@ -192,6 +195,6 @@ fn an_idle_connection_gets_an_empty_rr_on_the_policy_interval() {
             turned += out.idle.is_some() as usize;
             empties += read(&out).iter().filter(|p| **p == Pkt::Empty).count();
         }
-        assert_eq!((turned, empties), (1, 5), "PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS default 1 · 5,000 — the connection turns idle once and gets an empty RR every 5,000ms over 30s (sent before: {fed})");
+        assert_eq!((turned, empties), want, "PL-KEY-MEDIA-RTCP-IDLE-PERIODS PL-KEY-MEDIA-RTCP-IDLE-RR-MS default 8 · 5,000 — the connection turns idle once and gets an empty RR every 5,000ms after the last block RR (sent before: {fed} — fed at 0.9s: blocks to 8s · idle at 9s · empties 13 · 18 · 23 · 28s; never fed: idle at 1s · empties 6 … 26s)");
     }
 }

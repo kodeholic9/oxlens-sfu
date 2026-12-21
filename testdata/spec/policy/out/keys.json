@@ -634,12 +634,12 @@
     "max": 600,
     "zeroMeans": "대기를 가르지 않는다 — 받은 것이 없던 스트림도 흐르는 스트림처럼 정책:media.rtcp_rr_ms 마다 블록을 싣는다(옛 동작)"
    },
-   "def": 1,
+   "def": 8,
    "reads": [
     "sfud"
    ],
    "doc": "sfud 가 업링크 스트림을 ★대기로 치는 기준 — RR 주기(정책:media.rtcp_rr_ms) 칸으로 센 연속 칸 수 동안 그 스트림에서 받은 RTP 가 0 이면 대기다(정:IMPL-RTCP-TERMINATE 「대기 업링크」). 대기 스트림은 RR 블록 · REMB 에 싣지 않는다(RFC 3550 §6.4 — 블록은 지난 보고 뒤 RTP 를 받은 소스에만). 한 패킷이라도 받으면 그 칸부터 다시 흐름이다. 발행 전송로의 업링크 스트림이 모두 대기면 그 전송로가 ★대기 연결이다 — 그때 보낼 것은 정책:media.rtcp_idle_rr_ms 가 정한다. ★기동 때 한 번 읽는다",
-   "why": "1 칸 — RFC 3550 §6.4 와 LiveKit 1.13.11(구간 기대 패킷 0 이면 블록 없음 `rtpstats_receiver.go:854`)과 같다 · mediasoup 3.32.2 는 가르지 않는다(0 과 같다). 실측 D-M2(202612/20261219a — A23 화면 꺼짐 자연 Doze 1 시간 · 0 = 옛 동작 넷 · 1 넷): 연결 · 끝 누름은 같은 범위 · 단말 wifi 활성 시간 약 10.4 분 → 6.3 ~ 7.9 분 · 앱 몫 wifi 0.21 → 0.15 mAh(20261221 부장님 결재)",
+   "why": "8 칸 — ★수신 쪽 표준 구현 libwebrtc 와 같다(마지막 패킷 뒤 8 초까지 보고 블록에 남김 · `modules/rtp_rtcp/source/receive_statistics_impl.cc` `kStatisticsTimeout` 8 초 — RR 주기 1,000ms 기준 8 칸) · 20261221 부장님 「기본은 8칸」(첫 결재 1 칸은 libwebrtc 를 안 보고 정했다). 다른 선례: RFC 3550 §6.4 문장 · LiveKit 1.13.11(구간 기대 패킷 0 이면 블록 없음 `rtpstats_receiver.go:854`)은 1 칸 꼴 · mediasoup 3.32.2 는 가르지 않는다(0 과 같다). 발언이 끝난 뒤 몇 초 더 보내는 것은 대기 전력에 견줄 크기가 아니다. 실측 D-M2(202612/20261219a — A23 화면 꺼짐 자연 Doze 1 시간 · 0 = 옛 동작 넷 · 1 넷): 연결 · 끝 누름은 같은 범위 · 단말 wifi 활성 시간 약 10.4 분 → 6.3 ~ 7.9 분 · 앱 몫 wifi 0.21 → 0.15 mAh(20261221 부장님 결재)",
    "wire": "—"
   },
   {
@@ -658,6 +658,40 @@
    "doc": "sfud 가 ★대기 연결(정책:media.rtcp_idle_periods — 발행 전송로의 업링크 스트림이 모두 대기)에 보내는 RTCP 의 주기 — 이 간격마다 ★블록 없는 RR(RC = 0 · sender SSRC 1) 하나(RFC 3550 §6.1 · §6.4.2 — 보낼 블록이 없으면 빈 RR). 첫 것은 마지막으로 블록을 실은 RR 뒤 이 간격이다. 정책:media.rtcp_idle_periods 가 0 이면 대기 연결이 없어 이 값이 닿지 않는다. ★기동 때 한 번 읽는다",
    "why": "5,000 — RFC 3550 §6.2 정규 RTCP 고정 최소 간격 권장값 · §6.1 빈 RR 의무를 지키는 꼴 · 0(침묵)은 LiveKit 1.13.11 꼴. 실측 D-M2(202612/20261219a)에서 0 과 5,000 은 가르지 못해(단말 wifi 활성 6.3 · 7.2 분 대 7.9 · 7.2 분 · 앱 추정 전력 44.0 대 44.1 mAh) RFC 꼴을 둔다(20261221 부장님 결재)",
    "wire": "—"
+  },
+  {
+   "group": "media",
+   "key": "stun_interval_ms",
+   "ty": {
+    "k": "u32",
+    "min": 500,
+    "max": 10000
+   },
+   "def": 2500,
+   "reads": [
+    "sfud"
+   ],
+   "unit": "ms",
+   "doc": "클라가 이 서버 연결에 보내는 연결 확인(STUN Binding) 주기 — 직전 주기에 RTP 가 오갔을 때. `server_config.ice.stun_interval_ms` 로 클라에 나간다(연:LINK.type.ServerConfig) · 클라는 ★그 서버와 연결을 새로 세울 때만 쓴다(이미 붙은 서버로 가는 입장 응답의 값은 쓰지 않는다 · 브라우저는 주기를 브라우저가 정해 쓰지 않는다). ★기동 때 한 번 읽는다",
+   "why": "★서버 시한과 짝이라 서버가 내려준다(202612/20261219a P2 ③ · 20261221 부장님 「join 응답 server_config 에 실어」) — 값은 옮기기 전 SDK 기본값 그대로(정책:sdk.stunIntervalMs 2,500 · 브라우저 libwebrtc 와 같다)",
+   "wire": "`server_config.ice.stun_interval_ms`"
+  },
+  {
+   "group": "media",
+   "key": "stun_idle_interval_ms",
+   "ty": {
+    "k": "u32",
+    "min": 1000,
+    "max": 14000
+   },
+   "def": 10000,
+   "reads": [
+    "sfud"
+   ],
+   "unit": "ms",
+   "doc": "클라가 이 서버 연결에 보내는 대기 연결 확인 주기 — 직전 주기에 RTP 가 없었을 때. `server_config.ice.stun_idle_interval_ms` 로 나간다(쓰는 때는 정책:media.stun_interval_ms 와 같다). ★상한 14,000 — 확인 둘을 잃어도 서버 UDP 쌍 만료(30,000ms · 정:RULE-LINK-PAIR-LIVENESS) 안에 셋째가 닿는다. ★기동 때 한 번 읽는다",
+   "why": "★서버 시한과 짝이라 서버가 내려준다(202612/20261219a P2 ③) — 값은 옮기기 전 SDK 기본값 그대로(정책:sdk.stunIdleIntervalMs 10,000 · 202612/20261218c S7)",
+   "wire": "`server_config.ice.stun_idle_interval_ms`"
   },
   {
    "group": "floor",
@@ -852,6 +886,7 @@
  "cross": [
   "hb-timeout",
   "resume-window",
+  "stun-idle-ge-active",
   "v2-twcc",
   "bitrate-layers",
   "remb-ge-encoder",
