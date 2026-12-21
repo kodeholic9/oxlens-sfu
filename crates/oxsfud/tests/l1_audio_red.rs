@@ -60,7 +60,7 @@ fn row(user: &str, ssrc: u32, opus: u8, red: Option<u8>) -> (Arc<DownRow>, UdpSo
     row.set_codecs(&[(CodecId::Opus, opus, None)]);
     row.set_red_pt(red);
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, true);
+    apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
     (Arc::new(row), sock)
 }
 

@@ -30,7 +30,7 @@ fn the_layer_strategy_key_reaches_both_decisions() {
     let now = steady_ms();
     let conn = Transport::new(sfu().next_id(), "lsw-wait", "ses-lsw-wait", Role::Subscribe, 0, false);
     let row = DownRow::create(conn, "1".into(), Kind::Video, false, 5_151, None, Arc::new(AtomicU64::new(1)));
-    row.lstate.store(LayerState { layer: 0, target: LAYER_TOP, since: now }.pack(), Ordering::Release);
+    row.lstate.store(LayerState { layer: 0, target: LAYER_TOP, since: now, start: oxsfud::sim::Start::Aim }.pack(), Ordering::Release);
     row.tsel.store(TemporalSel { current: 0, pid: Some(100), keep: true }.pack(), Ordering::Release);
     let up = Tl { tid: TL_TOP, sync: 1 << TL_TOP, pid: 101 };
     let held = wait_temporal(MediaLayerStrategy::LowestTemporal, 0, LAYER_TOP, LAYER_PAUSE, 0, 1_000, 0, TL_TOP);

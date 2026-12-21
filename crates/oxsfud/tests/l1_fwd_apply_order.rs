@@ -65,11 +65,11 @@ fn row_reloaded_after_the_decision_is_not_sent() {
     let acked = Arc::new(AtomicU64::new(3));
     let row = DownRow::create(tr, "0".into(), Kind::Audio, false, 1, None, acked.clone());
     row.since.store(3, Ordering::Release);
-    apply_row_cmd(&row, 3, false);
+    apply_row_cmd(&row, 3, None);
     let rev = row.rev();
     assert!(row.open() && row_same(&row, rev), "정:RULE-FWD-MEDIA-WORKERS row open at the decision");
     row.since.store(4, Ordering::Release);
-    apply_row_cmd(&row, 4, true);
+    apply_row_cmd(&row, 4, Some(oxsfud::sim::Start::Aim));
     assert!(!row_same(&row, rev), "정:RULE-FWD-MEDIA-WORKERS row reloaded after the decision is not sent");
     acked.store(4, Ordering::Release);
     assert!(!row_same(&row, rev), "정:RULE-FWD-MEDIA-WORKERS even after the new load is acked the old decision stays stale");
@@ -79,7 +79,7 @@ fn row_with_source(src: u64) -> DownRow {
     let tr = Transport::new(9, "s", "", Role::Both, 0, false);
     let row = DownRow::create(tr, "0".into(), Kind::Audio, false, 1, None, Arc::new(AtomicU64::new(1)));
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, false);
+    apply_row_cmd(&row, 1, None);
     let mut rw = row.rw.lock().unwrap();
     for i in 0..3u16 {
         rw.map(src, 100 + i, 960 * i as u32, 1_000 + 20 * i as u64, 960).unwrap();
@@ -114,7 +114,7 @@ fn reassign_leaves_the_flowing_source_until_the_row_worker_applies_the_command()
     assert_eq!(row.rw.lock().unwrap().src, Some(11), "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-16 closing the row does not touch the rewriter");
     assert!(row_same(&row, decided), "정:RULE-FWD-MEDIA-WORKERS a bundle decided before the command still goes out on the source it was decided for");
     assert!(!row_same(&row, 2), "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-18 a new-generation bundle that arrives before the row command is row_stale");
-    assert!(apply_row_cmd(&row, 2, true));
+    assert!(apply_row_cmd(&row, 2, Some(oxsfud::sim::Start::Aim)));
     assert_eq!(row.rw.lock().unwrap().src, None, "정:RULE-FWD-MEDIA-WORKERS the row worker opens the source when it applies the command");
     assert!(row_same(&row, 2) && !row_same(&row, decided), "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-18 after the command only the new generation goes out");
 }
@@ -125,7 +125,7 @@ fn row_commands_beyond_the_packet_limit_and_the_ring_are_never_dropped() {
     let q = RowCmds::default();
     let n = (DEFAULT_QUEUE_PACKETS + CTL_RING) as u64;
     for rev in 2..2 + n {
-        q.push(RowCmd { row: row.clone(), rev, reset: true });
+        q.push(RowCmd { row: row.clone(), rev, reset: Some(oxsfud::sim::Start::Aim) });
     }
     assert_eq!(q.drain() as u64, n, "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-17 every row command is applied");
     assert!(q.is_empty() && row_same(&row, 1 + n), "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-17 the last generation is the applied one");
@@ -136,7 +136,7 @@ fn an_empty_row_command_queue_is_skipped_and_a_posted_command_is_applied_on_the_
     let row = Arc::new(row_with_source(11));
     let q = RowCmds::default();
     assert!(q.is_empty() && q.drain() == 0, "정:RULE-FWD-MEDIA-WORKERS an empty row command queue costs the worker loop nothing");
-    q.push(RowCmd { row: row.clone(), rev: 2, reset: true });
+    q.push(RowCmd { row: row.clone(), rev: 2, reset: Some(oxsfud::sim::Start::Aim) });
     assert!(!q.is_empty(), "정:RULE-FWD-MEDIA-WORKERS a posted command keeps the worker from parking");
     assert_eq!(q.drain(), 1, "정:RULE-FWD-MEDIA-WORKERS S-sym-RULE-FWD-MEDIA-WORKERS-17 the posted command is applied on the next drain");
     assert!(q.is_empty() && row_same(&row, 2), "정:RULE-FWD-MEDIA-WORKERS the queue is empty again after the drain");
@@ -145,9 +145,9 @@ fn an_empty_row_command_queue_is_skipped_and_a_posted_command_is_applied_on_the_
 #[test]
 fn an_older_row_command_arriving_late_is_skipped() {
     let row = row_with_source(11);
-    assert!(apply_row_cmd(&row, 5, true));
+    assert!(apply_row_cmd(&row, 5, Some(oxsfud::sim::Start::Aim)));
     row.rw.lock().unwrap().map(22, 7_000, 0, 2_000, 960).unwrap();
-    assert!(!apply_row_cmd(&row, 4, true), "정:IMPL-SUB-TABLE S-sym-IMPL-SUB-TABLE-9 an older command is skipped");
+    assert!(!apply_row_cmd(&row, 4, Some(oxsfud::sim::Start::Aim)), "정:IMPL-SUB-TABLE S-sym-IMPL-SUB-TABLE-9 an older command is skipped");
     assert!(row_same(&row, 5), "정:IMPL-SUB-TABLE S-sym-IMPL-SUB-TABLE-9 the applied generation never goes down");
     assert_eq!(row.rw.lock().unwrap().src, Some(22), "정:IMPL-SUB-TABLE S-sym-IMPL-SUB-TABLE-9 the skipped command does not clear the flowing source");
 }

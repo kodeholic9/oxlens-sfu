@@ -60,14 +60,14 @@ fn a_row_the_server_paused_by_itself_is_out_of_the_judgement_and_is_not_forwarde
     st.first_rtp_ms.store(common::clock::steady_ms(), Ordering::Release);
     let row = row_of(&v.t, Kind::Video, &st.track_id);
     let now = common::clock::steady_ms();
-    row.lstate.store(LayerState { layer: 0, target: 0, since: now }.pack(), Ordering::Release);
+    row.lstate.store(LayerState { layer: 0, target: 0, since: now, start: oxsfud::sim::Start::Aim }.pack(), Ordering::Release);
     assert!(oxsfud::ops::timers::eligible_from(&r, &st.track_id, &row, &v.p.user, now).is_some(), "positive control — a flowing simulcast row is judged for stall");
     row.auto_cap.store(LAYER_PAUSE, Ordering::Release);
     assert!(
         !oxsfud::sim::admit(&row, &t, true, now),
         "stand check — the forwarding path does not send on a row whose automatic layer target is Pause"
     );
-    row.lstate.store(LayerState { layer: 0, target: 0, since: now }.pack(), Ordering::Release);
+    row.lstate.store(LayerState { layer: 0, target: 0, since: now, start: oxsfud::sim::Start::Aim }.pack(), Ordering::Release);
     assert!(
         oxsfud::ops::timers::eligible_from(&r, &st.track_id, &row, &v.p.user, now).is_none(),
         "정:IMPL-ROOM-STALL 「오탐 방지」 a row whose automatic layer target is Pause is out of the judgement before the next packet moves its layer state — the server stopped that flow itself"

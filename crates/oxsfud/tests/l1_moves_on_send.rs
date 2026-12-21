@@ -80,7 +80,7 @@ fn the_keyframe_wait_is_released_only_by_a_keyframe_that_went_out() {
     live_path(&conn);
     let row = DownRow::create(conn.clone(), "1".into(), Kind::Video, false, 4_242, None, Arc::new(AtomicU64::new(1)));
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, true);
+    apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
     row.nack.lock().expect("nack").on_key_request();
     let mut key = publisher_rtp();
     key.keyframe = true;
@@ -110,8 +110,8 @@ fn an_in_band_demote_pli_starts_the_retry_wait() {
     let conn = Transport::new(sfu().next_id(), "mos-sim-sub", "ses-mos-sim-sub", Role::Subscribe, 0, false);
     let row = DownRow::create(conn, "1".into(), Kind::Video, false, 4_343, None, Arc::new(AtomicU64::new(1)));
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, true);
-    row.lstate.store(LayerState { layer: LAYER_TOP, target: LAYER_TOP, since: 0 }.pack(), Ordering::Release);
+    apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
+    row.lstate.store(LayerState { layer: LAYER_TOP, target: LAYER_TOP, since: 0, start: oxsfud::sim::Start::Aim }.pack(), Ordering::Release);
     let m = &layers[1];
     assert!(!admit(&row, m, false, now), "stand check — m is not relayed before its keyframe");
     assert_eq!(layer_state(&row).target, 1, "stand check — h lags 1s+ and m comes: in-band demote to m");

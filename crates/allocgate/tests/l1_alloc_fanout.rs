@@ -52,7 +52,7 @@ fn fanout_allocs(k: usize) -> Vec<u64> {
             conn.set_path(key);
             let row = Arc::new(DownRow::create(conn, "0".into(), Kind::Audio, false, 5_000 + i as u32, None, Arc::new(AtomicU64::new(1))));
             row.since.store(1, Ordering::Release);
-            apply_row_cmd(&row, 1, true);
+            apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
             row
         })
         .collect();
@@ -125,7 +125,7 @@ fn red_fanout_allocs(k: usize) -> (Vec<u64>, u64) {
             row.set_codecs(&[(oxsfud::trk::CodecId::Opus, 111, None)]);
             row.set_red_pt(if i % 2 == 0 { Some(63) } else { None });
             row.since.store(1, Ordering::Release);
-            apply_row_cmd(&row, 1, true);
+            apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
             row
         })
         .collect();

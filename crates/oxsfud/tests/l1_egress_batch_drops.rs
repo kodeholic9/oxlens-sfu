@@ -34,7 +34,7 @@ fn row_on_worker_one(user: &str, ssrc: u32) -> Arc<DownRow> {
     let conn = Transport::new(sfu().next_id(), user, &format!("ses-{user}"), Role::Subscribe, 1, false);
     let row = DownRow::create(conn, "0".into(), Kind::Audio, false, ssrc, None, Arc::new(AtomicU64::new(1)));
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, true);
+    apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
     Arc::new(row)
 }
 

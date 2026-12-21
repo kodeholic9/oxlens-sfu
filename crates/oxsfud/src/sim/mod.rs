@@ -65,13 +65,20 @@ fn sibling(t: &PubTrack, layer: u8) -> Option<Arc<PubTrack>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Aim,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerState {
     pub layer: u8,
     pub target: u8,
     pub since: u64,
+    pub start: Start,
 }
 
-const SINCE_MASK: u64 = (1 << 60) - 1;
+const SINCE_MASK: u64 = (1 << 59) - 1;
 
 const PAUSE_CODE: u64 = 3;
 
@@ -101,11 +108,12 @@ pub fn v1_layer(level: u8) -> u8 {
 
 impl LayerState {
     pub fn pack(&self) -> u64 {
-        ((self.since & SINCE_MASK) << 4) | (code(self.layer) << 2) | code(self.target)
+        ((self.since & SINCE_MASK) << 5) | ((self.start == Start::Low) as u64) << 4 | (code(self.layer) << 2) | code(self.target)
     }
 
     pub fn unpack(w: u64) -> LayerState {
-        LayerState { layer: layer_of((w >> 2) & 3), target: layer_of(w & 3), since: w >> 4 }
+        let start = if (w >> 4) & 1 == 1 { Start::Low } else { Start::Aim };
+        LayerState { layer: layer_of((w >> 2) & 3), target: layer_of(w & 3), since: w >> 5, start }
     }
 }
 
@@ -144,7 +152,7 @@ pub fn step(s: LayerState, l: u8, keyframe: bool, now: u64, retry_due: bool, fal
     let keep = |fwd, pli| Step { next: None, fwd, pli };
     if cur != tgt {
         if tgt == LAYER_PAUSE {
-            return Step { next: Some(LayerState { layer: LAYER_PAUSE, target: LAYER_PAUSE, since: now }), fwd: false, pli: Pli::None };
+            return Step { next: Some(LayerState { layer: LAYER_PAUSE, target: LAYER_PAUSE, since: now, start: Start::Low }), fwd: false, pli: Pli::None };
         }
         if cur != LAYER_PAUSE && now.saturating_sub(s.since) > PENDING_MS {
             return Step { next: Some(LayerState { target: cur, ..s }), fwd: l == cur, pli: Pli::None };
@@ -152,8 +160,8 @@ pub fn step(s: LayerState, l: u8, keyframe: bool, now: u64, retry_due: bool, fal
         if l == tgt && keyframe {
             return Step { next: Some(LayerState { layer: tgt, ..s }), fwd: true, pli: Pli::None };
         }
-        if cur == LAYER_PAUSE && l < tgt && keyframe {
-            return Step { next: Some(LayerState { layer: l, target: tgt, since: now }), fwd: true, pli: Pli::None };
+        if cur == LAYER_PAUSE && s.start == Start::Low && l < tgt && keyframe {
+            return Step { next: Some(LayerState { layer: l, since: now, ..s }), fwd: true, pli: Pli::None };
         }
         let pli = if retry_due { Pli::Retry(tgt) } else { Pli::None };
         if l == cur {
@@ -169,7 +177,7 @@ pub fn step(s: LayerState, l: u8, keyframe: bool, now: u64, retry_due: bool, fal
     }
     if cur != LAYER_PAUSE && l < cur && fall {
         if keyframe {
-            return Step { next: Some(LayerState { layer: l, target: l, since: now }), fwd: true, pli: Pli::None };
+            return Step { next: Some(LayerState { layer: l, target: l, since: now, ..s }), fwd: true, pli: Pli::None };
         }
         return Step { next: Some(LayerState { target: l, since: now, ..s }), fwd: false, pli: Pli::Here };
     }
@@ -208,7 +216,7 @@ pub fn ready_keys(phys: &[Arc<PubTrack>], mine: Option<&DownRow>, now: u64) -> V
     }
     let have = phys.iter().filter_map(|t| t.rid).filter(|&r| r <= LAYER_TOP).fold(0u8, |m, r| m | (1 << r));
     let live = phys.first().map(|t| live(t, now)).unwrap_or(0);
-    let fresh = mine.is_some_and(|r| layer_state(r).layer == LAYER_PAUSE);
+    let fresh = mine.map(layer_state).is_some_and(|s| s.layer == LAYER_PAUSE && s.start == Start::Low);
     let layers = ready_layers(mine.map(want), fresh, live, have);
     phys.iter().filter(|t| t.rid.is_some_and(|r| layers.contains(&r))).cloned().collect()
 }
@@ -246,13 +254,22 @@ pub fn request(row: &DownRow, any: &PubTrack) {
     }
 }
 
-pub fn reset(row: &DownRow, now: u64) {
+pub fn row_reset<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> Option<Start> {
+    match (old, new) {
+        (_, None) => None,
+        (o, n) if o == n => None,
+        (Some(_), Some(_)) => Some(Start::Low),
+        (None, Some(_)) => Some(Start::Aim),
+    }
+}
+
+pub fn reset(row: &DownRow, now: u64, start: Start) {
     row.auto_cap.store(LAYER_TOP, Ordering::Release);
     if let Ok(mut s) = row.conn.rtc.sim.lock() {
         s.allocated.remove(&(row as *const DownRow as usize));
         s.priced.clear();
     }
-    put(row, LayerState { layer: LAYER_PAUSE, target: want(row), since: now });
+    put(row, LayerState { layer: LAYER_PAUSE, target: want(row), since: now, start });
     row.t_auto.store(temporal::TL_TOP, Ordering::Release);
     row.tsel.store(temporal::TemporalSel::default().pack(), Ordering::Release);
 }
@@ -922,13 +939,13 @@ mod tests {
         assert_eq!(merge(1, LAYER_PAUSE), LAYER_PAUSE, "정:RULE-SIM-TICK automatic pause is not a higher layer");
         assert_eq!(merge(0, 1), 0);
         assert_eq!(merge(1, 0), 0);
-        let s = LayerState { layer: 0, target: LAYER_PAUSE, since: 5 };
+        let s = LayerState { layer: 0, target: LAYER_PAUSE, since: 5, start: Start::Aim };
         let st = step(s, 0, false, 10, false, false);
-        assert_eq!(st.next, Some(LayerState { layer: LAYER_PAUSE, target: LAYER_PAUSE, since: 10 }), "정:RULE-SIM-TICK pause needs no key frame");
+        assert_eq!(st.next, Some(LayerState { layer: LAYER_PAUSE, target: LAYER_PAUSE, since: 10, start: Start::Low }), "정:RULE-SIM-TICK pause needs no key frame · 정:IMPL-SIM-SWITCH coming back from a pause starts low");
         assert!(!st.fwd);
-        let s = LayerState { layer: LAYER_PAUSE, target: 0, since: 10 };
+        let s = LayerState { layer: LAYER_PAUSE, target: 0, since: 10, start: Start::Aim };
         assert!(!step(s, 0, false, 20, false, false).fwd, "정:IMPL-SIM-SWITCH resuming waits for the key frame of the target layer");
-        assert_eq!(step(s, 0, true, 20, false, false).next, Some(LayerState { layer: 0, target: 0, since: 10 }));
+        assert_eq!(step(s, 0, true, 20, false, false).next, Some(LayerState { layer: 0, target: 0, since: 10, start: Start::Aim }));
     }
 
     #[test]

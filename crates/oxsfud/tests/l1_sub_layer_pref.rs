@@ -138,7 +138,7 @@ fn a_reassigned_row_starts_its_layer_allocation_afresh() {
         s.priced = vec![1, 2, 3];
     }
     let next = row.applied.load(Ordering::Acquire) + 1;
-    assert!(oxsfud::fwd::apply_row_cmd(&row, next, true), "stand check — a reassign row command applies");
+    assert!(oxsfud::fwd::apply_row_cmd(&row, next, Some(oxsfud::sim::Start::Aim)), "stand check — a reassign row command applies");
     let s = v.t.conn.rtc.sim.lock().expect("sim");
     assert_eq!(row.auto_cap.load(Ordering::Acquire), LAYER_TOP, "정:IMPL-SIM-SWITCH 재배정 리셋은 자동 공간 상한을 맨 위로(앞 출처의 멈춤 · l 이 새 출처에 남지 않게)");
     assert!(!s.allocated.contains_key(&key) && s.priced.is_empty(), "정:RULE-SIM-TICK 재배정된 줄은 배분받은 적 없는 줄 · 꼴이 바뀐 것으로 다시 배분한다");

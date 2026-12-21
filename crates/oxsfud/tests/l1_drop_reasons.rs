@@ -45,7 +45,7 @@ fn audio_row(user: &str, ssrc: u32) -> (Arc<Transport>, DownRow) {
     let conn = Transport::new(sfu().next_id(), user, &format!("ses-{user}"), Role::Subscribe, 0, false);
     let row = DownRow::create(conn.clone(), "0".into(), Kind::Audio, false, ssrc, None, Arc::new(AtomicU64::new(1)));
     row.since.store(1, Ordering::Release);
-    apply_row_cmd(&row, 1, true);
+    apply_row_cmd(&row, 1, Some(oxsfud::sim::Start::Aim));
     (conn, row)
 }
 

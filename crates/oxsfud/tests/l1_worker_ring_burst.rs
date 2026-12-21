@@ -30,7 +30,7 @@ fn a_row_command_is_applied_while_the_receive_ring_never_empties() {
     let tr = Transport::new(1, "wrb-pub", "s1", Role::Publish, 0, false);
     let sub = Transport::new(2, "wrb-sub", "s2", Role::Subscribe, 0, false);
     let row = Arc::new(DownRow::create(sub, "0".into(), Kind::Audio, false, 1_234, None, Arc::new(AtomicU64::new(0))));
-    post_row(row.clone(), 1, false);
+    post_row(row.clone(), 1, None);
     assert!(applied_within(&row, 1, Duration::from_secs(2)).is_some(), "stand check — an idle worker applies the row command");
     let stop = Arc::new(AtomicBool::new(false));
     let refused = Arc::new(AtomicU64::new(0));
@@ -48,7 +48,7 @@ fn a_row_command_is_applied_while_the_receive_ring_never_empties() {
         .collect();
     std::thread::sleep(Duration::from_millis(300));
     let refused_before = refused.load(Ordering::Relaxed);
-    post_row(row.clone(), 2, false);
+    post_row(row.clone(), 2, None);
     let took = applied_within(&row, 2, Duration::from_secs(1));
     let saturated = refused.load(Ordering::Relaxed) > refused_before;
     stop.store(true, Ordering::Relaxed);

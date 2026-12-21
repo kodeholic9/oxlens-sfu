@@ -38,8 +38,12 @@ fn ready_asks_a_keyframe_on_the_layer_the_subscriber_aims_at_only() {
     let (v, row) = sim_viewer(&r, &sp.st, "rtl-v");
     clear(&sp);
     ready_now(&v.p.subscribe, &r.id);
-    assert_eq!(asked(&sp), vec![true, false, true], "S-sym-IMPL-SUB-READY-GATE-5① 정:IMPL-SUB-READY-GATE a row that has sent nothing yet (reset by the reassign) gets the live bottom layer too — it starts low and climbs to the aim (top · no cap) · m is not asked");
-    row.lstate.store(LayerState { layer: LAYER_TOP, target: LAYER_TOP, since: 0 }.pack(), Ordering::Release);
+    assert_eq!(asked(&sp), vec![false, false, true], "S-sym-IMPL-SUB-READY-GATE-5⑤ 정:IMPL-SUB-READY-GATE a newcomer's row (first load · nothing sent yet) gets its aim only — a first load does not start low");
+    row.lstate.store(LayerState { layer: LAYER_PAUSE, target: LAYER_TOP, since: 0, start: oxsfud::sim::Start::Low }.pack(), Ordering::Release);
+    clear(&sp);
+    ready_now(&v.p.subscribe, &r.id);
+    assert_eq!(asked(&sp), vec![true, false, true], "S-sym-IMPL-SUB-READY-GATE-5① 정:IMPL-SUB-READY-GATE a row reset by the reassign (another source before) gets the live bottom layer too — it starts low and climbs to the aim (top · no cap) · m is not asked");
+    row.lstate.store(LayerState { layer: LAYER_TOP, target: LAYER_TOP, since: 0, start: oxsfud::sim::Start::Aim }.pack(), Ordering::Release);
     clear(&sp);
     ready_now(&v.p.subscribe, &r.id);
     assert_eq!(asked(&sp), vec![false, false, true], "S-sym-IMPL-SUB-READY-GATE-4① 정:IMPL-SUB-READY-GATE a row already sending gets one layer — the one it aims at — not every layer of the simulcast source");
@@ -50,7 +54,7 @@ fn ready_asks_a_keyframe_on_the_layer_the_subscriber_aims_at_only() {
     let (o, _orow) = sim_viewer(&r, &sp.st, "rtl-o");
     clear(&sp);
     ready_now(&o.p.subscribe, &r.id);
-    assert_eq!(asked(&sp), vec![true, false, true], "S-sym-IMPL-SUB-READY-GATE-5① a newcomer's row (enter gives it the source · nothing sent yet) gets the live bottom layer and its aim — no row (②) is the pure ready_layers case");
+    assert_eq!(asked(&sp), vec![false, false, true], "S-sym-IMPL-SUB-READY-GATE-5⑤ a second newcomer's row (enter gives it the source · first load) gets its aim only");
 }
 
 #[test]

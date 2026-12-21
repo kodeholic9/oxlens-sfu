@@ -16,7 +16,7 @@ fn row() -> DownRow {
     let tr = Transport::new(9, "s", "", Role::Both, 0, false);
     let r = DownRow::create(tr, "1".into(), Kind::Video, false, 1, None, Arc::new(AtomicU64::new(9)));
     r.since.store(1, Ordering::Release);
-    apply_row_cmd(&r, 1, true);
+    apply_row_cmd(&r, 1, Some(oxsfud::sim::Start::Aim));
     r
 }
 
@@ -27,9 +27,9 @@ fn on(row: &DownRow, s: LayerState) {
 #[test]
 fn layer_state_round_trips_through_one_word() {
     for s in [
-        LayerState { layer: LAYER_PAUSE, target: 1, since: 0 },
-        LayerState { layer: 0, target: LAYER_PAUSE, since: 1_762_900_000_123 },
-        LayerState { layer: 1, target: 0, since: 4_000_000_000_000 },
+        LayerState { layer: LAYER_PAUSE, target: 1, since: 0, start: oxsfud::sim::Start::Aim },
+        LayerState { layer: 0, target: LAYER_PAUSE, since: 1_762_900_000_123, start: oxsfud::sim::Start::Aim },
+        LayerState { layer: 1, target: 0, since: 4_000_000_000_000, start: oxsfud::sim::Start::Aim },
     ] {
         assert_eq!(LayerState::unpack(s.pack()), s, "정:IMPL-SIM-SWITCH readers see the layer, the target and the pending start as one value");
     }
@@ -38,9 +38,9 @@ fn layer_state_round_trips_through_one_word() {
 #[test]
 fn a_layer_request_writes_only_the_input_and_the_row_worker_adopts_it_in_one_step() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 1, since: 0 });
+    on(&r, LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim });
     r.cap.store(0, Ordering::Release);
-    assert_eq!(layer_state(&r), LayerState { layer: 1, target: 1, since: 0 }, "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-2 the control's request touches only its input cell");
+    assert_eq!(layer_state(&r), LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim }, "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-2 the control's request touches only its input cell");
     let (st, adopted) = judge(&r, 1, false, 50_000, false, 0, |_| false);
     assert_eq!(adopted, Some(0), "정:IMPL-SIM-SWITCH the row worker adopts min(cap, auto) as the target");
     assert!(st.fwd, "정:IMPL-SIM-SWITCH the current layer is relayed while pending");
@@ -55,7 +55,7 @@ fn a_layer_request_writes_only_the_input_and_the_row_worker_adopts_it_in_one_ste
 #[test]
 fn the_packet_that_adopts_and_confirms_at_once_asks_no_keyframe() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 1, since: 0 });
+    on(&r, LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim });
     r.cap.store(0, Ordering::Release);
     let (st, adopted) = judge(&r, 0, true, 50_000, true, 0, |_| false);
     assert_eq!(adopted, Some(0), "정:IMPL-SIM-SWITCH the first packet after the request adopts the new target");
@@ -67,7 +67,7 @@ fn the_packet_that_adopts_and_confirms_at_once_asks_no_keyframe() {
 #[test]
 fn adopting_asks_once_and_the_same_step_does_not_retry() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 1, since: 0 });
+    on(&r, LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim });
     r.cap.store(0, Ordering::Release);
     let (st, adopted) = judge(&r, 1, false, 50_000, true, 0, |_| false);
     assert_eq!(adopt_asks(adopted, layer_state(&r)), Some(0), "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-4 adopting a target still waiting for its keyframe asks once");
@@ -80,7 +80,7 @@ fn adopting_asks_once_and_the_same_step_does_not_retry() {
 #[test]
 fn one_switch_reaches_the_publisher_as_one_pli_of_that_layer() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 1, since: 0 });
+    on(&r, LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim });
     let mut p = PliState::default();
     let gap = oxsfud::ops::policy().media.pli_throttle_low_ms as u64;
     let margin = oxsfud::ops::policy().media.pli_reopen_margin_ms as u64;
@@ -123,7 +123,7 @@ fn one_switch_reaches_the_publisher_as_one_pli_of_that_layer() {
 #[test]
 fn adopting_back_the_current_layer_asks_nothing() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 0, since: 0 });
+    on(&r, LayerState { layer: 1, target: 0, since: 0, start: oxsfud::sim::Start::Aim });
     r.cap.store(1, Ordering::Release);
     let (_, adopted) = judge(&r, 1, false, 50_000, false, 0, |_| false);
     assert_eq!(adopted, Some(1), "정:IMPL-SIM-SWITCH the target goes back to the current layer");
@@ -132,7 +132,7 @@ fn adopting_back_the_current_layer_asks_nothing() {
 
 #[test]
 fn reading_a_new_target_with_the_old_pending_start_would_drop_the_request() {
-    let half = LayerState { layer: 1, target: 0, since: 0 };
+    let half = LayerState { layer: 1, target: 0, since: 0, start: oxsfud::sim::Start::Aim };
     let st = step(half, 1, false, PENDING_MS + 50_000, false, false);
     assert_eq!(st.next.map(|n| n.target), Some(1), "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-2 the half-written state is read as an expired switch and the request is undone — one owner never leaves it half written");
 }
@@ -140,11 +140,11 @@ fn reading_a_new_target_with_the_old_pending_start_would_drop_the_request() {
 #[test]
 fn a_reassign_resets_the_layer_by_row_command_before_any_new_source_packet() {
     let r = row();
-    on(&r, LayerState { layer: 1, target: 1, since: 0 });
+    on(&r, LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim });
     r.since.store(2, Ordering::Release);
     assert_eq!(layer_state(&r).layer, 1, "정:IMPL-SIM-SWITCH the reassign itself does not write the layer state");
     assert!(!row_same(&r, 2), "정:RULE-FWD-MEDIA-WORKERS a new-source packet waits for the row command");
-    assert!(apply_row_cmd(&r, 2, true), "정:RULE-FWD-MEDIA-WORKERS the row worker applies the command");
+    assert!(apply_row_cmd(&r, 2, Some(oxsfud::sim::Start::Aim)), "정:RULE-FWD-MEDIA-WORKERS the row worker applies the command");
     let s = layer_state(&r);
     assert_eq!((s.layer, s.target), (LAYER_PAUSE, want(&r)), "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-3 the row command resets the layer state");
     assert!(!row_same(&r, 1), "정:IMPL-SIM-SWITCH S-sym-IMPL-SIM-SWITCH-3 a late packet of the publisher before the reassign never reaches the layer decision");
@@ -153,14 +153,14 @@ fn a_reassign_resets_the_layer_by_row_command_before_any_new_source_packet() {
 
 #[test]
 fn switch_machine_steps_are_unchanged() {
-    let pending = LayerState { layer: 1, target: 0, since: 10_000 };
+    let pending = LayerState { layer: 1, target: 0, since: 10_000, start: oxsfud::sim::Start::Aim };
     assert_eq!(step(pending, 0, true, 10_001, false, false).next.map(|n| n.layer), Some(0), "정:IMPL-SIM-SWITCH target keyframe confirms the switch");
     assert_eq!(step(pending, 1, false, 10_001, true, false).pli, Pli::Retry(0), "정:IMPL-SIM-SWITCH a missing target keyframe asks the target layer again");
     assert_eq!(step(pending, 1, false, 10_000 + PENDING_MS + 1, false, false).next.map(|n| n.target), Some(1), "정:IMPL-SIM-SWITCH pending expires after 10s");
-    let steady = LayerState { layer: 1, target: 1, since: 0 };
+    let steady = LayerState { layer: 1, target: 1, since: 0, start: oxsfud::sim::Start::Aim };
     let demote = step(steady, 0, false, 5_000, false, true);
     assert_eq!((demote.next.map(|n| (n.target, n.since)), demote.fwd, demote.pli), (Some((0, 5_000)), false, Pli::Here), "정:IMPL-SIM-SWITCH in-band demote when the current layer lags");
-    let paused = LayerState { layer: LAYER_PAUSE, target: 1, since: 0 };
+    let paused = LayerState { layer: LAYER_PAUSE, target: 1, since: 0, start: oxsfud::sim::Start::Aim };
     assert!(!step(paused, 0, false, 1, false, false).fwd, "정:IMPL-SIM-SWITCH pause drops");
 }
 

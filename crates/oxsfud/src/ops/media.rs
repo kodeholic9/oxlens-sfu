@@ -125,7 +125,7 @@ fn apply_changes(changes: &[Change]) {
                 }
             }
         }
-        crate::fwd::post_row(c.down.clone(), c.rev, c.new.is_some() && c.new != c.old);
+        crate::fwd::post_row(c.down.clone(), c.rev, crate::sim::row_reset(&c.old, &c.new));
         if let Some((tid, rid)) = &c.new {
             match c.class {
                 Class::Full => {

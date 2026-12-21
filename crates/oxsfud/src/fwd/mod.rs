@@ -108,7 +108,7 @@ impl DownRow {
             bytes: AtomicU64::new(0),
             last_at: AtomicU64::new(0),
             loaded_at: AtomicU64::new(0),
-            lstate: AtomicU64::new(crate::sim::LayerState { layer: LAYER_PAUSE, target: LAYER_TOP, since: 0 }.pack()),
+            lstate: AtomicU64::new(crate::sim::LayerState { layer: LAYER_PAUSE, target: LAYER_TOP, since: 0, start: crate::sim::Start::Aim }.pack()),
             cap: AtomicU8::new(LAYER_TOP),
             auto_cap: AtomicU8::new(LAYER_TOP),
             pending_pli_at: AtomicU64::new(0),
@@ -190,18 +190,18 @@ pub fn row_same(r: &DownRow, rev: u64) -> bool {
 pub struct RowCmd {
     pub row: Arc<DownRow>,
     pub rev: u64,
-    pub reset: bool,
+    pub reset: Option<crate::sim::Start>,
 }
 
-pub fn apply_row_cmd(row: &DownRow, rev: u64, reset: bool) -> bool {
+pub fn apply_row_cmd(row: &DownRow, rev: u64, reset: Option<crate::sim::Start>) -> bool {
     if rev <= row.applied.load(Ordering::Acquire) {
         return false;
     }
-    if reset && let Ok(mut rw) = row.rw.lock() {
+    if reset.is_some() && let Ok(mut rw) = row.rw.lock() {
         rw.src = None;
     }
-    if reset {
-        crate::sim::reset(row, common::clock::steady_ms());
+    if let Some(start) = reset {
+        crate::sim::reset(row, common::clock::steady_ms(), start);
     }
     row.src_track.store(None);
     row.applied.store(rev, Ordering::Release);
@@ -240,7 +240,7 @@ impl RowCmds {
     }
 }
 
-pub fn post_row(row: Arc<DownRow>, rev: u64, reset: bool) {
+pub fn post_row(row: Arc<DownRow>, rev: u64, reset: Option<crate::sim::Start>) {
     let Some(w) = media().and_then(|m| m.workers.get(row.conn.worker)) else {
         apply_row_cmd(&row, rev, reset);
         return;

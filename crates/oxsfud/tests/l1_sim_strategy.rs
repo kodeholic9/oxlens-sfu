@@ -144,7 +144,7 @@ fn row() -> oxsfud::fwd::DownRow {
     let tr = oxsfud::link::Transport::new(9, "s", "", oxsfud::link::Role::Both, 0, false);
     let r = oxsfud::fwd::DownRow::create(tr, "1".into(), oxsig::msg::Kind::Video, false, 1, None, Arc::new(AtomicU64::new(9)));
     r.since.store(1, Ordering::Release);
-    oxsfud::fwd::apply_row_cmd(&r, 1, true);
+    oxsfud::fwd::apply_row_cmd(&r, 1, Some(oxsfud::sim::Start::Aim));
     r
 }
 
@@ -158,7 +158,7 @@ fn a_reassign_clears_the_automatic_temporal_cap_and_the_temporal_state() {
     let _ = s.step(oxsfud::sim::temporal::Tl { tid: 0, sync: 1, pid: 100 }, true, 0);
     r.tsel.store(s.pack(), Ordering::Release);
     r.since.store(2, Ordering::Release);
-    assert!(oxsfud::fwd::apply_row_cmd(&r, 2, true));
+    assert!(oxsfud::fwd::apply_row_cmd(&r, 2, Some(oxsfud::sim::Start::Aim)));
     assert_eq!(r.t_auto.load(Ordering::Acquire), TL_TOP, "정:IMPL-SIM-SWITCH a reassigned row does not keep the old source's automatic temporal cap (Fable S5 H2)");
     assert_eq!(r.tsel.load(Ordering::Acquire), TemporalSel::default().pack(), "정:IMPL-SIM-SWITCH nor its temporal selection state");
 }
