@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-CFG-THREE-PLACES · 정:RULE-BUS-SHAPE · 정:RULE-BUS-KEYSPACE · 정:RULE-MESH-SHAPE · 정:RULE-CHAT-GATEWAY-MODULE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-OPS-REC-UNIT · 정:RULE-CHAT-EXT-SUB · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-HOOK-DIRECT · model: claude-opus-5-5
+// spec: v1.14 · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-CFG-THREE-PLACES · 정:RULE-BUS-SHAPE · 정:RULE-BUS-KEYSPACE · 정:RULE-MESH-SHAPE · 정:RULE-CHAT-GATEWAY-MODULE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-OPS-REC-UNIT · 정:RULE-CHAT-EXT-SUB · 정:RULE-HOOK-FACTS-SUB · 정:RULE-HOOK-WEBHOOK · 정:RULE-HOOK-DIRECT · 연:RULE-CHAT-FILE-SWITCH · model: claude-opus-5-5
 //! 시스템 파일 —키 전량 strict(모르는 키 = 기동 실패) · `[bus]` 는 oxmesh router 의 접속 좌표와 배포 이름공간 · `[chat] db` 값의 꼴이 채팅 저장소를 고른다(모르는 꼴 = 기동 실패 · 배너는 비밀번호를 가린다) · `[data]` 는 남아야 할 파일의 뿌리(녹음 유닛이 있으면 필수) · 계정 `subscribe`(꼴이 틀린 항목 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 · 채팅 없음 = 기동 실패) · 계정 `facts`(카탈로그 밖 이름 · 연동 허용 없는 계정 · 키 조각이 못 되는 계정 키 = 기동 실패) · `[[hook.webhooks]]`(url http · https · secret `whsec_` + base64 · 풀린 24 ~ 64 바이트 · 연동 허용 계정 key 하나에 하나) · `[hook] zenoh_*`(zenoh 입구 — `tls/` 꼴 · 인증서 · 키 · CA 넷이 함께 · `[chat]` 없이 선다) · `facts_bundle_max_bytes`.
 
 use serde::Deserialize;
@@ -32,6 +32,76 @@ pub struct System {
     pub chat: Option<ChatSection>,
     #[serde(default)]
     pub data: Option<DataSection>,
+    #[serde(default)]
+    pub file: Option<FileSection>,
+}
+
+pub const FILE_MAX_BYTES_DEFAULT: u64 = 104_857_600;
+pub const FILE_MAX_STREAMS_DEFAULT: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileDriver {
+    Local,
+    S3,
+}
+
+impl FileDriver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileDriver::Local => "local",
+            FileDriver::S3 => "s3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSection {
+    pub driver: FileDriver,
+    pub base: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_streams: Option<usize>,
+    #[serde(default)]
+    pub rec_keep_days: Option<u32>,
+}
+
+impl FileSection {
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes.unwrap_or(FILE_MAX_BYTES_DEFAULT)
+    }
+
+    pub fn max_streams(&self) -> usize {
+        self.max_streams.unwrap_or(FILE_MAX_STREAMS_DEFAULT)
+    }
+
+    pub fn rec_keep_days(&self) -> u32 {
+        self.rec_keep_days.unwrap_or(REC_KEEP_DAYS_DEFAULT)
+    }
+
+    pub fn validate(&self) -> Result<(), SystemError> {
+        if self.base.is_empty() {
+            return Err(SystemError("file.base 가 비었다".into()));
+        }
+        if self.driver == FileDriver::Local {
+            if !self.base.starts_with('/') {
+                return Err(SystemError(format!("file.base {:?} — local 은 절대 디렉터리", self.base)));
+            }
+            if self.endpoint.is_some() || self.region.is_some() {
+                return Err(SystemError("file.endpoint · file.region 은 s3 만 읽는다".into()));
+            }
+        }
+        if self.max_bytes == Some(0) || self.max_streams == Some(0) || self.rec_keep_days == Some(0) {
+            return Err(SystemError("file.max_bytes · max_streams · rec_keep_days 는 1 이상".into()));
+        }
+        Ok(())
+    }
 }
 
 pub const ROLE_SFU: &str = "sfu";
@@ -125,6 +195,8 @@ pub struct DataSection {
     pub rec_keep_days: Option<u32>,
     #[serde(default)]
     pub bot_keep_days: Option<u32>,
+    #[serde(default)]
+    pub file_base: Option<Vec<String>>,
 }
 
 impl DataSection {
@@ -618,6 +690,20 @@ impl System {
         {
             return Err(SystemError(format!("계정 {:?} — subscribe 가 있는데 [chat] 이 없다", k.key)));
         }
+        if let Some(f) = &self.file {
+            if self.chat.is_none() {
+                return Err(SystemError("[file] 이 있는데 [chat] 이 없다".into()));
+            }
+            f.validate()?;
+        }
+        if let Some(b) = self.data.as_ref().and_then(|d| d.file_base.as_ref())
+            && let Some(bad) = b.iter().find(|x| !(x.starts_with("http://") || x.starts_with("https://")))
+        {
+            return Err(SystemError(format!("data.file_base {bad:?} — http(s):// 주소")));
+        }
+        if self.unit.iter().any(|u| u.enabled && RoomUnit::of(&u.role) == Some(RoomUnit::Rec)) && self.file_base().is_empty() && self.file.is_none() {
+            return Err(SystemError("rec 유닛이 있는데 [data] file_base 도 [file] 도 없다 — 녹취를 올릴 곳이 없다".into()));
+        }
         if let Some(c) = &self.chat {
             let form = c.form().map_err(SystemError)?;
             match (c.db_pool, &form) {
@@ -668,6 +754,10 @@ impl System {
 
     pub fn rec_keep_days(&self) -> u32 {
         self.data.as_ref().map(|d| d.keep_days()).unwrap_or(REC_KEEP_DAYS_DEFAULT)
+    }
+
+    pub fn file_base(&self) -> Vec<String> {
+        self.data.as_ref().and_then(|d| d.file_base.clone()).unwrap_or_default()
     }
 
     pub fn bot_keep_days(&self) -> u32 {
@@ -776,6 +866,20 @@ impl System {
         v.push(("data.root".into(), self.data_root().unwrap_or("-").to_string()));
         v.push(("data.rec_keep_days".into(), self.rec_keep_days().to_string()));
         v.push(("data.bot_keep_days".into(), self.bot_keep_days().to_string()));
+        let fb = self.file_base();
+        v.push(("data.file_base".into(), if fb.is_empty() { "-".into() } else { fb.join(",") }));
+        match &self.file {
+            Some(f) => {
+                v.push(("file.driver".into(), f.driver.as_str().into()));
+                v.push(("file.base".into(), f.base.clone()));
+                v.push(("file.endpoint".into(), f.endpoint.clone().unwrap_or_else(|| "-".into())));
+                v.push(("file.region".into(), f.region.clone().unwrap_or_else(|| "-".into())));
+                v.push(("file.max_bytes".into(), f.max_bytes().to_string()));
+                v.push(("file.max_streams".into(), f.max_streams().to_string()));
+                v.push(("file.rec_keep_days".into(), f.rec_keep_days().to_string()));
+            }
+            None => v.push(("file".into(), "-".into())),
+        }
         v
     }
 }
@@ -813,7 +917,7 @@ mod tests {
             let k = key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default();
             format!("[[unit]]\nid = \"u-{role}\"\nkind = \"process\"\norder = 3\nrole = \"{role}\"\ncmd = [\"x\"]\n{k}")
         };
-        let data = "[data]\nroot = \"/d\"\n";
+        let data = "[data]\nroot = \"/d\"\nfile_base = [\"http://store-1:1974\"]\n";
         let ok = System::parse(&format!("{MIN}{}{}{data}", acct("[1]", true), unit("rec", Some("ox_k_rec")))).expect("정:IMPL-CFG-SYSTEM-FILE rec 유닛 칸 api_key = 녹음 계정");
         assert_eq!(ok.rec_account().map(|a| (a.key.as_str(), a.secret.as_str())), Some(("ox_k_rec", "rec-secret")), "정:IMPL-OPS-REC-UNIT 신원 — 유닛은 같은 파일의 계정 목록에서 그 key 의 secret 을 찾는다");
         assert!(ok.banner_fields().iter().any(|(k, v)| k == "unit[0].api_key" && v == "ox_k_rec"), "정:RULE-CFG-THREE-PLACES 배너 전량 — unit[i].api_key");
@@ -860,16 +964,45 @@ mod tests {
     fn rec_unit_needs_data_root_and_process() {
         let rec = "[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"oxtapd\"]\napi_key = \"ox_k_rec\"\n";
         assert!(System::parse(&format!("{MIN}{rec}")).is_err());
-        let s = System::parse(&format!("{MIN}{rec}[data]\nroot = \"/d\"\n")).unwrap();
+        let s = System::parse(&format!("{MIN}{rec}[data]\nroot = \"/d\"\nfile_base = [\"http://s:1\"]\n")).unwrap();
         assert_eq!((s.data_root(), s.rec_keep_days()), (Some("/d"), 30));
         assert!(s.banner_fields().iter().any(|(k, v)| k == "data.root" && v == "/d"));
-        let k = System::parse(&format!("{MIN}{rec}[data]\nroot = \"/d\"\nrec_keep_days = 7\n")).unwrap();
+        let k = System::parse(&format!("{MIN}{rec}[data]\nroot = \"/d\"\nrec_keep_days = 7\nfile_base = [\"http://s:1\"]\n")).unwrap();
         assert_eq!(k.rec_keep_days(), 7);
         let inproc = rec.replace("kind = \"process\"", "kind = \"inproc\"");
         assert!(System::parse(&format!("{MIN}{inproc}[data]\nroot = \"/d\"\n")).is_err());
         assert!(System::parse(&format!("{MIN}[data]\nroots = \"/d\"\n")).is_err());
         let m = System::parse(MIN).unwrap();
         assert!(m.banner_fields().iter().any(|(k, v)| k == "data.root" && v == "-"));
+    }
+
+    #[test]
+    fn file_section_boots_and_fails() {
+        let chat = "[chat]\ndb = \"memory:\"\n";
+        let ok = System::parse(&format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/mnt/files\"\n")).expect("정:IMPL-CFG-SYSTEM-FILE [file] local");
+        let f = ok.file.as_ref().expect("file");
+        assert_eq!((f.max_bytes(), f.max_streams(), f.rec_keep_days()), (104_857_600, 64, 30), "정:IMPL-CFG-SYSTEM-FILE [file] 기본값 — max_bytes 104857600 · max_streams 64 · rec_keep_days 30");
+        for k in ["file.driver", "file.base", "file.endpoint", "file.region", "file.max_bytes", "file.max_streams", "file.rec_keep_days", "data.file_base"] {
+            assert!(ok.banner_fields().iter().any(|(n, _)| n == k), "정:RULE-CFG-THREE-PLACES 배너 전량 — {k}");
+        }
+        assert!(System::parse(&format!("{MIN}{chat}[file]\ndriver = \"s3\"\nbase = \"bucket/p\"\nendpoint = \"http://minio:9000\"\nregion = \"ap-northeast-2\"\n")).is_ok(), "s3 는 endpoint · region 을 읽는다");
+        let rec = "[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"oxtapd\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\n";
+        assert!(System::parse(&format!("{MIN}{rec}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\n")).is_ok(), "rec 유닛 · file_base 없음 · 이 node 에 [file] — 제 hub 에 올린다");
+        for (why, text) in [
+            ("[file] 이 있는데 [chat] 이 없음", format!("{MIN}[file]\ndriver = \"local\"\nbase = \"/f\"\n")),
+            ("driver 가 local · s3 밖", format!("{MIN}{chat}[file]\ndriver = \"gcs\"\nbase = \"/f\"\n")),
+            ("local 인데 base 가 절대 경로가 아님", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"files\"\n")),
+            ("local 인데 endpoint", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nendpoint = \"http://x\"\n")),
+            ("local 인데 region", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nregion = \"r\"\n")),
+            ("max_bytes 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_bytes = 0\n")),
+            ("max_streams 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_streams = 0\n")),
+            ("rec_keep_days 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nrec_keep_days = 0\n")),
+            ("모르는 키", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nsize = 1\n")),
+            ("rec 유닛 · file_base 없음 · [file] 없음", format!("{MIN}{rec}")),
+            ("file_base 가 http(s) 아님", format!("{MIN}{rec}file_base = [\"store-1:1974\"]\n")),
+        ] {
+            assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 파일 기능의 기동 실패 — {why}");
+        }
     }
 
     #[test]

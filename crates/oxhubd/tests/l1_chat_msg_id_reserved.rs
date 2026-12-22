@@ -28,7 +28,11 @@ async fn a_member_cannot_squat_the_talk_update_ids() {
     }
     let end = Report::End { talk_id: talk_id.clone(), state: TalkState::Ok, reason: None, duration_ms: 900 };
     assert!(chat.store.talk(&end, Some(2_000)).is_ok(), "the end update lands");
-    let rec = Report::Rec { talk_id: talk_id.clone(), path: format!("rec/R/{talk_id}.ogg"), size: 10, mime: "audio/ogg".into(), duration_ms: 900 };
+    let fid = oxhubd::chat::store::new_file_id();
+    let row = oxhubd::chat::store::FileRow { id: fid.clone(), space_id: "R".into(), uploader: "rec-n1-R".into(), origin: oxhubd::chat::store::Origin::Rec, name: "a.ogg".into(), mime: "audio/ogg".into(), size: 10, state: oxhubd::chat::store::FileState::Created, w: None, h: None, thumb: false, msg_id: None, created_t: 1, expires_at: u64::MAX / 4 };
+    chat.store.file_create(&row, false).expect("rec file");
+    chat.store.file_done(&fid, 10, (None, None, false), 2).expect("done");
+    let rec = Report::Rec { talk_id: talk_id.clone(), path: format!("files/{fid}"), size: 10, mime: "audio/ogg".into(), duration_ms: 900 };
     assert!(chat.store.talk(&rec, Some(2_100)).is_ok(), "the rec update lands");
     let page = chat.store.history("alice", "R", Dir::Latest, 50).expect("history");
     let ups: Vec<_> = page.relations.iter().filter(|m| m.kind == Some(ChatKind::TalkUpdate)).collect();

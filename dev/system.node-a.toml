@@ -107,6 +107,10 @@ namespace = "oxdev"
 [chat]
 db = "sqlite:/tmp/oxlens/chat.db"
 
+[file]
+driver = "local"
+base = "/tmp/oxlens/files"
+
 [hook]
 zenoh_listen = "tls/127.0.0.1:7547"
 zenoh_cert = "dev/pki/hub.pem"

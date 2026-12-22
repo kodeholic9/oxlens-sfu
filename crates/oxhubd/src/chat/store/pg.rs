@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-CHAT-STORE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-ORDER · 연:RULE-CHAT-REF-CHECK · 연:RULE-CHAT-UNDELIVERED · model: claude-opus-5-5
+// spec: v1.14 · 정:IMPL-CHAT-STORE-FORMS · 정:IMPL-CHAT-STORE · 정:IMPL-CHAT-MEMBERSHIP · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-ORDER · 연:RULE-CHAT-REF-CHECK · 연:RULE-CHAT-UNDELIVERED · 정:IMPL-CHAT-FILE-STORE · 정:IMPL-CHAT-FILE-SWEEP · 연:RULE-CHAT-FILE-MSG · model: claude-opus-5-5
 //! 채팅 저장소 PostgreSQL 꼴 — 연결 풀(`[chat] db_pool`)에서 요청마다 연결 하나 · 저장소가 쥔 런타임에서 돌고 부르는 쪽은 결과만 기다린다 · 원본 행은 `SELECT … FOR UPDATE` · `msg_id` 는 유일 제약 + `INSERT … ON CONFLICT`(먼저 찾아본 것은 이미 있는 행에만 쓴다) · 멤버 변경은 공간 행 잠금으로 줄 선다 · 문자열 키는 `COLLATE "C"`(바이트 차례 — 커서 비교가 SQLite 꼴과 같다) · 잠금 기다림 상한 · 진단 줄은 부른 쪽 스레드에서 남긴다 · 비밀번호는 `PGPASSWORD` · `~/.pgpass`(`PGPASSFILE`) · 기동 때 advisory 잠금 아래 표를 만든다 · 3rd 계정 몫 펜딩은 미전송 기록과 같은 트랜잭션.
 
 use std::future::Future;
@@ -20,7 +20,7 @@ use tokio_postgres::{Config, NoTls, Row};
 use common::talk::Report;
 
 use super::{
-    Ack, COLS, ExtRow, Lane, ext_keys, Cursor, Dir, Interval, Outgoing, Page, RELATION_KINDS, Roster, Sent, VISIBLE, again, fold_relations, fresh, member_msg, n, now_or, probe_of, ref_ok, since_floor, talk_merged, rec_space, talk_missing, talk_msg,
+    Ack, COLS, ExtRow, Lane, ext_keys, Cursor, Dir, Interval, Outgoing, Page, RELATION_KINDS, Roster, Sent, VISIBLE, again, fold_relations, fresh, member_msg, n, now_or, probe_of, ref_ok, since_floor, talk_merged, rec_file_id, talk_missing, talk_msg, Binder, FileRow, FileState, Origin, FILE_COLS, bind_refused, access_of, Access, Sweep, UNBOUND_MS,
     talk_started, talk_update_ok, u, within,
 };
 
@@ -85,6 +85,27 @@ CREATE TABLE IF NOT EXISTS ext_pending (
 );
 CREATE INDEX IF NOT EXISTS ext_pending_key_t ON ext_pending (key, t, msg_id);
 CREATE INDEX IF NOT EXISTS ext_pending_t ON ext_pending (t);
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS file TEXT;
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT COLLATE "C" PRIMARY KEY,
+  space_id TEXT COLLATE "C" NOT NULL,
+  uploader TEXT COLLATE "C" NOT NULL,
+  origin TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size BIGINT NOT NULL,
+  state TEXT NOT NULL,
+  w BIGINT,
+  h BIGINT,
+  thumb BOOLEAN NOT NULL DEFAULT FALSE,
+  msg_id TEXT COLLATE "C",
+  created_t BIGINT NOT NULL,
+  done_t BIGINT,
+  bound_t BIGINT,
+  expires_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_msg ON files (msg_id);
+CREATE INDEX IF NOT EXISTS files_state ON files (state, expires_at);
 "#;
 
 const SEEN_JOINED: &str =
@@ -176,6 +197,7 @@ fn msg_of(r: &Row) -> Result<ChatMessage, tokio_postgres::Error> {
     let keys: Option<String> = r.try_get(8)?;
     let ext: Option<String> = r.try_get(9)?;
     let talk: Option<String> = r.try_get(10)?;
+    let file: Option<String> = r.try_get(11)?;
     Ok(ChatMessage {
         msg_id: r.try_get(0)?,
         space_id: r.try_get(1)?,
@@ -188,7 +210,64 @@ fn msg_of(r: &Row) -> Result<ChatMessage, tokio_postgres::Error> {
         ext: ext.and_then(|e| serde_json::from_str(&e).ok()),
         target: r.try_get(6)?,
         talk: talk.and_then(|x| serde_json::from_str(&x).ok()),
+        file: file.and_then(|x| serde_json::from_str(&x).ok()),
     })
+}
+
+fn file_of(r: &Row) -> Result<FileRow, tokio_postgres::Error> {
+    Ok(FileRow {
+        id: r.try_get(0)?,
+        space_id: r.try_get(1)?,
+        uploader: r.try_get(2)?,
+        origin: Origin::parse(&r.try_get::<_, String>(3)?),
+        name: r.try_get(4)?,
+        mime: r.try_get(5)?,
+        size: u(r.try_get(6)?),
+        state: FileState::parse(&r.try_get::<_, String>(7)?),
+        w: r.try_get::<_, Option<i64>>(8)?.and_then(|v| u32::try_from(v).ok()),
+        h: r.try_get::<_, Option<i64>>(9)?.and_then(|v| u32::try_from(v).ok()),
+        thumb: r.try_get(10)?,
+        msg_id: r.try_get(11)?,
+        created_t: u(r.try_get(12)?),
+        expires_at: u(r.try_get(13)?),
+    })
+}
+
+async fn file_one(c: &impl GenericClient, id: &str) -> Result<Option<FileRow>, Code> {
+    let sql = format!("SELECT {FILE_COLS} FROM files WHERE id = $1");
+    let r = one(c, &sql, &[&id]).await?;
+    r.map(|r| pg(file_of(&r))).transpose()
+}
+
+async fn bind(c: &impl GenericClient, id: &str, space: &str, msg_id: &str, who: Binder<'_>, t: u64) -> Result<(), Code> {
+    let tn = n(t);
+    let changed = match who {
+        Binder::Attach(user) => {
+            exec(
+                c,
+                "UPDATE files SET msg_id = $3, bound_t = $4 WHERE id = $1 AND msg_id IS NULL AND state = 'done' AND space_id = $2 AND uploader = $5 AND origin = 'attach'",
+                &[&id, &space, &msg_id, &tn, &user],
+            )
+            .await?
+        }
+        Binder::Rec => match file_one(c, id).await? {
+            Some(r) if r.state == FileState::Done && r.space_id == space && r.origin == Origin::Rec => {
+                if r.msg_id.is_some() {
+                    return Ok(());
+                }
+                exec(c, "UPDATE files SET msg_id = $2, bound_t = $3 WHERE id = $1 AND msg_id IS NULL", &[&id, &msg_id, &tn]).await?
+            }
+            _ => return Err(Code::InvalidPayload),
+        },
+    };
+    if changed == 1 {
+        return Ok(());
+    }
+    let state = match one(c, "SELECT state FROM files WHERE id = $1", &[&id]).await? {
+        Some(r) => Some(get::<String>(&r, 0)?),
+        None => None,
+    };
+    Err(bind_refused(state))
 }
 
 #[track_caller]
@@ -225,11 +304,12 @@ async fn insert_msg(c: &impl GenericClient, m: &ChatMessage) -> Result<bool, Cod
     let ext = m.ext.as_ref().map(|e| e.to_string());
     let kind = m.kind.map(|k| k.as_str());
     let talk = m.talk.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default());
+    let file = m.file.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default());
     let t = n(m.t);
     let made = exec(
         c,
-        "INSERT INTO messages (msg_id, space_id, user_id, t, content, kind, target, ref_id, keys, ext, talk) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (msg_id) DO NOTHING",
-        &[&m.msg_id, &m.space_id, &m.user_id, &t, &m.content, &kind, &m.target, &m.r#ref, &keys, &ext, &talk],
+        "INSERT INTO messages (msg_id, space_id, user_id, t, content, kind, target, ref_id, keys, ext, talk, file) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (msg_id) DO NOTHING",
+        &[&m.msg_id, &m.space_id, &m.user_id, &t, &m.content, &kind, &m.target, &m.r#ref, &keys, &ext, &talk, &file],
     )
     .await?;
     Ok(made == 1)
@@ -272,8 +352,10 @@ async fn ext_record(c: &impl GenericClient, subs: &ExtSubs, m: &ChatMessage, ori
     Ok(keys)
 }
 
-async fn erase(c: &impl GenericClient, orig: &str) -> Result<(), Code> {
-    exec(c, "UPDATE messages SET content = '', ext = NULL, deleted = TRUE WHERE msg_id = $1", &[&orig]).await?;
+async fn erase(c: &impl GenericClient, orig: &str, t: u64) -> Result<(), Code> {
+    let tn = n(t);
+    exec(c, "UPDATE messages SET content = '', ext = NULL, file = NULL, deleted = TRUE WHERE msg_id = $1", &[&orig]).await?;
+    exec(c, "UPDATE files SET state = 'deleted', expires_at = $2 WHERE msg_id = $1 AND state <> 'deleted'", &[&orig, &tn]).await?;
     exec(c, "UPDATE messages SET content = '', ext = NULL WHERE ref_id = $1 AND kind = 'edit'", &[&orig]).await?;
     exec(c, "UPDATE messages SET keys = '[]' WHERE ref_id = $1 AND kind = 'react'", &[&orig]).await?;
     Ok(())
@@ -520,7 +602,10 @@ impl Pg {
                 let Some(m) = stored(&tx, &msg_id).await? else { return Err(Code::InternalError) };
                 return judged(&tx, m, &space, &user, &out).await;
             }
-            if out.kind.is_none() {
+            if let Some(f) = out.file.as_ref().filter(|_| out.kind == Some(ChatKind::File)) {
+                bind(&tx, &f.id, &space, &msg_id, Binder::Attach(&user), t).await?;
+            }
+            if ChatKind::counted(out.kind) {
                 exec(&tx, "UPDATE spaces SET last_t = GREATEST(COALESCE(last_t, $2), $2), total = total + 1 WHERE space_id = $1", &[&space, &tn]).await?;
                 exec(
                     &tx,
@@ -534,7 +619,7 @@ impl Pg {
             if out.kind == Some(ChatKind::Delete)
                 && let Some(r) = out.r#ref.as_deref()
             {
-                erase(&tx, r).await?;
+                erase(&tx, r, t).await?;
             }
             record(&tx, &msg, &user).await?;
             let ext = ext_record(&tx, &subs, &msg, orig_kind.as_deref()).await?;
@@ -582,14 +667,21 @@ impl Pg {
             let lock = format!("SELECT {COLS} FROM messages x WHERE x.msg_id = $1 FOR UPDATE");
             let talk_id = r.talk_id().to_string();
             let Some(row) = one(&tx, &lock, &[&talk_id]).await? else {
-                let gone = match rec_space(&r) {
-                    Some(s) => one(&tx, "SELECT 1 FROM spaces WHERE space_id = $1", &[&s]).await?.is_none(),
+                let gone = match rec_file_id(&r) {
+                    Some(id) => match file_one(&tx, id).await? {
+                        Some(f) => one(&tx, "SELECT 1 FROM spaces WHERE space_id = $1", &[&f.space_id]).await?.is_none(),
+                        None => false,
+                    },
                     None => false,
                 };
                 return Err(talk_missing(&r, gone));
             };
             let orig = pg(msg_of(&row))?;
             talk_update_ok(&orig, &r)?;
+            let t = now_or(at);
+            if let Some(id) = rec_file_id(&r) {
+                bind(&tx, id, &orig.space_id, &orig.msg_id, Binder::Rec, t).await?;
+            }
             if let Some(m) = stored(&tx, &id).await? {
                 return Ok(Sent::Again { msg: m });
             }
@@ -603,7 +695,6 @@ impl Pg {
                 None => None,
             };
             let Some(prev) = last.and_then(|m| m.talk).or(orig.talk.clone()) else { return Err(Code::InternalError) };
-            let t = now_or(at);
             let tn = n(t);
             let msg = talk_msg(&orig.space_id, &id, &orig.user_id, t, ChatKind::TalkUpdate, Some(&orig.msg_id), talk_merged(prev, &r));
             if !insert_msg(&tx, &msg).await? {
@@ -632,10 +723,107 @@ impl Pg {
             );
             let Some(row) = one(&c, &sql, &[&space, &user, &talk_id]).await? else { return Err(Code::InternalError) };
             match (get::<bool>(&row, 1)?, get::<bool>(&row, 0)?) {
-                (false, _) => Err(Code::RecNotFound),
+                (false, _) => Err(Code::FileNotFound),
                 (true, false) => Err(Code::NotSpaceMember),
                 (true, true) => Ok(()),
             }
+        })
+    }
+
+    pub(super) fn file_create(&self, row: FileRow, check_member: bool) -> Result<(), Code> {
+        let conn = self.conn();
+        self.call(async move {
+            let mut c = conn.await?;
+            let tx = pg(c.transaction().await)?;
+            if !space_exists(&tx, &row.space_id).await? {
+                return Err(Code::SpaceNotFound);
+            }
+            if check_member && !open_member(&tx, &row.space_id, &row.uploader).await? {
+                return Err(Code::NotSpaceMember);
+            }
+            let (size, ct, ex) = (n(row.size), n(row.created_t), n(row.expires_at));
+            exec(
+                &tx,
+                "INSERT INTO files (id, space_id, uploader, origin, name, mime, size, state, thumb, created_t, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 'created', FALSE, $8, $9)",
+                &[&row.id, &row.space_id, &row.uploader, &row.origin.as_str(), &row.name, &row.mime, &size, &ct, &ex],
+            )
+            .await?;
+            pg(tx.commit().await)
+        })
+    }
+
+    pub(super) fn file_row(&self, id: &str) -> Result<Option<FileRow>, Code> {
+        let (conn, id) = (self.conn(), id.to_string());
+        self.call(async move {
+            let c = conn.await?;
+            file_one(&c, &id).await
+        })
+    }
+
+    pub(super) fn file_done(&self, id: &str, size: u64, shape: (Option<u32>, Option<u32>, bool), t: u64) -> Result<FileRow, Code> {
+        let (conn, id) = (self.conn(), id.to_string());
+        let (w, h, thumb) = (shape.0.map(i64::from), shape.1.map(i64::from), shape.2);
+        let (sz, tn, ex) = (n(size), n(t), n(t.saturating_add(UNBOUND_MS)));
+        self.call(async move {
+            let c = conn.await?;
+            exec(
+                &c,
+                "UPDATE files SET state = 'done', size = $2, w = $3, h = $4, thumb = $5, done_t = $6, expires_at = $7 WHERE id = $1 AND state = 'created'",
+                &[&id, &sz, &w, &h, &thumb, &tn, &ex],
+            )
+            .await?;
+            file_one(&c, &id).await?.filter(|r| r.state == FileState::Done).ok_or(Code::FileNotFound)
+        })
+    }
+
+    pub(super) fn file_access(&self, user: &str, id: &str) -> Result<FileRow, Code> {
+        let (conn, user, id) = (self.conn(), user.to_string(), id.to_string());
+        self.call(async move {
+            let c = conn.await?;
+            let row = match access_of(file_one(&c, &id).await?, &user) {
+                Access::Mine(r) => return Ok(*r),
+                Access::Missing => return Err(Code::FileNotFound),
+                Access::Other(r) => *r,
+            };
+            let Some(msg) = row.msg_id.clone() else { return Err(Code::NotSpaceMember) };
+            let Some(v) = one(&c, "SELECT vis FROM members WHERE space_id = $1 AND user_id = $2 AND leave_t IS NULL LIMIT 1", &[&row.space_id, &user]).await? else {
+                return Err(Code::NotSpaceMember);
+            };
+            let vis: String = get(&v, 0)?;
+            let seen = if vis == Visibility::Joined.as_str() { SEEN_JOINED } else { SEEN_ALL };
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM messages x WHERE x.msg_id = $3 AND x.space_id = $1{seen})");
+            let Some(r) = one(&c, &sql, &[&row.space_id, &user, &msg]).await? else { return Err(Code::InternalError) };
+            if get::<bool>(&r, 0)? { Ok(row) } else { Err(Code::NotSpaceMember) }
+        })
+    }
+
+    pub(super) fn file_mark(&self, sw: Sweep) -> Result<usize, Code> {
+        let conn = self.conn();
+        let (now, unbound, keep) = (n(sw.now), n(sw.now.saturating_sub(sw.unbound_ms)), n(sw.now.saturating_sub(sw.rec_keep_ms)));
+        self.call(async move {
+            let c = conn.await?;
+            let a = exec(&c, "UPDATE files SET state = 'deleted', expires_at = $1 WHERE state = 'created' AND expires_at <= $1", &[&now]).await?;
+            let b = exec(&c, "UPDATE files SET state = 'deleted', expires_at = $1 WHERE state = 'done' AND msg_id IS NULL AND done_t <= $2", &[&now, &unbound]).await?;
+            let r = exec(&c, "UPDATE files SET state = 'deleted', expires_at = $1 WHERE state = 'done' AND origin = 'rec' AND msg_id IS NOT NULL AND bound_t <= $2", &[&now, &keep]).await?;
+            Ok(usize::try_from(a + b + r).unwrap_or(usize::MAX))
+        })
+    }
+
+    pub(super) fn file_gone(&self, limit: usize) -> Result<Vec<String>, Code> {
+        let conn = self.conn();
+        let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(async move {
+            let c = conn.await?;
+            let rows = all(&c, "SELECT id FROM files WHERE state = 'deleted' ORDER BY expires_at, id LIMIT $1", &[&lim]).await?;
+            rows.iter().map(|r| get::<String>(r, 0)).collect()
+        })
+    }
+
+    pub(super) fn file_forget(&self, id: &str) -> Result<bool, Code> {
+        let (conn, id) = (self.conn(), id.to_string());
+        self.call(async move {
+            let c = conn.await?;
+            exec(&c, "DELETE FROM files WHERE id = $1 AND state = 'deleted'", &[&id]).await.map(|n| n == 1)
         })
     }
 
@@ -844,7 +1032,7 @@ impl Pg {
                  WHERE e.key = $1 AND (e.t, e.msg_id) > ($2, $3) AND e.t < $4 ORDER BY e.t, e.msg_id LIMIT $5"
             );
             let rows = all(&c, &sql, &[&key, &at, &aid, &cap, &lim]).await?;
-            rows.iter().map(|r| Ok((pg(msg_of(r))?, u32::try_from(get::<i32>(r, 11)?).unwrap_or(0)))).collect()
+            rows.iter().map(|r| Ok((pg(msg_of(r))?, u32::try_from(get::<i32>(r, 12)?).unwrap_or(0)))).collect()
         })
     }
 

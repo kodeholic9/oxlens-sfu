@@ -1255,7 +1255,7 @@ mod lane {
     }
 
     pub fn msg(i: usize, t: u64, content: &str) -> ChatMessage {
-        ChatMessage { space_id: "S".into(), msg_id: super::id(i), user_id: "a".into(), t, content: content.into(), kind: None, r#ref: None, keys: None, ext: None, target: None, talk: None }
+        ChatMessage { space_id: "S".into(), msg_id: super::id(i), user_id: "a".into(), t, content: content.into(), kind: None, r#ref: None, keys: None, ext: None, target: None, talk: None, file: None }
     }
 }
 
@@ -1464,6 +1464,19 @@ fn talk_end(id: &str, state: TalkState, reason: Option<u8>, d: u64) -> Report {
     Report::End { talk_id: id.into(), state, reason, duration_ms: d }
 }
 
+fn up_file(s: &Store, space: &str, origin: oxhubd::chat::store::Origin, uploader: &str) -> String {
+    use oxhubd::chat::store::{FileRow, FileState, new_file_id};
+    let id = new_file_id();
+    let row = FileRow { id: id.clone(), space_id: space.into(), uploader: uploader.into(), origin, name: "a.ogg".into(), mime: "audio/ogg".into(), size: 3, state: FileState::Created, w: None, h: None, thumb: false, msg_id: None, created_t: 1, expires_at: u64::MAX / 4 };
+    s.file_create(&row, false).expect("file row");
+    s.file_done(&id, 3, (None, None, false), 2).expect("done");
+    id
+}
+
+fn rec_file(s: &Store, space: &str) -> String {
+    format!("files/{}", up_file(s, space, oxhubd::chat::store::Origin::Rec, "rec-n1-r"))
+}
+
 fn talk_rec(id: &str, path: &str) -> Report {
     Report::Rec { talk_id: id.into(), path: path.into(), size: 123, mime: "audio/ogg".into(), duration_ms: 900 }
 }
@@ -1516,7 +1529,7 @@ all_forms!(a_talk_update_carries_the_whole_state |db| {
     join(&s, "S", "a", 1);
     let id = talk_id(10);
     sent_msg(s.talk(&talk_start(&id, "S", "a"), Some(2_000)));
-    let path = format!("rec/S/S-{id}-a.ogg");
+    let path = rec_file(&s, "S");
     let (fresh, r) = sent_msg(s.talk(&talk_rec(&id, &path), Some(2_500)));
     assert!(fresh, "a recording that closes before the end still updates");
     assert_eq!((r.kind, r.r#ref.as_deref(), r.user_id.as_str()), (Some(ChatKind::TalkUpdate), Some(id.as_str()), "a"));
@@ -1539,12 +1552,20 @@ all_forms!(a_talk_update_carries_the_whole_state |db| {
     assert_eq!(ups[0].msg_id, e.msg_id, "the last by (t, msg_id)");
     assert_eq!(s.talk(&talk_end(&talk_id(11), TalkState::Ok, None, 1), None), Err(Code::InternalError), "정:IMPL-CHAT-TALK 2 — no talk yet is a passing failure (5003 · not permanent)");
     assert_eq!(common::talk::judge(Some(&common::envelope::Reply::fail(Code::InternalError).encode())), None, "정:IMPL-FLR-TALK-REPORT 4 — the caller sends it again");
-    assert_eq!(s.talk(&talk_rec(&talk_id(13), "rec/S/x.ogg"), None), Err(Code::InternalError), "정:IMPL-CHAT-TALK 2 — a rec before its start, space there = passing failure");
-    assert_eq!(s.talk(&talk_rec(&talk_id(14), "rec/NOPE/x.ogg"), None), Err(Code::SpaceNotFound), "정:IMPL-CHAT-TALK 2 — a rec with no record and no space is refused for good (3012 · the unit does not send again)");
+    let early = rec_file(&s, "S");
+    assert_eq!(s.talk(&talk_rec(&talk_id(13), &early), None), Err(Code::InternalError), "정:IMPL-CHAT-TALK 2 — a rec before its start, space there = passing failure");
+    assert_eq!(s.file_create(&oxhubd::chat::store::FileRow { space_id: "NOPE".into(), ..s.file_row(early.trim_start_matches("files/")).expect("row").expect("there") }, false), Err(Code::SpaceNotFound), "연:RULE-CHAT-FILE-UPLOAD — no space, no file (the unit stops at the upload)");
     let other = talk_id(12);
     sent_msg(s.talk(&talk_start(&other, "S", "a"), Some(2_000)));
-    assert_eq!(s.talk(&talk_rec(&other, "rec/T/x.ogg"), None), Err(Code::InvalidPayload), "정:IMPL-CHAT-TALK 2 — a path outside rec/{{space}}/ is refused");
-    assert_eq!(s.talk(&talk_rec(&other, "rec/S/../x.ogg"), None), Err(Code::InvalidPayload));
+    s.create_space("T", None).expect("space T");
+    let elsewhere = rec_file(&s, "T");
+    assert_eq!(s.talk(&talk_rec(&other, &elsewhere), None), Err(Code::InvalidPayload), "정:IMPL-CHAT-TALK 2 — a file of another space is refused");
+    let attach = format!("files/{}", up_file(&s, "S", oxhubd::chat::store::Origin::Attach, "a"));
+    assert_eq!(s.talk(&talk_rec(&other, &attach), None), Err(Code::InvalidPayload), "정:IMPL-CHAT-TALK 2 — only a recording participant's file is a recording");
+    assert_eq!(s.talk(&talk_rec(&other, "rec/S/x.ogg"), None), Err(Code::InvalidPayload), "정:IMPL-CHAT-TALK 2 — the old rec/ path is no longer a recording path");
+    assert_eq!(s.talk(&talk_rec(&other, "files/../x"), None), Err(Code::InvalidPayload));
+    let bound = s.file_row(path.trim_start_matches("files/")).expect("row").expect("there");
+    assert_eq!(bound.msg_id.as_deref(), Some(id.as_str()), "정:IMPL-CHAT-FILE-STORE — the recording is bound to its talk record");
     let r2 = Report::Regrant { talk_id: id.clone(), deadline: 99_000 };
     let (_, g) = sent_msg(s.talk(&r2, Some(3_500)));
     assert_eq!(g.talk.expect("info").deadline, 99_000, "a regrant moves the deadline");
@@ -1575,7 +1596,7 @@ all_forms!(a_recording_is_seen_like_the_history |db| {
     assert_eq!(s.rec_seen("a", "S", &id), Ok(()), "연:RULE-CHAT-REC-FILE — a member who could see the talk");
     assert_eq!(s.rec_seen("late", "S", &id), Err(Code::NotSpaceMember), "joined visibility — a talk before the join is not seen");
     assert_eq!(s.rec_seen("x", "S", &id), Err(Code::NotSpaceMember), "not a member");
-    assert_eq!(s.rec_seen("a", "S", &talk_id(41)), Err(Code::RecNotFound), "no such talk");
+    assert_eq!(s.rec_seen("a", "S", &talk_id(41)), Err(Code::FileNotFound), "no such talk");
 });
 
 all_forms!(end_and_rec_racing_on_one_talk_keep_both |db| {
@@ -1592,7 +1613,7 @@ all_forms!(end_and_rec_racing_on_one_talk_keep_both |db| {
                 st.talk(&r, None)
             })
         };
-        let path = format!("rec/S/S-{id}-u.ogg");
+        let path = rec_file(&a, "S");
         let h1 = go(s1.clone(), gate.clone(), talk_end(&id, TalkState::Ok, None, 900));
         let h2 = go(s2.clone(), gate.clone(), talk_rec(&id, &path));
         let (r1, r2) = (h1.join().expect("end"), h2.join().expect("rec"));
@@ -1793,4 +1814,167 @@ all_forms!(a_member_change_moves_the_space_last_t |db| {
     assert_eq!(s.list("a").expect("list")[0].last_t, Some(3000), "정:IMPL-CHAT-MEMBERSHIP — a join after the post moves last_t to it");
     s.leave("S", "b", None, Some(4000)).expect("leave");
     assert_eq!(s.list("a").expect("list")[0].last_t, Some(4000), "정:IMPL-CHAT-MEMBERSHIP — a leave moves it too");
+});
+
+fn attach(file_id: &str, content: &str) -> Outgoing {
+    let f = oxsig::msg::FileRef { id: file_id.into(), name: "a.png".into(), size: 3, mime: "image/png".into(), w: None, h: None, duration_ms: None, thumb: Some(false) };
+    Outgoing { kind: Some(ChatKind::File), content: content.into(), file: Some(f), ..Outgoing::default() }
+}
+
+fn made(s: &Store, space: &str, uploader: &str) -> String {
+    up_file(s, space, oxhubd::chat::store::Origin::Attach, uploader)
+}
+
+all_forms!(an_attachment_binds_its_file_once |db| {
+    use oxhubd::chat::store::{FileRow, FileState, Origin, new_file_id};
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1);
+    join(&s, "S", "b", 1);
+    s.create_space("T", None).expect("space T");
+    join(&s, "T", "a", 1);
+    let f = made(&s, "S", "a");
+    let m = fresh_t(s.post("a", "S", &id(1), &attach(&f, "a.png"), Some(1_000)));
+    assert_eq!(s.file_row(&f).expect("row").expect("there").msg_id.as_deref(), Some(id(1).as_str()), "CP-OP-MESSAGE 연:RULE-CHAT-FILE-MSG — the file is bound to the message in the same store");
+    assert_eq!(s.list("b").expect("list")[0].total, 1, "연:RULE-CHAT-UNREAD — an attachment counts");
+    assert_eq!(s.list("a").expect("list")[0].read, 1, "the sender has read up to its own attachment");
+    let page = s.history("b", "S", Dir::Latest, 60).expect("history");
+    assert!(page.messages.iter().any(|x| x.msg_id == id(1) && x.kind == Some(ChatKind::File) && x.file.as_ref().is_some_and(|r| r.id == f)), "연:RULE-CHAT-HISTORY-PAGE — an attachment is a visible message");
+    assert!(m > 0);
+    assert_eq!(s.post("a", "S", &id(2), &attach(&f, "again"), None), Err(Code::InvalidPayload), "S-sym-IMPL-CHAT-FILE-STORE-1 — one file, one message");
+    assert_eq!(s.post("a", "S", &id(3), &attach(&new_file_id(), "x"), None), Err(Code::FileNotFound), "CP-CODE-FILE-NOT-FOUND① — an unknown file id is 3019");
+    let other = made(&s, "S", "b");
+    assert_eq!(s.post("a", "S", &id(4), &attach(&other, "x"), None), Err(Code::InvalidPayload), "연:RULE-CHAT-FILE-MSG — someone else's file is 1002");
+    let there = made(&s, "T", "a");
+    assert_eq!(s.post("a", "S", &id(5), &attach(&there, "x"), None), Err(Code::InvalidPayload), "a file of another space is 1002");
+    let open_row = FileRow { id: new_file_id(), space_id: "S".into(), uploader: "a".into(), origin: Origin::Attach, name: "n".into(), mime: "m".into(), size: 1, state: FileState::Created, w: None, h: None, thumb: false, msg_id: None, created_t: 1, expires_at: u64::MAX / 4 };
+    s.file_create(&open_row, true).expect("member creates");
+    assert_eq!(s.post("a", "S", &id(6), &attach(&open_row.id, "x"), None), Err(Code::InvalidPayload), "a file not done is 1002");
+    let again = s.post("a", "S", &id(1), &attach(&f, "a.png"), None).expect("resend");
+    assert!(matches!(again, Sent::Again { .. }), "연:RULE-CHAT-MSG-ID — a resent attachment answers before the file check");
+    let reject = made(&s, "S", "a");
+    assert_eq!(s.post("a", "S", &id(7), &Outgoing { r#ref: Some(id(999)), ..attach(&reject, "x") }, None), Err(Code::RefNotFound), "S-sym-IMPL-CHAT-FILE-STORE-2① — a refused attachment does not bind");
+    assert_eq!(s.file_row(&reject).expect("row").expect("there").msg_id, None, "S-sym-IMPL-CHAT-FILE-STORE-2① no file bound without its message");
+    fresh_t(s.post("a", "S", &id(8), &attach(&reject, "x"), None));
+    assert_eq!(s.file_row(&reject).expect("row").expect("there").msg_id.as_deref(), Some(id(8).as_str()), "S-sym-IMPL-CHAT-FILE-STORE-2② the same file binds once a message stores");
+    assert!(s.file_create(&FileRow { id: new_file_id(), uploader: "zed".into(), ..open_row.clone() }, true).is_err_and(|c| c == Code::NotSpaceMember), "연:RULE-CHAT-FILE-UPLOAD — only a member creates");
+    assert_eq!(s.file_create(&FileRow { id: new_file_id(), uploader: "rec-n1-S".into(), origin: Origin::Rec, ..open_row }, false), Ok(()), "a recording participant creates without being a member");
+});
+
+all_forms!(attachments_are_answered_relations_and_deletion_drops_the_file |db| {
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1);
+    join(&s, "S", "b", 1);
+    let f = made(&s, "S", "a");
+    fresh_t(s.post("a", "S", &id(1), &attach(&f, "pic"), Some(1_000)));
+    fresh_t(s.post("b", "S", &id(2), &Outgoing { r#ref: Some(id(1)), ..Outgoing::text("nice") }, Some(1_100)));
+    fresh_t(s.post("b", "S", &id(3), &react(&id(1), &["👍"]), Some(1_200)));
+    fresh_t(s.post("a", "S", &id(4), &edit(&id(1), "caption"), Some(1_300)));
+    assert_eq!(s.access_check("b", &f), Ok(()), "연:RULE-CHAT-FILE-DOWNLOAD — a member who sees the message gets the file");
+    fresh_t(s.post("a", "S", &id(5), &rel(ChatKind::Delete, &id(1)), Some(1_400)));
+    let page = s.history("b", "S", Dir::Latest, 60).expect("history");
+    let orig = page.messages.iter().find(|m| m.msg_id == id(1)).expect("envelope stays");
+    assert_eq!((orig.file.as_ref(), orig.content.as_str()), (None, ""), "연:RULE-CHAT-DELETE — the file field goes with the content");
+    assert_eq!(s.file_row(&f).expect("row").expect("there").state, oxhubd::chat::store::FileState::Deleted, "연:RULE-CHAT-FILE-LIFE — deleting the attachment deletes the file");
+    assert_eq!(s.file_access("a", &f), Err(Code::FileNotFound), "CP-CODE-FILE-NOT-FOUND③ — a deleted file answers like no file");
+});
+
+all_forms!(who_downloads_a_file |db| {
+    let s = store(db, Visibility::Joined);
+    join(&s, "S", "a", 1);
+    join(&s, "S", "b", 1);
+    let f = made(&s, "S", "a");
+    assert_eq!(s.access_check("a", &f), Ok(()), "연:RULE-CHAT-FILE-DOWNLOAD — the uploader gets an unbound file");
+    assert_eq!(s.file_access("b", &f), Err(Code::NotSpaceMember), "an unbound file is the uploader's only");
+    fresh_t(s.post("a", "S", &id(1), &attach(&f, "pic"), Some(2_000)));
+    assert_eq!(s.access_check("b", &f), Ok(()), "a member who sees the message");
+    join(&s, "S", "late", 3_000);
+    assert_eq!(s.file_access("late", &f), Err(Code::NotSpaceMember), "joined visibility — before the join is not seen");
+    assert_eq!(s.file_access("x", &f), Err(Code::NotSpaceMember), "CP-CODE-NOT-SPACE-MEMBER — not a member");
+    assert_eq!(s.file_access("a", &oxhubd::chat::store::new_file_id()), Err(Code::FileNotFound), "CP-CODE-FILE-NOT-FOUND① no such id");
+    let t = talk_id(70);
+    sent_msg(s.talk(&talk_start(&t, "S", "a"), Some(2_500)));
+    let r = rec_file(&s, "S");
+    sent_msg(s.talk(&talk_rec(&t, &r), Some(2_600)));
+    assert_eq!(s.access_check("b", r.trim_start_matches("files/")), Ok(()), "연:RULE-CHAT-REC-FILE — the recording follows its talk record");
+    assert_eq!(s.file_access("late", r.trim_start_matches("files/")), Err(Code::NotSpaceMember), "joined visibility holds for a recording too");
+});
+
+all_forms!(the_sweep_marks_once_and_forgets |db| {
+    use oxhubd::chat::store::{FileRow, FileState, Origin, Sweep, new_file_id};
+    let s = Arc::new(store(db, Visibility::Shared));
+    join(&s, "S", "a", 1);
+    let row = |o: Origin| FileRow { id: new_file_id(), space_id: "S".into(), uploader: "a".into(), origin: o, name: "n".into(), mime: "m".into(), size: 1, state: FileState::Created, w: None, h: None, thumb: false, msg_id: None, created_t: 1, expires_at: 10 };
+    let stale = row(Origin::Attach);
+    s.file_create(&stale, true).expect("stale");
+    let unbound = row(Origin::Attach);
+    s.file_create(&unbound, true).expect("unbound");
+    s.file_done(&unbound.id, 1, (None, None, false), 100).expect("done");
+    let bound = row(Origin::Attach);
+    s.file_create(&bound, true).expect("bound");
+    s.file_done(&bound.id, 1, (None, None, false), 100).expect("done");
+    fresh_t(s.post("a", "S", &id(1), &attach(&bound.id, "x"), Some(200)));
+    let t = talk_id(80);
+    sent_msg(s.talk(&talk_start(&t, "S", "a"), Some(300)));
+    let rec = rec_file(&s, "S");
+    sent_msg(s.talk(&talk_rec(&t, &rec), Some(400)));
+    let day = 86_400_000u64;
+    let sw = move |now: u64| Sweep { now, unbound_ms: day, rec_keep_ms: 30 * day };
+    assert_eq!(s.file_mark(sw(50)).expect("mark"), 1, "연:RULE-CHAT-FILE-LIFE — a file not done by expires_at goes");
+    assert_eq!(s.file_mark(sw(100 + day)).expect("mark"), 1, "done and not bound for 24 h goes");
+    let (s1, s2) = (side(db, &s), side(db, &s));
+    let later = 400 + 30 * day + 10;
+    let (h1, h2) = (std::thread::spawn(move || s1.file_mark(sw(later))), std::thread::spawn(move || s2.file_mark(sw(later))));
+    let total = h1.join().expect("1").expect("mark") + h2.join().expect("2").expect("mark");
+    assert_eq!(total, 1, "S-sym-IMPL-CHAT-FILE-SWEEP-2① — two sweepers mark a row once");
+    assert_eq!(s.file_row(&bound.id).expect("row").expect("there").state, FileState::Done, "an attachment has no keep days");
+    let gone = s.file_gone(10).expect("gone");
+    assert_eq!(gone.len(), 3, "the three marked rows wait for their bytes to go");
+    for g in &gone {
+        assert!(s.file_forget(g).expect("forget"), "the row is forgotten once");
+        assert!(!s.file_forget(g).expect("forget"), "and not twice");
+    }
+    assert!(s.file_gone(10).expect("gone").is_empty());
+    assert!(s.file_row(&stale.id).expect("row").is_none(), "the row goes after its bytes");
+});
+
+#[test]
+fn an_attachment_message_shape() {
+    let f = serde_json::json!({ "id": "a".repeat(32), "name": "a.png", "size": 3, "mime": "image/png" });
+    let ok = outgoing(&serde_json::json!({ "kind": "file", "content": "a.png", "file": f })).expect("attachment");
+    assert_eq!((ok.kind, ok.file.as_ref().map(|x| x.id.len())), (Some(ChatKind::File), Some(32)), "연:RULE-CHAT-FILE-MSG");
+    let code = |v: serde_json::Value| outgoing(&v).expect_err("refused").code;
+    let mut no_id = f.clone();
+    no_id.as_object_mut().expect("obj").remove("id");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "content": "x", "file": no_id })), Code::MissingField.num(), "연:RULE-ERR-ONE-NUMBER-ONE-MEANING — a missing file field is 1003");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "content": "x", "file": { "id": "a".repeat(32), "name": "n", "size": "big", "mime": "m" } })), Code::InvalidPayload.num(), "a wrong type is 1002");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "content": "x" })), Code::MissingField.num(), "kind file without file is 1003");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "file": f })), Code::MissingField.num(), "kind file without content is 1003");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "content": "", "file": f })), Code::InvalidPayload.num(), "연:RULE-CHAT-FILE-MSG — an empty alt text is 1002");
+    assert_eq!(code(serde_json::json!({ "content": "x", "file": f })), Code::InvalidPayload.num(), "a file on a text is 1002");
+    assert_eq!(code(serde_json::json!({ "kind": "edit", "ref": ID_A, "content": "x", "file": f })), Code::InvalidPayload.num(), "연:RULE-CHAT-FILE-MSG — an edit does not change the file");
+    assert_eq!(code(serde_json::json!({ "kind": "file", "content": "x", "file": { "id": "nothex", "name": "n", "size": 1, "mime": "m" } })), Code::InvalidPayload.num(), "a file id not in the server's form is 1002");
+}
+
+all_forms!(two_messages_racing_on_one_file_bind_it_once |db| {
+    let a = Arc::new(store(db, Visibility::Shared));
+    join(&a, "S", "u", 1);
+    let (s1, s2) = (side(db, &a), side(db, &a));
+    for round in 0..30usize {
+        let f = made(&a, "S", "u");
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let go = |st: Arc<Store>, g: Arc<std::sync::Barrier>, m: String, f: String| {
+            std::thread::spawn(move || {
+                g.wait();
+                st.post("u", "S", &m, &attach(&f, "x"), None)
+            })
+        };
+        let h1 = go(s1.clone(), gate.clone(), id(5_000 + round * 2), f.clone());
+        let h2 = go(s2.clone(), gate.clone(), id(5_001 + round * 2), f.clone());
+        let (r1, r2) = (h1.join().expect("1"), h2.join().expect("2"));
+        let fresh = [&r1, &r2].iter().filter(|r| matches!(r, Ok(Sent::Fresh { .. }))).count();
+        let refused = [&r1, &r2].iter().filter(|r| matches!(r, Err(Code::InvalidPayload))).count();
+        assert_eq!((fresh, refused), (1, 1), "S-sym-IMPL-CHAT-FILE-STORE-1① — one of two racing attachments wins (round {round}: {r1:?} / {r2:?})");
+        let bound = a.file_row(&f).expect("row").expect("there").msg_id;
+        assert!(bound.is_some_and(|m| m == id(5_000 + round * 2) || m == id(5_001 + round * 2)), "S-sym-IMPL-CHAT-FILE-STORE-1② bound to the winner only");
+    }
 });

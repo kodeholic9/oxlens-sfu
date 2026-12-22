@@ -921,7 +921,7 @@ impl Core {
         self.msg_seq += 1;
         let id = self.msg_seq;
         self.msg_waiters.insert(id, tx);
-        if let Ok(v) = serde_json::to_value(MessageReq { space_id: space, msg_id, kind: None, ref_: None, content: Some(content), keys: None, ext: None }) {
+        if let Ok(v) = serde_json::to_value(MessageReq { space_id: space, msg_id, kind: None, ref_: None, content: Some(content), file: None, keys: None, ext: None }) {
             self.request(Op::Message, v, Purpose::Message { id });
         }
     }

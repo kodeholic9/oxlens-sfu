@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.BOT_PROBE · 운영:RULE-READ-BOT-DIAG · 연:CHAT.http.CREATE_SPACE · 연:CHAT.http.ADD_MEMBER · 연:CHAT.http.REMOVE_MEMBER · 연:RULE-CHAT-SPACE-ADMIN · model: claude-opus-5-5
+// spec: v1.14 · 연:RULE-TRN-ENDPOINTS · 연:RULE-TRN-HTTP-AUTH-TWO · 연:RULE-TRN-CORS · 연:DEV-TRN-WS-ORIGIN · 연:RULE-TRN-SESSION-HEADER-SCOPE · 정:IMPL-ERR-ISSUERS · 정:RULE-OPS-SURFACE · 정:RULE-OPS-TOKEN · 운영:RULE-AUTH-THREE · 운영:BOOT.http.HEALTH_READY · 정:CAND-ERR-HTTP-MAP · 정:CAND-ROOM-CORS-MAX-AGE · 정:IMPL-CHAT-TALK · 연:CHAT.http.REC_FILE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.BOT_PROBE · 운영:RULE-READ-BOT-DIAG · 연:CHAT.http.CREATE_SPACE · 연:CHAT.http.ADD_MEMBER · 연:CHAT.http.REMOVE_MEMBER · 연:RULE-CHAT-SPACE-ADMIN · 연:RULE-CHAT-FILE-DOWNLOAD · 정:IMPL-CHAT-FILE-GUARD · model: claude-opus-5-5
 //! HTTP 표면 — `{base}/ws` · `{base}/auth/token` · `{base}/rooms` 셋(CORS) · `{base}/rec/{space_id}/{file}`(녹취 내려받기 — Bearer · 멤버 · 보이기 시작점 · `Range`) · `/healthz` · `/admin`(루트에만 — `{base}` 밑에 두지 않는다 · 운영 토큰 또는 loopback) · HTTP 상태 번호는 일반 사상 하나.
 
 use std::net::SocketAddr;
@@ -43,7 +43,7 @@ fn fail(f: Failure) -> Response {
     fail_as(st, f)
 }
 
-fn fail_status(st: u16, f: Failure) -> Response {
+pub fn fail_status(st: u16, f: Failure) -> Response {
     fail_as(StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), f)
 }
 
@@ -105,7 +105,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rec/:space/:file", any(rec_file))
         .route("/spaces", any(spaces))
         .route("/spaces/:space/members", any(space_members))
-        .route("/spaces/:space/members/:user", any(space_member));
+        .route("/spaces/:space/members/:user", any(space_member))
+        .route("/files", any(crate::chat::file::http::root))
+        .route("/files/:id", any(crate::chat::file::http::one))
+        .route("/files/:id/:what", any(crate::chat::file::http::sub));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
     r.layer(axum::middleware::map_response_with_state(hub.clone(), count_failed)).with_state(hub)
 }
@@ -154,7 +157,7 @@ async fn token(State(hub): St, body: Bytes) -> Response {
     }
 }
 
-fn cors(hub: &Hub, headers: &HeaderMap, mut r: Response) -> Response {
+pub fn cors(hub: &Hub, headers: &HeaderMap, mut r: Response) -> Response {
     let list = &hub.policy.hub.allowed_origins;
     if list.is_empty() {
         return r;
@@ -166,7 +169,7 @@ fn cors(hub: &Hub, headers: &HeaderMap, mut r: Response) -> Response {
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
     }
     h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type, x-oxlens-session"));
-    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, DELETE, OPTIONS"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"));
     h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
     r
 }
@@ -438,7 +441,7 @@ pub fn rec_talk_id<'a>(space: &str, file: &'a str) -> Option<&'a str> {
 fn rec_fail(f: Failure) -> Response {
     match Code::from_num(f.code) {
         Some(Code::NotSpaceMember) => fail_status(403, f),
-        Some(Code::RecNotFound) => fail_status(404, f),
+        Some(Code::FileNotFound) => fail_status(404, f),
         _ => fail(f),
     }
 }
@@ -455,37 +458,23 @@ async fn rec_answer(hub: &Hub, space: &str, file: &str, headers: &HeaderMap) -> 
     if !common::keyspace::valid_piece(space) || !crate::chat::store::rec_file_ok(file) {
         return fail(Code::InvalidPayload.failure());
     }
-    let Some(talk_id) = rec_talk_id(space, file) else { return rec_fail(Code::RecNotFound.failure()) };
+    let Some(talk_id) = rec_talk_id(space, file) else { return rec_fail(Code::FileNotFound.failure()) };
     if let Err(c) = chat.rec_seen(&user, space, talk_id).await {
         return rec_fail(c.failure());
     }
-    let Some(root) = &hub.data_root else { return rec_fail(Code::RecNotFound.failure()) };
+    let Some(root) = &hub.data_root else { return rec_fail(Code::FileNotFound.failure()) };
     let path = root.join("rec").join(space).join(file);
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(_) => return rec_fail(Code::RecNotFound.failure()),
-    };
     let mime = if file.ends_with(".mkv") { "video/x-matroska" } else if file.ends_with(".ogg") { "audio/ogg" } else { "application/octet-stream" };
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let (status, body, span) = match range.map(|r| byte_range(r, bytes.len() as u64)) {
-        None => (StatusCode::OK, bytes, None),
-        Some(Some((a, b))) => (StatusCode::PARTIAL_CONTENT, bytes[a as usize..=b as usize].to_vec(), Some(format!("bytes {a}-{b}/{}", bytes.len()))),
-        Some(None) => {
-            let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{}", bytes.len())) {
-                r.headers_mut().insert(header::CONTENT_RANGE, v);
-            }
-            return r;
-        }
-    };
-    let mut r = (status, body).into_response();
-    let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if let Some(v) = span.and_then(|s| HeaderValue::from_str(&s).ok()) {
-        h.insert(header::CONTENT_RANGE, v);
+    let streams = hub.ses.files.get().map(|f| f.streams.clone()).unwrap_or_else(rec_streams);
+    match crate::chat::file::http::stream(&streams, &path, mime, file, headers).await {
+        Ok(r) => r,
+        Err(f) => rec_fail(f),
     }
-    r
+}
+
+fn rec_streams() -> Arc<tokio::sync::Semaphore> {
+    static S: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(common::system::FILE_MAX_STREAMS_DEFAULT))).clone()
 }
 
 pub fn byte_range(spec: &str, len: u64) -> Option<(u64, u64)> {

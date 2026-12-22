@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CHAT-TALK · 정:IMPL-FLR-TALK-REPORT · 정:RULE-OPS-DROPS · 정:RULE-BUS-KEYSPACE · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.CREATE_ROOM · model: claude-opus-5-5
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CHAT-TALK · 정:IMPL-FLR-TALK-REPORT · 정:RULE-OPS-DROPS · 정:RULE-BUS-KEYSPACE · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-CHAT-REC-FILE · 연:ROOM.http.CREATE_ROOM · 연:RULE-CHAT-FILE-UPLOAD · model: claude-opus-5-5
 //! 녹음 유닛 라이브러리 — 얇은 실행 파일이 `unit::run(인자, 등록부)` 를 부른다 · 결과물 소비자 등록부(`consumer`) · 방 작업(`job`) · 파일 자리(`files`) · 로컬 게이트웨이 HTTP(`--hub-base` · TLS 면 `--hub-ca` 인증서 하나로 검증 · 방 토큰은 녹음 계정으로 `/auth/token` · 방 상세) · 닫은 녹취의 `rec` 알림 한 줄(일시 실패는 백오프로 다시 · 상한을 넘기면 버리고 센다) · 운영 표면(Handle `Call` 은 `/admin/drops` · 지원 종류 `GET /unit/record_kinds` = 등록된 이름 전부 · 로그 수준 덮기 `LogLevel`) · 방 작업 되살림 값(`Restart` — rec 유닛 인자 `--backoff-ms` · `--intensity-max` · `--intensity-window-secs`).
 
 pub mod bus;
@@ -8,6 +8,7 @@ pub mod files;
 pub mod job;
 pub mod sink;
 pub mod unit;
+pub mod upload;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -43,13 +44,33 @@ impl Restart {
     }
 }
 
-pub async fn report_line<A, F>(mut rx: mpsc::UnboundedReceiver<Report>, retry_for: Duration, mut ask: A, drops: &AtomicU64)
+pub async fn report_line<A, F>(mut rx: mpsc::UnboundedReceiver<Report>, retry_for: Duration, mut ask: A, drops: &AtomicU64, up: Option<&upload::Uploader>)
 where
     A: FnMut(Vec<u8>) -> F,
     F: std::future::Future<Output = Option<Vec<u8>>>,
 {
-    while let Some(r) = rx.recv().await {
-        match common::talk::deliver(&r, retry_for, &mut ask).await {
+    while let Some(first) = rx.recv().await {
+        let mut r = first;
+        let mut local = None;
+        if let Some(u) = up
+            && matches!(r, Report::Rec { .. })
+        {
+            match u.upload(&r).await {
+                Ok(sent) => {
+                    local = upload::local_of(&u.root, &r);
+                    tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), to = %sent.talk_id(), "rec uploaded");
+                    r = sent;
+                }
+                Err(upload::Fault::Permanent(why) | upload::Fault::Again(why)) => {
+                    upload::dequeue(&u.root, &u.node, r.talk_id());
+                    tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), "rec upload refused for good — the local copy stays until the keep days: {why}");
+                    continue;
+                }
+            }
+        }
+        let outcome = common::talk::deliver(&r, retry_for, &mut ask).await;
+        let settled = !matches!(outcome, Outcome::Dropped);
+        match outcome {
             Outcome::Done => {}
             Outcome::Refused(c) => {
                 tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), code = c.num(), "rec not linked — no space or chat off");
@@ -58,6 +79,12 @@ where
                 drops.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), "talk_drop — rec report dropped after retry limit");
             }
+        }
+        if let (Some(u), true) = (up, settled) {
+            if let Some(l) = &local {
+                let _ = std::fs::remove_file(l);
+            }
+            upload::dequeue(&u.root, &u.node, r.talk_id());
         }
     }
 }

@@ -67,6 +67,12 @@ fn the_wall_clock_is_read_only_where_a_time_goes_out() {
         ("oxhubd/hook/webhook.rs deliver", "webhook id"),
         ("oxhubd/hook/webhook.rs deliver", "webhook 서명 ts"),
         ("oxhubd/hook/zgate/mod.rs conn", "3rd 연결 cid 열린 시각"),
+        ("oxhubd/chat/file/http.rs create", "파일 created_t · expires_at(만들기 응답 — 연:RULE-CHAT-FILE-UPLOAD)"),
+        ("oxhubd/chat/file/http.rs finish", "파일 done_t(정리가 저장된 벽시계 시각과 견준다 — 정:IMPL-CHAT-FILE-SWEEP)"),
+        ("oxhubd/chat/file/mod.rs sweep_loop", "파일 정리 기준(저장된 벽시계 시각과 견준다 — 정:IMPL-CHAT-FILE-SWEEP)"),
+        ("oxhubd/chat/file/mod.rs upload", "s3 서명 PUT 수명 = 저장된 expires_at 까지"),
+        ("oxhubd/chat/file/s3.rs creds", "인스턴스 역할 자격의 Expiration(밖의 벽시계 시각)"),
+        ("oxhubd/chat/file/s3.rs url", "SigV4 X-Amz-Date(서명 주소에 실려 나간다)"),
     ];
     let mut want: Vec<String> = allowed.iter().map(|(s, _)| s.to_string()).collect();
     want.sort();

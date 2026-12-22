@@ -5,10 +5,16 @@
 use common::system::RoomUnit;
 
 fn load(listen: Option<&str>) -> (oxhubd::cfg::HubCfg, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("oxhubd-l1-unit-args-{}-{}", std::process::id(), listen.unwrap_or("file").replace(':', "_")));
+    load_with(listen, None)
+}
+
+fn load_with(listen: Option<&str>, base: Option<&[&str]>) -> (oxhubd::cfg::HubCfg, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("oxhubd-l1-unit-args-{}-{}-{}", std::process::id(), listen.unwrap_or("file").replace(':', "_"), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
-    let text = "[hub]\nlisten = \"0.0.0.0:19810\"\nbase_path = \"/media\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7810\"]\n";
+    let text = "[hub]\nlisten = \"0.0.0.0:19810\"\nbase_path = \"/media\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\nfile_base = \"FILE_BASE\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7810\"]\n";
+    let text = text.replace("file_base = \"FILE_BASE\"\n", &base.map(|b| format!("file_base = [{}]\n", b.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", "))).unwrap_or_default()).replace("[bus]", if base.is_none() { "[chat]\ndb = \"memory:\"\n[file]\ndriver = \"local\"\nbase = \"/f\"\n[bus]" } else { "[bus]" });
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
     let mut argv = vec!["--system".to_string(), sys.display().to_string(), "--policy".to_string(), policy.display().to_string()];
@@ -48,4 +54,13 @@ fn room_units_get_the_policy_file_the_hub_read() {
             "운영:RULE-CTL-LOG-LEVEL · 정:IMPL-CFG-SYSTEM-FILE — {ru:?} 유닛도 hub 가 읽은 정책 파일로 로깅을 세운다(Policy::default 아님)"
         );
     }
+}
+
+#[test]
+fn the_rec_unit_gets_the_file_base_or_its_own_hub() {
+    let (cfg, _) = load_with(None, Some(&["http://store-1:1974/media", "http://store-2:1974/media"]));
+    assert_eq!(arg(&cfg.unit_args(RoomUnit::Rec), "--file-base").as_deref(), Some("http://store-1:1974/media,http://store-2:1974/media"), "정:IMPL-CFG-SYSTEM-FILE — --file-base is [data] file_base joined with commas");
+    assert_eq!(arg(&cfg.unit_args(RoomUnit::Bot), "--file-base"), None, "the bot unit does not upload");
+    let (own, _) = load(None);
+    assert_eq!(arg(&own.unit_args(RoomUnit::Rec), "--file-base"), arg(&own.unit_args(RoomUnit::Rec), "--hub-base"), "정:IMPL-CFG-SYSTEM-FILE — no file_base and [file] on this node: the rec unit uploads to its own hub");
 }

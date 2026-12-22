@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:ERR.type.Failure · 연:RULE-ERR-FAILURE-FORM · 연:RULE-ERR-UNKNOWN-BY-LEAD · 연:DEV-ERR-LEAVE-PERMANENT-NULL · 연:SES.op.LEAVE · 연:RULE-ERR-NO-RETRY-AFTER · 연:RULE-ERR-ONE-NUMBER-ONE-MEANING · model: claude-opus-5-5
+// spec: v1.14 · 연:ERR.type.Failure · 연:RULE-ERR-FAILURE-FORM · 연:RULE-ERR-UNKNOWN-BY-LEAD · 연:DEV-ERR-LEAVE-PERMANENT-NULL · 연:SES.op.LEAVE · 연:RULE-ERR-NO-RETRY-AFTER · 연:RULE-ERR-ONE-NUMBER-ONE-MEANING · 연:RULE-CHAT-FILE-SWITCH · 연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-DOWNLOAD · model: claude-opus-5-5
 //! 오류 번호 공간 하나 — 실패 응답(`flags=10`)과 `LEAVE` 사유가 같은 번호를 쓴다.
 
 use serde::{Deserialize, Serialize};
@@ -40,9 +40,10 @@ pub enum Code {
     RefNotFound,
     RefDeleted,
     NotRefSender,
-    RecNotFound,
+    FileNotFound,
     BotNotJoined,
     NotBotRoom,
+    FileDisabled,
     RoomFull,
     TrackLimit,
     QuotaExceeded,
@@ -52,6 +53,7 @@ pub enum Code {
     FlowOverflow,
     HeartbeatTimeout,
     Overloaded,
+    FileTooLarge,
     SfuUnavailable,
     SfuError,
     InternalError,
@@ -98,9 +100,10 @@ impl Code {
         Code::RefNotFound,
         Code::RefDeleted,
         Code::NotRefSender,
-        Code::RecNotFound,
+        Code::FileNotFound,
         Code::BotNotJoined,
         Code::NotBotRoom,
+        Code::FileDisabled,
         Code::RoomFull,
         Code::TrackLimit,
         Code::QuotaExceeded,
@@ -110,6 +113,7 @@ impl Code {
         Code::FlowOverflow,
         Code::HeartbeatTimeout,
         Code::Overloaded,
+        Code::FileTooLarge,
         Code::SfuUnavailable,
         Code::SfuError,
         Code::InternalError,
@@ -166,9 +170,10 @@ impl Code {
             Code::RefNotFound => (3016, "REF_NOT_FOUND", Some(true)),
             Code::RefDeleted => (3017, "REF_DELETED", Some(true)),
             Code::NotRefSender => (3018, "NOT_REF_SENDER", Some(true)),
-            Code::RecNotFound => (3019, "REC_NOT_FOUND", Some(true)),
+            Code::FileNotFound => (3019, "FILE_NOT_FOUND", Some(true)),
             Code::BotNotJoined => (3020, "BOT_NOT_JOINED", Some(false)),
             Code::NotBotRoom => (3021, "NOT_BOT_ROOM", Some(true)),
+            Code::FileDisabled => (3022, "FILE_DISABLED", Some(true)),
             Code::RoomFull => (4001, "ROOM_FULL", Some(false)),
             Code::TrackLimit => (4002, "TRACK_LIMIT", Some(false)),
             Code::QuotaExceeded => (4003, "QUOTA_EXCEEDED", Some(false)),
@@ -178,6 +183,7 @@ impl Code {
             Code::FlowOverflow => (4007, "FLOW_OVERFLOW", None),
             Code::HeartbeatTimeout => (4008, "HEARTBEAT_TIMEOUT", None),
             Code::Overloaded => (4009, "OVERLOADED", Some(false)),
+            Code::FileTooLarge => (4010, "FILE_TOO_LARGE", Some(false)),
             Code::SfuUnavailable => (5001, "SFU_UNAVAILABLE", Some(false)),
             Code::SfuError => (5002, "SFU_ERROR", Some(false)),
             Code::InternalError => (5003, "INTERNAL_ERROR", Some(false)),

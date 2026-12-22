@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:SES.op · 연:ROOM.op · 연:PUB.op · 연:SUB.op · 연:TRK.op · 연:LINK.op · 연:AFF.op · 연:AUX.op · 연:AUX.type.ProbeResult · 연:ROOM.http.BOT_PROBE · 연:CHAT.op · 연:CHAT.type.ChatMessage · 연:CHAT.type.TalkInfo · 연:CHAT.type.TalkRec · 연:RULE-CHAT-KIND · 연:CHAT.type.SpaceEntry ·연:LINK.type.ServerConfig · 연:SUB.type.MlineTable · 연:TRK.type.TrackEntry · 연:ROOM.type.MemberInfo · 연:ROOM.http.CREATE_ROOM · 연:SES.http.TOKEN · 연:RULE-ROOM-MEMBERINFO-SHAPE · 연:RULE-ROOM-LEAVE-FORM · 연:RULE-ROOM-PARTICIPANT-EVENT-FORM · 연:RULE-ROOM-ROOM-EVENT-NO-VERSION · 연:RULE-AFF-RES-NO-VERSION · 연:RULE-PUB-SET-RES · 연:RULE-PUB-PUBLISH-RES · 연:RULE-TRK-ELEMENT-HAS-ROOM-ID · 연:RULE-TRK-TRACK-STATE-TYPES · 연:RULE-TRK-TRACK-STATE-NO-STALLED · 연:RULE-SUB-LAYER-BY-TRACK-ID · 연:RULE-SUB-ROW-ONE-MLINE · 연:RULE-SUB-ASSIGN-TIER · model: claude-opus-5-5
+// spec: v1.14 · 연:SES.op · 연:ROOM.op · 연:PUB.op · 연:SUB.op · 연:TRK.op · 연:LINK.op · 연:AFF.op · 연:AUX.op · 연:AUX.type.ProbeResult · 연:ROOM.http.BOT_PROBE · 연:CHAT.op · 연:CHAT.type.ChatMessage · 연:CHAT.type.TalkInfo · 연:CHAT.type.TalkRec · 연:RULE-CHAT-KIND · 연:CHAT.type.SpaceEntry ·연:LINK.type.ServerConfig · 연:SUB.type.MlineTable · 연:TRK.type.TrackEntry · 연:ROOM.type.MemberInfo · 연:ROOM.http.CREATE_ROOM · 연:SES.http.TOKEN · 연:RULE-ROOM-MEMBERINFO-SHAPE · 연:RULE-ROOM-LEAVE-FORM · 연:RULE-ROOM-PARTICIPANT-EVENT-FORM · 연:RULE-ROOM-ROOM-EVENT-NO-VERSION · 연:RULE-AFF-RES-NO-VERSION · 연:RULE-PUB-SET-RES · 연:RULE-PUB-PUBLISH-RES · 연:RULE-TRK-ELEMENT-HAS-ROOM-ID · 연:RULE-TRK-TRACK-STATE-TYPES · 연:RULE-TRK-TRACK-STATE-NO-STALLED · 연:RULE-SUB-LAYER-BY-TRACK-ID · 연:RULE-SUB-ROW-ONE-MLINE · 연:RULE-SUB-ASSIGN-TIER · 연:CHAT.type.FileRef · 연:CHAT.http.FILE_CREATE · 연:CHAT.http.FILE_DONE · 연:RULE-CHAT-FILE-MSG · model: claude-opus-5-5
 //! WS · HTTP body 의 형 — 칸 이름 · 필수 · 갈래는 연동규격서 구조 절 그대로.
 
 use serde::{Deserialize, Serialize};
@@ -519,6 +519,8 @@ pub struct MessageReq {
     pub keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -529,6 +531,7 @@ pub struct MessageRes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKind {
+    File,
     Edit,
     React,
     Delete,
@@ -544,10 +547,11 @@ pub enum ChatKind {
 }
 
 impl ChatKind {
-    const KNOWN: [ChatKind; 9] = [ChatKind::Edit, ChatKind::React, ChatKind::Delete, ChatKind::Join, ChatKind::Leave, ChatKind::Add, ChatKind::Remove, ChatKind::Talk, ChatKind::TalkUpdate];
+    const KNOWN: [ChatKind; 10] = [ChatKind::File, ChatKind::Edit, ChatKind::React, ChatKind::Delete, ChatKind::Join, ChatKind::Leave, ChatKind::Add, ChatKind::Remove, ChatKind::Talk, ChatKind::TalkUpdate];
 
     pub fn as_str(self) -> &'static str {
         match self {
+            ChatKind::File => "file",
             ChatKind::Edit => "edit",
             ChatKind::React => "react",
             ChatKind::Delete => "delete",
@@ -576,6 +580,10 @@ impl ChatKind {
     pub fn by_server(self) -> bool {
         self.is_member() || matches!(self, ChatKind::Talk | ChatKind::TalkUpdate)
     }
+
+    pub fn counted(kind: Option<ChatKind>) -> bool {
+        matches!(kind, None | Some(ChatKind::File) | Some(ChatKind::Talk))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,6 +605,59 @@ pub struct ChatMessage {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk: Option<TalkInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRef {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    pub thumb: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCreateReq {
+    pub space_id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileUpload {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCreateRes {
+    pub id: String,
+    pub upload: FileUpload,
+    pub expires_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

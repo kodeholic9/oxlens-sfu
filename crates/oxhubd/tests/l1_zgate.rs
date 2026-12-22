@@ -1878,7 +1878,7 @@ async fn a_client_that_stops_reading_is_closed_within_its_lease_however_big_the_
     assert!(wait(5_000, || r.gate.conns().iter().any(|c| c.open)).await, "stand check — the lane is open");
     let cid = r.gate.conns()[0].cid.clone();
     for i in 0..4 {
-        let m = oxsig::msg::ChatMessage { space_id: "S".into(), msg_id: format!("m{i}"), user_id: "u1".into(), t: 1, content: "x".repeat(1 << 20), kind: None, r#ref: None, keys: None, ext: None, target: None, talk: None };
+        let m = oxsig::msg::ChatMessage { space_id: "S".into(), msg_id: format!("m{i}"), user_id: "u1".into(), t: 1, content: "x".repeat(1 << 20), kind: None, r#ref: None, keys: None, ext: None, target: None, talk: None, file: None };
         assert!(r.gate.deliver(&cid, false, vec![m], None).expect("deliver").accepted(), "stand check — 1 MiB bundle {i} queued");
     }
     assert!(wait(8_000, || r.gate.conns().is_empty()).await, "정:RULE-CHAT-EXT-SUB 3 — 읽기를 멈춘 3rd 에 쓰기가 lease 안에 안 끝나면 그 세션을 닫는다 · 쓰는 동안에도 lease 가 돈다");

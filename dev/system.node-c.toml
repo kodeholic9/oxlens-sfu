@@ -98,6 +98,7 @@ api_key = "ox_k_bot"
 
 [data]
 root = "/tmp/oxlens/data"
+file_base = ["http://127.0.0.1:1974/media"]
 
 [bus]
 listen = ["tcp/127.0.0.1:7449"]

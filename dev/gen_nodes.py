@@ -10,6 +10,7 @@
 zenoh 입구 — node 마다 하나 · tls/127.0.0.1:{7547+i}(정:RULE-CHAT-EXT-SUB) · 시험용 PKI dev/pki(bash dev/gen_pki.sh) · 3rd 계정 ox_3rd(구독 "" · "talk" · 사실 "*" — zenoh 사실 구독)
 webhook — 3rd 계정 ox_hook(사실 "*")의 운반 · 수신처 = 2층 하네스의 수신 봇 http://127.0.0.1:19790/hook(정:RULE-HOOK-WEBHOOK · 하네스가 서버와 함께 띄운다)
 봇 유닛 — node 마다 하나(정:IMPL-OPS-BOT-UNIT · role = "bot" · Handle addr = --grpc-listen 50261+i · 봇 계정 ox_k_bot — 유닛이 이 계정으로 방마다 /auth/token 을 스스로 부른다)
+파일 기능 — 저장소 node 는 첫 node 하나(정:IMPL-CHAT-FILE-DRIVER · [file] driver = "local" · base = {FILE_ROOT}) · 다른 node 는 [file] 이 없어 파일 경로가 FILE_DISABLED · 그 node 의 녹음 유닛은 [data] file_base 로 첫 node 에 녹취를 올린다(정:IMPL-OPS-REC-UNIT 올리기 · 202612/20261222a D3 · D4)
 녹음 유닛 — node 마다 하나(정:IMPL-OPS-REC-UNIT · role = "rec" · Handle addr = --grpc-listen · 녹음 계정 ox_k_rec — 유닛이 이 계정으로 /auth/token 을 스스로 부른다) · [data] root = {DATA_ROOT} — 2층 하네스는 회차마다 이 자리를 ~/oxlens-data/runs/<회차 ID>/ 로 가리키는 링크로 바꾼다(20261118v §8)
 """
 import sys
@@ -21,6 +22,7 @@ NS = "oxdev"
 HUB_BASE = 1974
 LOG_ROOT = "/tmp/oxlens"
 DATA_ROOT = f"{LOG_ROOT}/data"
+FILE_ROOT = f"{LOG_ROOT}/files"
 
 AUTH = '''
 [hub.auth]
@@ -96,6 +98,8 @@ for i in range(N):
     me = node_name(i)
     connect = [f'"tcp/127.0.0.1:{7447 + j}"' for j in range(N) if j != i]
     logs = f"{LOG_ROOT}/{me}"
+    file_base = "" if i == 0 else f'file_base = ["http://127.0.0.1:{HUB_BASE}/media"]\n'
+    file_table = f'\n[file]\ndriver = "local"\nbase = "{FILE_ROOT}"\n' if i == 0 else ""
     body = f'''[hub]
 listen = "127.0.0.1:{HUB_BASE + i}"
 base_path = "/media"
@@ -136,7 +140,7 @@ api_key = "ox_k_bot"
 
 [data]
 root = "{DATA_ROOT}"
-
+{file_base}
 [bus]
 listen = ["tcp/127.0.0.1:{7447 + i}"]
 connect = [{", ".join(connect)}]
@@ -144,7 +148,7 @@ namespace = "{NS}"
 
 [chat]
 db = "sqlite:{LOG_ROOT}/chat.db"
-
+{file_table}
 [hook]
 zenoh_listen = "tls/127.0.0.1:{7547 + i}"
 zenoh_cert = "dev/pki/hub.pem"

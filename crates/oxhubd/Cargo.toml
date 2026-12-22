@@ -50,6 +50,8 @@ zenoh-protocol = "=1.10.1"
 zenoh-codec = "=1.10.1"
 zenoh-buffers = "=1.10.1"
 x509-parser = "0.16"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+percent-encoding = "2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.24"

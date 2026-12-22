@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:RULE-BUS-FATE · 정:RULE-OPS-SURFACE · 정:RULE-OPS-LOGGER · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
+// spec: v1.14 · 정:RULE-BUS-FATE · 정:RULE-OPS-SURFACE · 정:RULE-OPS-LOGGER · 운영:RULE-BOOT-ARGS · 정:IMPL-CHAT-FILE-STORE · 연:RULE-CHAT-FILE-SWITCH · model: claude-opus-5-5
 //! oxhubd — 기동(로거 → 버스 → sfu · 로거 bind 실패는 감독자 backoff · intensity 로 다시 — 넘으면 `Blocked`) · 정지(클라 `LEAVE 5004` → 유닛 → 버스 → hub).
 
 use std::sync::Arc;
@@ -180,6 +180,19 @@ async fn run(cfg: HubCfg) -> i32 {
                     let knobs = oxhubd::chat::ext::ChatKnobs::of(&cfg.policy.hook, c.live_bundle_max_bytes, c.catchup_bundle_max_msgs, c.catchup_bundle_max_bytes);
                     let keys = chat.store.subs().keys().map(str::to_string).collect();
                     let _ = chat_ext.set(Arc::new(oxhubd::chat::ext::ChatExt::new(chat.store.clone(), chat.acks(), keys, knobs)));
+                }
+                if let Some(fc) = &cfg.system.file {
+                    match oxhubd::chat::file::Files::open(fc, chat.store.clone()) {
+                        Ok(f) => {
+                            let f = Arc::new(f);
+                            tokio::spawn(f.clone().sweep_loop());
+                            let _ = ctx.files.set(f);
+                        }
+                        Err(e) => {
+                            eprintln!("oxhubd: {e}");
+                            return 2;
+                        }
+                    }
                 }
                 let _ = ctx.chat.set(chat);
             }

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-OPS-BOT-UNIT · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · model: claude-opus-5-5
+// spec: v1.14 · 정:RULE-CFG-THREE-PLACES · 정:IMPL-CFG-SYSTEM-FILE · 정:IMPL-OPS-BOT-UNIT · 운영:RULE-BOOT-ARGS · 정:RULE-BUS-KEYSPACE · 정:CAND-CFG-SFUD-NODE-GRACE · 정:IMPL-OPS-REC-UNIT · model: claude-opus-5-5
 //! hub 의 값 — 인자(strict) · 시스템 파일 · 정책 파일을 한 번 읽어 최종값으로 · 배너 칸은 출처 이름 그대로.
 
 use std::path::PathBuf;
@@ -114,6 +114,11 @@ impl HubCfg {
         if let Some(t) = &self.system.hub.tls {
             a.push("--hub-ca".into());
             a.push(t.cert.clone());
+        }
+        if ru == RoomUnit::Rec {
+            let fb = self.system.file_base();
+            a.push("--file-base".into());
+            a.push(if fb.is_empty() { hub_base(&self.listen, &self.system.hub.base_path, self.system.hub.tls.is_some()) } else { fb.join(",") });
         }
         a
     }

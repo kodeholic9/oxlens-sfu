@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-OPS-SUPERVISOR · 정:RULE-BUS-FATE · 정:RULE-BUS-KEYSPACE · 정:RULE-BUS-SHAPE · 정:IMPL-FLR-TALK-REPORT · 운영:RULE-BOOT-ARGS · model: claude-opus-5-5
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-CFG-SYSTEM-FILE · 정:RULE-OPS-SUPERVISOR · 정:RULE-BUS-FATE · 정:RULE-BUS-KEYSPACE · 정:RULE-BUS-SHAPE · 정:IMPL-FLR-TALK-REPORT · 운영:RULE-BOOT-ARGS · 연:RULE-CHAT-FILE-UPLOAD · model: claude-opus-5-5
 //! 녹음 유닛 본체 — 인자(`--id` · `--build` · `--bus-namespace` · `--bus-connect` · `--log-dir`? · `--log-socket`? · `--data-root` · `--rec-keep-days` · `--system` · `--policy` · `--backoff-ms` · `--intensity-max` · `--intensity-window-secs` · `--hub-base` · `--hub-ca`? · `--grpc-listen`) · 녹음 계정(시스템 파일 rec 유닛 칸 `api_key` → 같은 파일 계정 목록의 `secret` — 못 읽으면 기동 실패) · 등록부를 받아 Handle 을 연다(등록은 그 전에 끝난다) · 기동 회수(제 node 의 쓰는 중 조각 · 방 작업을 열기 전) · 버스로 그 node 의 방 토큰을 보고 방마다 방 작업 하나 · 보관 지우기(기동 때 · 하루 한 번) · 기동 줄은 배너(`SV-STATE-UNIT-STATE` · `build` · 인자 · 정책 로깅 칸) · 정책 파일(`--policy`)의 로깅 값으로 로그를 세운다 · 끝난 방 작업은 맵에서 뺀다 · 부모 생존 채널(stdin) 닫힘 · 시그널 · 버스 끊김이면 방 작업마다 정상으로 닫고 알림까지 정지 유예(`UNIT_STOP_GRACE` − 여유) 안에 끝낸다(못 닫은 조각은 기동 회수).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,13 +31,14 @@ pub struct Args {
     pub system: PathBuf,
     pub hub_base: String,
     pub hub_ca: Option<PathBuf>,
+    pub file_base: String,
     pub grpc: std::net::SocketAddr,
     pub restart: crate::Restart,
     pub policy: PathBuf,
     pub fields: Vec<(String, String)>,
 }
 
-pub const ARGS: [&str; 16] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "system", "policy", "hub-base", "hub-ca", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
+pub const ARGS: [&str; 17] = ["id", "build", "bus-namespace", "bus-connect", "log-dir", "log-socket", "data-root", "rec-keep-days", "system", "policy", "hub-base", "hub-ca", "file-base", "grpc-listen", "backoff-ms", "intensity-max", "intensity-window-secs"];
 
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let m = common::args::Args::parse(argv, &ARGS, &[]).map_err(|e| e.0)?;
@@ -54,6 +55,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         system: PathBuf::from(need("system")?),
         hub_base: need("hub-base")?,
         hub_ca: m.get("hub-ca").map(PathBuf::from),
+        file_base: m.get("file-base").map(str::to_string).unwrap_or_else(|| m.get("hub-base").unwrap_or_default().to_string()),
         grpc: need("grpc-listen")?.parse().map_err(|e| format!("--grpc-listen: {e}"))?,
         restart: crate::Restart::parse(m.get("backoff-ms"), m.get("intensity-max"), m.get("intensity-window-secs"))?,
         policy: PathBuf::from(need("policy")?),
@@ -176,6 +178,10 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
         eprintln!("oxtapd: --hub-base must be http(s)://host:port/base (https needs --hub-ca)");
         return 2;
     };
+    let Some(bases) = crate::upload::bases_of(&a.file_base, &a.hub_base, &hub) else {
+        eprintln!("oxtapd: --file-base must be http(s)://host:port/base[,…]");
+        return 2;
+    };
     let layout = Layout::new(&a.root, &a.node);
     if let Err(e) = std::fs::create_dir_all(layout.node_staging()) {
         eprintln!("oxtapd: staging {}: {e}", layout.node_staging().display());
@@ -228,6 +234,11 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
     });
     let (rep_tx, rep_rx) = mpsc::unbounded_channel::<Report>();
     let (b2, d2) = (bus.clone(), drops.clone());
+    let uploader = crate::upload::Uploader { root: a.root.clone(), node: a.node.clone(), local: hub.clone(), bases, account: account.clone(), ladder: oxpeer::SESSION_LADDER.waits.iter().map(|w| u64::try_from(*w).unwrap_or(0)).collect() };
+    for r in crate::upload::queued(&a.root, &a.node) {
+        tracing::info!(kind = "diag", spec = SPEC, talk_id = %r.talk_id(), "rec upload waiting from before — queued again");
+        let _ = rep_tx.send(r);
+    }
     let line = tokio::spawn(async move {
         crate::report_line(
             rep_rx,
@@ -237,6 +248,7 @@ pub async fn run(a: Args, registry: Registry) -> i32 {
                 async move { b.ask(common::talk::WHAT, p).await }
             },
             &d2,
+            Some(&uploader),
         )
         .await
     });

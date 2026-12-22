@@ -22,6 +22,7 @@ tonic = { workspace = true }
 tokio-rustls = { workspace = true }
 oxpeer = { path = "../oxpeer", features = ["record"] }
 rustix = { workspace = true }
+rustls-native-certs = { workspace = true }
 
 [dev-dependencies]
 oxpeer = { path = "../oxpeer", features = ["record", "testkit"] }

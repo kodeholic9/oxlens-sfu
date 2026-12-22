@@ -646,6 +646,7 @@ async fn a_closed_recording_is_reported_to_the_gateway_over_the_bus() {
             async move { b.ask(common::talk::WHAT, p).await }
         },
         &drops,
+        None,
     )
     .await;
     let (k, r) = tokio::time::timeout(Duration::from_secs(5), got_rx.recv()).await.expect("in time").expect("arrived");
@@ -663,6 +664,7 @@ async fn a_closed_recording_is_reported_to_the_gateway_over_the_bus() {
             async move { b.ask(common::talk::WHAT, p).await }
         },
         &drops,
+        None,
     )
     .await;
     assert_eq!(drops.load(Ordering::Relaxed), 1, "정:RULE-OPS-DROPS talk_drop — no answer past the retry limit is dropped and counted");

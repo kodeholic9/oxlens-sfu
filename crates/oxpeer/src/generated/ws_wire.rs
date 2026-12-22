@@ -61,9 +61,10 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (3016, "REF_NOT_FOUND", Some(true)),
     (3017, "REF_DELETED", Some(true)),
     (3018, "NOT_REF_SENDER", Some(true)),
-    (3019, "REC_NOT_FOUND", Some(true)),
+    (3019, "FILE_NOT_FOUND", Some(true)),
     (3020, "BOT_NOT_JOINED", Some(false)),
     (3021, "NOT_BOT_ROOM", Some(true)),
+    (3022, "FILE_DISABLED", Some(true)),
     (4001, "ROOM_FULL", Some(false)),
     (4002, "TRACK_LIMIT", Some(false)),
     (4003, "QUOTA_EXCEEDED", Some(false)),
@@ -73,6 +74,7 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (4007, "FLOW_OVERFLOW", None),
     (4008, "HEARTBEAT_TIMEOUT", None),
     (4009, "OVERLOADED", Some(false)),
+    (4010, "FILE_TOO_LARGE", Some(false)),
     (5001, "SFU_UNAVAILABLE", Some(false)),
     (5002, "SFU_ERROR", Some(false)),
     (5003, "INTERNAL_ERROR", Some(false)),
@@ -138,6 +140,8 @@ pub struct ProbeResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatMessageKind {
+    #[serde(rename = "file")]
+    File,
     #[serde(rename = "edit")]
     Edit,
     #[serde(rename = "react")]
@@ -177,6 +181,24 @@ pub struct ChatMessage {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk: Option<TalkInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileRef {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -549,6 +571,71 @@ pub struct RemoveMemberRes {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCreateReq {
+    pub space_id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCreateResUpload {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCreateRes {
+    pub id: String,
+    pub upload: FileCreateResUpload,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilePutParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilePosterParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileDoneParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileDoneRes {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    pub thumb: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileGetParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileThumbnailParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilePreviewParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListRoomsRes {
     pub rooms: Vec<RoomSummary>,
     pub total: u32,
@@ -742,6 +829,8 @@ pub struct TaskRes {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MessageReqKind {
+    #[serde(rename = "file")]
+    File,
     #[serde(rename = "edit")]
     Edit,
     #[serde(rename = "react")]
@@ -764,6 +853,8 @@ pub struct MessageReq {
     pub keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,9 +1,10 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 연:RULE-CHAT-KIND · 연:RULE-CHAT-EXT · 정:RULE-CHAT-GATEWAY-MODULE ·정:IMPL-CHAT-STORE · 정:IMPL-CHAT-FANOUT · 정:IMPL-CHAT-FILTER · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:IMPL-CHAT-TALK · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-TALK · 연:CHAT.op.MESSAGE · 연:CHAT.op.SPACE_HISTORY · 연:CHAT.op.SPACE_LIST · 연:CHAT.op.SPACE_VIEW · 연:CHAT.op.CATCHUP · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-CONTENT · 연:RULE-CHAT-RECV · 연:RULE-CHAT-DISABLED · 연:RULE-CHAT-LIVE-SOCKET-LOSS · 연:RULE-CHAT-CATCHUP · 연:RULE-CHAT-SPACE-ADMIN · 연:RULE-CHAT-SPACE-CREATE · 연:RULE-CHAT-ADD-MEMBER · 연:RULE-CHAT-REMOVE-MEMBER · 정:IMPL-CHAT-MEMBERSHIP · model: claude-opus-5-5
+// spec: v1.14 · 연:RULE-CHAT-KIND · 연:RULE-CHAT-EXT · 정:RULE-CHAT-GATEWAY-MODULE ·정:IMPL-CHAT-STORE · 정:IMPL-CHAT-FANOUT · 정:IMPL-CHAT-FILTER · 정:IMPL-CHAT-READ · 정:IMPL-CHAT-UNDELIVERED · 정:IMPL-CHAT-CATCHUP · 정:IMPL-CHAT-STORE-FAULTS · 정:IMPL-CHAT-TALK · 정:RULE-CHAT-EXT-SUB · 연:RULE-CHAT-TALK · 연:CHAT.op.MESSAGE · 연:CHAT.op.SPACE_HISTORY · 연:CHAT.op.SPACE_LIST · 연:CHAT.op.SPACE_VIEW · 연:CHAT.op.CATCHUP · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-CONTENT · 연:RULE-CHAT-RECV · 연:RULE-CHAT-DISABLED · 연:RULE-CHAT-LIVE-SOCKET-LOSS · 연:RULE-CHAT-CATCHUP · 연:RULE-CHAT-SPACE-ADMIN · 연:RULE-CHAT-SPACE-CREATE · 연:RULE-CHAT-ADD-MEMBER · 연:RULE-CHAT-REMOVE-MEMBER · 정:IMPL-CHAT-MEMBERSHIP · 연:RULE-CHAT-FILE-MSG · model: claude-opus-5-5
 //! 채팅 — 게이트웨이 안 모듈 · op 다섯 · 발언 기록(node 안 요청 `talk` — 같은 저장 길목 · 보낸 세션 없음) · 저장이 낸 `{멤버 판, 보낸 세션, 메시지}` 를 다른 node 에 뿌린다(실패 수를 돌려주고 다시 안 보낸다) · 공간마다 멤버 캐시로 `명단(t_M)` 을 낸다 · 받은 ACK 는 줄(멤버 · 3rd — 따로 둔 상한)에 넣기만 하고 지우는 스레드 하나가 줄마다 모아 한 트랜잭션에 지운다 · 3rd 몫이 ACK 아닌 끝이면 시도 수를 올리고 상한에서 지운 것을 돌려준다(세는 것은 부른 쪽) · 보관 기간을 넘긴 미전송 기록을 지운다 · 공간 관리(게이트웨이 HTTP 셋이 부른다 — 만들기 · 넣기 · 빼기 멱등 · 빠진 사람도 받을 사람으로 묶음에 싣는다). 세션은 모른다 — 세션이 이 모듈을 부른다.
 
 pub mod acks;
 pub mod ext;
+pub mod file;
 pub mod store;
 
 use std::collections::HashMap;
@@ -349,7 +350,7 @@ fn bad(what: &str) -> Failure {
 pub fn outgoing(body: &Value) -> Result<Outgoing, Failure> {
     let kind = match body.get("kind") {
         None => None,
-        Some(Value::String(s)) => Some(ChatKind::parse(s).filter(|k| k.is_relation()).ok_or_else(|| bad("kind"))?),
+        Some(Value::String(s)) => Some(ChatKind::parse(s).filter(|k| k.is_relation() || *k == ChatKind::File).ok_or_else(|| bad("kind"))?),
         Some(_) => return Err(bad("kind")),
     };
     let r#ref = match body.get("ref") {
@@ -371,6 +372,20 @@ pub fn outgoing(body: &Value) -> Result<Outgoing, Failure> {
         Some(v) if v.is_object() => Some(v.clone()),
         Some(_) => return Err(bad("ext")),
     };
+    let file = match body.get("file") {
+        None => None,
+        Some(v) => {
+            if let Some(o) = v.as_object()
+                && let Some(k) = ["id", "name", "size", "mime"].into_iter().find(|k| !o.contains_key(*k))
+            {
+                return Err(Code::MissingField.failure().with_message(format!("file.{k}")));
+            }
+            Some(serde_json::from_value::<oxsig::msg::FileRef>(v.clone()).map_err(|_| bad("file"))?)
+        }
+    };
+    if file.as_ref().is_some_and(|f| !store::file_id_form(&f.id)) {
+        return Err(bad("file"));
+    }
     if body.get("target").is_some() {
         return Err(bad("target"));
     }
@@ -382,6 +397,9 @@ pub fn outgoing(body: &Value) -> Result<Outgoing, Failure> {
     }
     let empty = content.as_deref().is_none_or(str::is_empty);
     let (need, extra) = match kind {
+        None if file.is_some() => (true, true),
+        Some(ChatKind::File) => (content.is_some() && file.is_some(), keys.is_some() || (content.is_some() && empty)),
+        _ if file.is_some() => (true, true),
         None => (content.is_some(), keys.is_some()),
         Some(ChatKind::Edit) => (r#ref.is_some() && content.is_some(), keys.is_some()),
         Some(ChatKind::React) => (r#ref.is_some() && keys.is_some(), !empty || ext.is_some()),
@@ -394,7 +412,7 @@ pub fn outgoing(body: &Value) -> Result<Outgoing, Failure> {
     if !need {
         return Err(Code::MissingField.failure().with_message("kind"));
     }
-    Ok(Outgoing { kind, r#ref, content: content.unwrap_or_default(), keys, ext })
+    Ok(Outgoing { kind, r#ref, content: content.unwrap_or_default(), keys, ext, file })
 }
 
 fn json<T: Serialize>(v: &T) -> Result<Value, Failure> {

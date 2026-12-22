@@ -180,7 +180,9 @@ pub fn settle_talk(layout: &Layout, room: &str, path: &Path, name: &str, talk: O
         tracing::warn!(kind = "diag", spec = SPEC, room = %room, talk_id = %talk, path = %at, "rec second file of one talk — kept on disk only, the first is the talk's record");
         return Ok(None);
     }
-    Ok(Some(Report::Rec { talk_id: talk.to_string(), path: at, size, mime: mime.into(), duration_ms }))
+    let r = Report::Rec { talk_id: talk.to_string(), path: at, size, mime: mime.into(), duration_ms };
+    crate::upload::enqueue(&layout.root, &layout.node, &r);
+    Ok(Some(r))
 }
 
 pub struct TalkFiles {

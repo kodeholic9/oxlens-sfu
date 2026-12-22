@@ -224,7 +224,7 @@
   },
   {
    "code": 3019,
-   "name": "REC_NOT_FOUND",
+   "name": "FILE_NOT_FOUND",
    "permanent": true,
    "retired": false
   },
@@ -237,6 +237,12 @@
   {
    "code": 3021,
    "name": "NOT_BOT_ROOM",
+   "permanent": true,
+   "retired": false
+  },
+  {
+   "code": 3022,
+   "name": "FILE_DISABLED",
    "permanent": true,
    "retired": false
   },
@@ -291,6 +297,12 @@
   {
    "code": 4009,
    "name": "OVERLOADED",
+   "permanent": false,
+   "retired": false
+  },
+  {
+   "code": 4010,
+   "name": "FILE_TOO_LARGE",
    "permanent": false,
    "retired": false
   },
