@@ -49,19 +49,42 @@ where
     A: FnMut(Vec<u8>) -> F,
     F: std::future::Future<Output = Option<Vec<u8>>>,
 {
-    while let Some(first) = rx.recv().await {
-        let mut r = first;
+    let mut late: Vec<(tokio::time::Instant, upload::Job)> = Vec::new();
+    let mut open = true;
+    while open || !late.is_empty() {
+        let due = late.iter().map(|(at, _)| *at).min();
+        let mut job = tokio::select! {
+            biased;
+            r = rx.recv(), if open => match r {
+                Some(r) => upload::Job::new(r),
+                None => {
+                    open = false;
+                    continue;
+                }
+            },
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                let Some(i) = late.iter().position(|(at, _)| Some(*at) == due) else { continue };
+                late.remove(i).1
+            }
+        };
+        let mut r = job.report.clone();
         let mut local = None;
         if let Some(u) = up
             && matches!(r, Report::Rec { .. })
         {
-            match u.upload(&r).await {
+            match u.round(&mut job).await {
                 Ok(sent) => {
                     local = upload::local_of(&u.root, &r);
                     tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), to = %sent.talk_id(), "rec uploaded");
                     r = sent;
                 }
-                Err(upload::Fault::Permanent(why) | upload::Fault::Again(why)) => {
+                Err(upload::Fault::Again(why)) => {
+                    let wait = u.rest(&mut job);
+                    tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk_id = %r.talk_id(), wait_ms = wait.as_millis() as u64, "rec upload not done this round — goes to the back of the line: {why}");
+                    late.push((tokio::time::Instant::now() + wait, job));
+                    continue;
+                }
+                Err(upload::Fault::Permanent(why)) => {
                     upload::dequeue(&u.root, &u.node, r.talk_id());
                     tracing::warn!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), "rec upload refused for good — the local copy stays until the keep days: {why}");
                     continue;
@@ -148,7 +171,15 @@ pub async fn get_json(hub: &Hub, path: &str, token: &str) -> Option<(u16, Value)
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn request_json(hub: &Hub, method: &str, path: &str, token: &str, body: Option<&Value>) -> Option<(u16, Value)> {
-    tokio::time::timeout(HTTP_TIMEOUT, request_once(hub, method, path, token, body)).await.ok().flatten()
+    request_within(HTTP_TIMEOUT, hub, method, path, token, body).await
+}
+
+pub async fn request_within(limit: Duration, hub: &Hub, method: &str, path: &str, token: &str, body: Option<&Value>) -> Option<(u16, Value)> {
+    tokio::time::timeout(limit, request_once(hub, method, path, token, body)).await.ok().flatten()
+}
+
+pub fn host_head(hub: &Hub) -> String {
+    if hub.host.contains(':') { format!("[{}]", hub.host) } else { hub.host.clone() }
 }
 
 async fn request_once(hub: &Hub, method: &str, path: &str, token: &str, body: Option<&Value>) -> Option<(u16, Value)> {
@@ -156,7 +187,7 @@ async fn request_once(hub: &Hub, method: &str, path: &str, token: &str, body: Op
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let typed = if body.is_some() { format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len()) } else { String::new() };
     let auth = if token.is_empty() { String::new() } else { format!("Authorization: Bearer {token}\r\n") };
-    let req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\n{auth}{typed}Connection: close\r\n\r\n{payload}", hub.path, hub.host);
+    let req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\n{auth}{typed}Connection: close\r\n\r\n{payload}", hub.path, host_head(hub));
     let mut buf = Vec::new();
     match &hub.tls {
         None => {

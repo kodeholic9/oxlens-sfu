@@ -1878,6 +1878,14 @@ all_forms!(attachments_are_answered_relations_and_deletion_drops_the_file |db| {
     assert_eq!(s.file_access("a", &f), Err(Code::FileNotFound), "CP-CODE-FILE-NOT-FOUND③ — a deleted file answers like no file");
 });
 
+all_forms!(the_name_of_the_file_store_is_kept_once |db| {
+    let s = store(db, Visibility::Shared);
+    assert_eq!(s.file_store(None), Ok(None), "정:IMPL-CHAT-FILE-DRIVER — no store yet");
+    assert_eq!(s.file_store(Some("first")), Ok(Some("first".into())));
+    assert_eq!(s.file_store(Some("second")), Ok(Some("first".into())), "the first name stays — two gateways starting at once agree");
+    assert_eq!(s.file_store(None), Ok(Some("first".into())));
+});
+
 all_forms!(who_downloads_a_file |db| {
     let s = store(db, Visibility::Joined);
     join(&s, "S", "a", 1);

@@ -19,7 +19,8 @@ use common::system::{FileDriver, FileSection};
 use oxsig::Code;
 use oxsig::msg::FileUpload;
 
-use self::plane::Plane;
+use self::disk::{Anchor, Fault, Temp};
+use self::plane::{Doing, Plane};
 use crate::chat::store::{Store, Sweep, UNBOUND_MS};
 
 pub const EXPIRES_MS: u64 = 86_400_000;
@@ -60,21 +61,41 @@ pub struct Files {
     pub cfg: FileSection,
     pub driver: Driver,
     pub plane: Arc<Plane>,
+    pub doing: Doing,
     pub store: Arc<Store>,
 }
 
+pub struct Source {
+    pub path: PathBuf,
+    _temp: Option<Temp>,
+}
+
 pub enum Served {
-    Path(PathBuf),
+    Path(PathBuf, Anchor),
     Redirect(String),
 }
 
 impl Files {
-    pub async fn open(cfg: &FileSection, store: Arc<Store>, plane: Arc<Plane>) -> Result<Files, String> {
+    pub fn open(cfg: &FileSection, store: Arc<Store>, plane: Arc<Plane>) -> Result<Files, String> {
         let driver = match cfg.driver {
-            FileDriver::Local => Driver::Local(local::Local::open(&cfg.base, plane.disk.clone()).await?),
+            FileDriver::Local => Driver::Local(local::Local::new(&cfg.base, plane.disk.clone(), store.clone())),
             FileDriver::S3 => Driver::S3(s3::S3::open(cfg, plane.disk.clone())?),
         };
-        Ok(Files { cfg: cfg.clone(), driver, plane, store })
+        Ok(Files { cfg: cfg.clone(), driver, plane, doing: Doing::default(), store })
+    }
+
+    pub async fn watch_once(&self) {
+        if let Driver::Local(l) = &self.driver {
+            l.watch_once().await;
+        }
+    }
+
+    pub async fn watch_loop(self: Arc<Files>) {
+        let mut tick = tokio::time::interval(local::WATCH_EVERY);
+        loop {
+            tick.tick().await;
+            self.watch_once().await;
+        }
     }
 
     pub fn local(&self) -> Option<&local::Local> {
@@ -84,54 +105,68 @@ impl Files {
         }
     }
 
-    pub async fn upload(&self, id: &str, expires_at: u64) -> Result<FileUpload, Code> {
+    pub async fn room(&self, size: u64) -> Result<(), Fault> {
+        match &self.driver {
+            Driver::Local(l) => l.room(size).await,
+            Driver::S3(_) => Ok(()),
+        }
+    }
+
+    pub async fn upload(&self, id: &str, size: u64, expires_at: u64) -> Result<FileUpload, Fault> {
         match &self.driver {
             Driver::Local(_) => Ok(FileUpload { url: format!("{}{id}", crate::chat::store::FILE_PATH), headers: None }),
             Driver::S3(s) => {
                 let secs = expires_at.saturating_sub(common::now_ms()).div_ceil(1_000).max(1);
-                Ok(FileUpload { url: s.url("PUT", id, Variant::Original, secs, &[]).await?, headers: None })
+                let heads = [("content-length", size.to_string()), ("if-none-match", "*".to_string())];
+                let url = s.url("PUT", id, Variant::Original, secs, s3::With { headers: &heads, ..Default::default() }).await?;
+                Ok(FileUpload { url, headers: Some([("If-None-Match".to_string(), "*".to_string())].into()) })
             }
         }
     }
 
-    pub async fn size(&self, id: &str) -> Result<Option<u64>, Code> {
+    pub async fn size(&self, id: &str, v: Variant) -> Result<Option<u64>, Fault> {
         match &self.driver {
-            Driver::Local(l) => l.size(id, Variant::Original).await,
-            Driver::S3(s) => s.head(id, Variant::Original).await,
+            Driver::Local(l) => l.size(id, v).await,
+            Driver::S3(s) => s.head(id, v).await,
         }
     }
 
-    pub async fn put_small(&self, id: &str, v: Variant, bytes: Vec<u8>, mime: &str) -> Result<(), Code> {
+    pub async fn put_small(&self, id: &str, v: Variant, bytes: Vec<u8>, mime: &str) -> Result<(), Fault> {
         match &self.driver {
             Driver::Local(l) => l.write(id, v, bytes).await,
             Driver::S3(s) => s.put(id, v, bytes, mime).await,
         }
     }
 
-    pub async fn source(&self, id: &str, v: Variant) -> Result<Option<PathBuf>, Code> {
+    pub async fn picture(&self, id: &str) -> Result<Option<Variant>, Fault> {
+        if self.size(id, Variant::Poster).await?.is_some() {
+            return Ok(Some(Variant::Poster));
+        }
+        let head = match &self.driver {
+            Driver::Local(l) => l.head(id, Variant::Original, thumb::SNIFF).await?,
+            Driver::S3(s) => s.first(id, Variant::Original, thumb::SNIFF).await?,
+        };
+        Ok(thumb::is_picture(&head).then_some(Variant::Original))
+    }
+
+    pub async fn source(&self, id: &str, v: Variant) -> Result<Source, Fault> {
         match &self.driver {
-            Driver::Local(l) => Ok(l.size(id, v).await?.map(|_| l.path(id, v))),
-            Driver::S3(s) => s.fetch(id, v).await,
+            Driver::Local(l) => Ok(Source { path: l.path(id, v), _temp: None }),
+            Driver::S3(s) => s.fetch(id, v).await.map(|t| Source { path: t.path.clone(), _temp: Some(t) }),
         }
     }
 
-    pub fn release(&self, p: &std::path::Path) {
-        if let Driver::S3(_) = &self.driver {
-            disk::drop_file(&self.plane.disk, p.to_path_buf());
-        }
-    }
-
-    pub async fn served(&self, id: &str, v: Variant, name: &str, mime: &str) -> Result<Served, Code> {
+    pub async fn served(&self, id: &str, v: Variant, name: &str, mime: &str) -> Result<Served, Fault> {
         match &self.driver {
-            Driver::Local(l) => Ok(Served::Path(l.path(id, v))),
+            Driver::Local(l) => Ok(Served::Path(l.path(id, v), l.anchor()?)),
             Driver::S3(s) => {
                 let extra = [("response-content-disposition", http::disposition(name)), ("response-content-type", mime.to_string())];
-                Ok(Served::Redirect(s.url("GET", id, v, GET_URL_SECS, &extra).await?))
+                Ok(Served::Redirect(s.url("GET", id, v, GET_URL_SECS, s3::With { query: &extra, ..Default::default() }).await?))
             }
         }
     }
 
-    pub async fn remove(&self, id: &str) -> Result<(), Code> {
+    pub async fn remove(&self, id: &str) -> Result<(), Fault> {
         match &self.driver {
             Driver::Local(l) => l.remove(id).await,
             Driver::S3(s) => {
@@ -150,7 +185,7 @@ impl Files {
         if let Driver::Local(l) = &self.driver
             && let Err(c) = l.sweep_parts(Duration::from_millis(EXPIRES_MS)).await
         {
-            tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-SWEEP", code = c.num(), "half-received bytes not swept");
+            tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-SWEEP", "half-received bytes not swept: {c:?}");
         }
         let mut removed = 0;
         loop {
@@ -163,7 +198,7 @@ impl Files {
             let mut left = 0;
             for id in ids {
                 if let Err(c) = self.remove(&id).await {
-                    tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-SWEEP", file = %id, code = c.num(), "file bytes not removed — the row stays for the next sweep");
+                    tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-SWEEP", file = %id, "file bytes not removed — the row stays for the next sweep: {c:?}");
                     left += 1;
                     continue;
                 }

@@ -482,7 +482,7 @@ async fn rec_answer(hub: &Hub, space: &str, name: &str, headers: &HeaderMap, cut
     let path = root.join("rec").join(space).join(name);
     let mime = if name.ends_with(".mkv") { "video/x-matroska" } else if name.ends_with(".ogg") { "audio/ogg" } else { "application/octet-stream" };
     let Ok(plane) = hub.ses.plane() else { return rec_fail(Code::InternalError.failure()) };
-    match file::stream(&plane, &user, file::Shown { path: &path, mime, name, tag: None }, headers, cut).await {
+    match file::stream(&plane, &user, file::Shown { path: &path, anchor: None, mime, name, tag: None }, headers, cut).await {
         Ok(r) => r,
         Err(n) => file::refuse(n, rec_fail),
     }

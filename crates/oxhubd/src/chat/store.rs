@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS files_msg ON files (msg_id);
 CREATE INDEX IF NOT EXISTS files_state ON files (state, expires_at);
+CREATE TABLE IF NOT EXISTS file_store (one INTEGER PRIMARY KEY CHECK (one = 1), id TEXT NOT NULL);
 ";
 
 pub(crate) const COLS: &str ="x.msg_id, x.space_id, x.user_id, x.t, x.content, x.kind, x.target, x.ref_id, x.keys, x.ext, x.talk, x.file";
@@ -1168,6 +1169,18 @@ impl Store {
                 v.push(db(i)?);
             }
             Ok(v)
+        })
+    }
+
+    pub fn file_store(&self, offer: Option<&str>) -> Result<Option<String>, Code> {
+        if let Form::Pg(p) = &self.form {
+            return p.file_store(offer);
+        }
+        self.with(|c| {
+            if let Some(o) = offer {
+                db(c.execute("INSERT INTO file_store (one, id) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING", params![o]))?;
+            }
+            db(c.query_row("SELECT id FROM file_store WHERE one = 1", [], |r| r.get::<_, String>(0)).optional())
         })
     }
 

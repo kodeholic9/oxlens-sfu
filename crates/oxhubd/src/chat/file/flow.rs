@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CHAT-FILE-GUARD · 연:RULE-CHAT-FILE-PUT · 연:RULE-CHAT-FILE-DOWNLOAD · model: claude-opus-5-5
-//! 바이트 흐름 — 받기: 창(덩이 셋) 안에서 앞서 읽고 버퍼를 복사 없이 소켓에 넘긴다(소켓이 다 보내면 버퍼와 창 칸이 돌아온다). 올리기: 쓰는 동안 다음 묶음을 모은다(묶음이 차면 소켓을 읽지 않는다). 시한 동안 소켓이 덩이 하나도 안 가져가면(올리기는 조각 하나도 안 오면) 연결을 끊고 허가 · 버퍼를 거둔다 · 요청이 버려지면 쓰던 파일을 지운다.
+//! 바이트 흐름 — 받기: 창(덩이 셋) 안에서 앞서 읽고 버퍼를 복사 없이 소켓에 넘긴다(소켓이 다 보내면 버퍼와 창 칸이 돌아온다). 올리기: 쓰는 동안 다음 묶음을 모은다(묶음이 차면 소켓을 읽지 않는다). 시한마다 덩이 하나(256 KiB)를 못 옮기면(받기 · 올리기 같은 규칙 · 디스크를 기다리는 시간은 세지 않는다) 연결을 끊고 허가 · 버퍼를 거둔다 · 요청이 버려지면 쓰던 파일을 지운다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,12 +106,14 @@ where
     let (mut parts, mut n): (Vec<Bytes>, usize) = (Vec::new(), 0);
     let mut end = false;
     let mut writing: Option<Write<'_>> = None;
+    let mut until = tokio::time::Instant::now() + stall;
     loop {
         if writing.is_none() && (n >= CHUNK || (end && n > 0)) {
             let b = std::mem::take(&mut parts);
             writing = Some(Box::pin(file.write(at, b)));
             at += n as u64;
             n = 0;
+            until = tokio::time::Instant::now() + stall;
         }
         if end && n == 0 && writing.is_none() {
             return if got == size { Ok(()) } else { Err(Stop::Length) };
@@ -121,7 +123,7 @@ where
                 r.map_err(Stop::Disk)?;
                 writing = None;
             }
-            c = tokio::time::timeout(stall, body.next()), if !end && n < CHUNK => match c {
+            c = tokio::time::timeout_at(until, body.next()), if !end && n < CHUNK => match c {
                 Err(_) => return Err(Stop::Stalled),
                 Ok(None) => end = true,
                 Ok(Some(Err(_))) => return Err(Stop::Body),
@@ -136,6 +138,38 @@ where
                     }
                 }
             },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Small {
+    Over,
+    Stalled,
+    Body,
+}
+
+pub async fn small<S, E>(mut body: S, cap: usize, stall: Duration) -> Result<Vec<u8>, Small>
+where
+    S: futures_util::Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    let mut out = Vec::new();
+    let (mut until, mut mark) = (tokio::time::Instant::now() + stall, 0usize);
+    loop {
+        match tokio::time::timeout_at(until, body.next()).await {
+            Err(_) => return Err(Small::Stalled),
+            Ok(None) => return Ok(out),
+            Ok(Some(Err(_))) => return Err(Small::Body),
+            Ok(Some(Ok(b))) => {
+                if out.len() + b.len() > cap {
+                    return Err(Small::Over);
+                }
+                out.extend_from_slice(&b);
+                if out.len() - mark >= CHUNK {
+                    mark = out.len();
+                    until = tokio::time::Instant::now() + stall;
+                }
+            }
         }
     }
 }

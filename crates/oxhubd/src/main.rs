@@ -12,6 +12,8 @@ use oxhubd::ops::supervisor::{Role, SupCfg, Supervisor, UnitState};
 use oxhubd::ops::{self, Hub};
 use oxhubd::ses::{self, token::Accounts};
 
+const FILE_FIRST_LOOK: Duration = Duration::from_secs(2);
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.iter().any(|a| a == "--version") {
@@ -201,10 +203,12 @@ async fn run(cfg: HubCfg) -> i32 {
                             return 2;
                         }
                     };
-                    let (fc, st, pl) = (fc.clone(), chat.store.clone(), plane.clone());
-                    match plane.on(async move { oxhubd::chat::file::Files::open(&fc, st, pl).await }).await.unwrap_or_else(|| Err("file runtime".into())) {
+                    match oxhubd::chat::file::Files::open(fc, chat.store.clone(), plane.clone()) {
                         Ok(f) => {
                             let f = Arc::new(f);
+                            let first = f.clone();
+                            let _ = tokio::time::timeout(FILE_FIRST_LOOK, plane.on(async move { first.watch_once().await })).await;
+                            plane.rt.spawn(f.clone().watch_loop());
                             plane.rt.spawn(f.clone().sweep_loop());
                             let _ = ctx.files.set(f);
                         }

@@ -1,8 +1,9 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CHAT-FILE-DRIVER · 정:IMPL-CFG-SYSTEM-FILE · 연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-DOWNLOAD · model: claude-opus-5-5
-//! s3 드라이버 — 키 `[접두/]{id}/{종류}` · 클라에는 서명 주소(올리기 PUT · 내려받기 GET) · 게이트웨이 자신의 HEAD · GET · PUT · DELETE 도 서명 주소로 · `endpoint` 가 있으면 경로 꼴(`{endpoint}/{버킷}/{키}`) · 없으면 AWS 가상 호스트 꼴 · 자격은 표준 사슬(환경 변수 `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `AWS_SESSION_TOKEN` → 인스턴스 역할 IMDSv2 · 만료 5분 전 다시 받음) · 비밀 키는 시스템 파일에 싣지 않는다.
+//! s3 드라이버 — 키 `[접두/]{id}/{종류}` · 클라에는 서명 주소(올리기 PUT · 내려받기 GET) · 게이트웨이 자신의 HEAD · GET · PUT · DELETE 도 서명 주소로 · `endpoint` 가 있으면 경로 꼴(`{endpoint}/{버킷}/{키}`) · 없으면 AWS 가상 호스트 꼴 · 자격은 표준 사슬(환경 변수 `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `AWS_SESSION_TOKEN` → 인스턴스 역할 IMDSv2 · 만료 5분 전 다시 받음) · 비밀 키는 시스템 파일에 싣지 않는다 · 올리기 주소는 크기와 「없을 때만」을 서명에 넣는다 · 임시 자격이면 주소 수명은 자격이 끝날 때까지 · 요청 시한은 머리 30초 · 그 뒤 조각마다 30초 · 닿지 못하거나 5xx 면 저장소 장애.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,13 +11,12 @@ use bytes::Bytes;
 use common::system::FileSection;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper_util::rt::TokioIo;
-use oxsig::Code;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use super::Variant;
-use super::disk::{self, Engine, Held};
+use super::disk::{Engine, Fault, Held, Temp};
 use super::sigv4::{Creds, Presign, amz_date, enc_path, presign};
 
 pub const REGION_DEFAULT: &str = "us-east-1";
@@ -32,6 +32,7 @@ pub struct S3 {
     tls: TlsConnector,
     disk: Arc<Engine>,
     cached: Mutex<Option<(Creds, u64)>>,
+    down: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +103,7 @@ impl S3 {
             tls: crate::hook::webhook::tls(),
             disk,
             cached: Mutex::new(None),
+            down: AtomicBool::new(false),
         })
     }
 
@@ -119,139 +121,199 @@ impl S3 {
         }
     }
 
-    pub fn url_with(&self, c: &Creds, method: &str, key: &str, secs: u64, now_ms: u64, extra: &[(&str, String)]) -> String {
+    pub fn url_with(&self, c: &Creds, method: &str, key: &str, secs: u64, now_ms: u64, with: With<'_>) -> String {
         let (https, host, path) = self.where_of(key);
         let date = amz_date(now_ms);
-        presign(c, &Presign { method, scheme: if https { "https" } else { "http" }, host: &host, path: &path, region: &self.region, amz_date: &date, expires: secs, extra })
+        presign(c, &Presign { method, scheme: if https { "https" } else { "http" }, host: &host, path: &path, region: &self.region, amz_date: &date, expires: secs, extra: with.query, headers: with.headers })
     }
 
-    pub async fn url(&self, method: &str, id: &str, v: Variant, secs: u64, extra: &[(&str, String)]) -> Result<String, Code> {
-        let c = self.creds().await?;
-        Ok(self.url_with(&c, method, &self.key(id, v), secs, common::now_ms(), extra))
+    pub async fn url(&self, method: &str, id: &str, v: Variant, secs: u64, with: With<'_>) -> Result<String, Fault> {
+        let (c, until) = self.creds().await?;
+        let now = common::now_ms();
+        Ok(self.url_with(&c, method, &self.key(id, v), life(secs, until, now), now, with))
     }
 
-    async fn creds(&self) -> Result<Creds, Code> {
+    async fn creds(&self) -> Result<(Creds, Option<u64>), Fault> {
         if let Some(c) = env_creds() {
-            return Ok(c);
+            return Ok((c, None));
         }
         let now = common::now_ms();
         if let Some((c, until)) = self.cached.lock().ok().and_then(|g| g.clone())
             && until > now + REFRESH_EARLY_MS
         {
-            return Ok(c);
+            return Ok((c, Some(until)));
         }
         let (c, until) = imds().await.ok_or_else(|| {
             tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-DRIVER", "s3 credentials — no AWS_* environment and no instance role");
-            Code::InternalError
+            Fault::Away
         })?;
         if let Ok(mut g) = self.cached.lock() {
             *g = Some((c.clone(), until));
         }
-        Ok(c)
+        Ok((c, Some(until)))
     }
 
-    pub async fn head(&self, id: &str, v: Variant) -> Result<Option<u64>, Code> {
-        let url = self.url("HEAD", id, v, 60, &[]).await?;
-        let (st, len, _) = request(&self.tls, "HEAD", &url, None, None, Sink::Head).await?;
-        match st {
-            200 => Ok(len),
-            404 | 403 => Ok(None),
-            _ => Err(Code::InternalError),
+    fn told(&self, what: &str, r: Result<Got, String>) -> Result<Got, Fault> {
+        let bad = match &r {
+            Ok(g) if g.status < 500 => None,
+            Ok(g) => Some(format!("{what} {}", g.status)),
+            Err(e) => Some(format!("{what} {e}")),
+        };
+        if self.down.swap(bad.is_some(), Ordering::AcqRel) != bad.is_some() {
+            match &bad {
+                Some(why) => tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-DRIVER", bucket = %self.bucket, "file store not available — file requests get 503 until it is back: {why}"),
+                None => tracing::info!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-DRIVER", bucket = %self.bucket, "file store answers again"),
+            }
+        }
+        match (bad, r) {
+            (None, Ok(g)) => Ok(g),
+            _ => Err(Fault::Away),
         }
     }
 
-    pub async fn put(&self, id: &str, v: Variant, bytes: Vec<u8>, mime: &str) -> Result<(), Code> {
-        let url = self.url("PUT", id, v, 300, &[]).await?;
-        let (st, _, _) = request(&self.tls, "PUT", &url, Some(Bytes::from(bytes)), Some(mime), Sink::Drop).await?;
-        if (200..300).contains(&st) { Ok(()) } else { Err(Code::InternalError) }
-    }
-
-    pub async fn delete(&self, id: &str, v: Variant) -> Result<(), Code> {
-        let url = self.url("DELETE", id, v, 60, &[]).await?;
-        let (st, _, _) = request(&self.tls, "DELETE", &url, None, None, Sink::Drop).await?;
-        if (200..300).contains(&st) || st == 404 { Ok(()) } else { Err(Code::InternalError) }
-    }
-
-    pub async fn fetch(&self, id: &str, v: Variant) -> Result<Option<PathBuf>, Code> {
-        let url = self.url("GET", id, v, 300, &[]).await?;
-        let to = std::env::temp_dir().join(format!("oxfile-{id}-{}-{}", v.leaf(), disk::unique()));
-        let (st, _, _) = request(&self.tls, "GET", &url, None, None, Sink::File(self.disk.clone(), to.clone())).await?;
-        match st {
-            200 => Ok(Some(to)),
-            404 | 403 => {
-                disk::drop_file(&self.disk, to);
-                Ok(None)
-            }
-            _ => {
-                disk::drop_file(&self.disk, to);
-                Err(Code::InternalError)
-            }
+    fn ok(&self, what: &str, g: &Got) -> Result<(), Fault> {
+        if (200..300).contains(&g.status) {
+            return Ok(());
         }
+        tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-DRIVER", bucket = %self.bucket, status = g.status, "s3 {what} refused");
+        Err(Fault::Away)
     }
+
+    pub async fn head(&self, id: &str, v: Variant) -> Result<Option<u64>, Fault> {
+        let url = self.url("HEAD", id, v, 60, With::default()).await?;
+        let g = self.told("HEAD", request(&self.tls, "HEAD", &url, None, &[], Sink::Head).await)?;
+        if matches!(g.status, 404 | 403) {
+            return Ok(None);
+        }
+        self.ok("HEAD", &g).map(|()| g.len)
+    }
+
+    pub async fn put(&self, id: &str, v: Variant, bytes: Vec<u8>, mime: &str) -> Result<(), Fault> {
+        let url = self.url("PUT", id, v, 300, With::default()).await?;
+        let g = self.told("PUT", request(&self.tls, "PUT", &url, Some(Bytes::from(bytes)), &[("content-type", mime)], Sink::Drop).await)?;
+        self.ok("PUT", &g)
+    }
+
+    pub async fn delete(&self, id: &str, v: Variant) -> Result<(), Fault> {
+        let url = self.url("DELETE", id, v, 60, With::default()).await?;
+        let g = self.told("DELETE", request(&self.tls, "DELETE", &url, None, &[], Sink::Drop).await)?;
+        if g.status == 404 { Ok(()) } else { self.ok("DELETE", &g) }
+    }
+
+    pub async fn first(&self, id: &str, v: Variant, n: usize) -> Result<Vec<u8>, Fault> {
+        let url = self.url("GET", id, v, 60, With::default()).await?;
+        let range = format!("bytes=0-{}", n.saturating_sub(1));
+        let mut g = self.told("GET", request(&self.tls, "GET", &url, None, &[("range", &range)], Sink::First(n)).await)?;
+        if g.status == 416 {
+            return Ok(Vec::new());
+        }
+        self.ok("GET", &g).map(|()| std::mem::take(&mut g.bytes))
+    }
+
+    pub async fn fetch(&self, id: &str, v: Variant) -> Result<Temp, Fault> {
+        let url = self.url("GET", id, v, 300, With::default()).await?;
+        let to = Temp::new(&self.disk, id);
+        let g = self.told("GET", request(&self.tls, "GET", &url, None, &[], Sink::File(self.disk.clone(), to.path.clone())).await)?;
+        self.ok("GET", &g).map(|()| to)
+    }
+}
+
+pub fn life(secs: u64, until: Option<u64>, now: u64) -> u64 {
+    until.map_or(secs, |u| secs.min(u.saturating_sub(now) / 1_000)).max(1)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct With<'a> {
+    pub query: &'a [(&'a str, String)],
+    pub headers: &'a [(&'a str, String)],
 }
 
 pub enum Sink {
     Head,
     Drop,
+    First(usize),
     File(Arc<Engine>, PathBuf),
 }
 
-pub async fn request(tls: &TlsConnector, method: &str, url: &str, body: Option<Bytes>, mime: Option<&str>, sink: Sink) -> Result<(u16, Option<u64>, ()), Code> {
-    tokio::time::timeout(IO_TIMEOUT, request_once(tls, method, url, body, mime, sink)).await.unwrap_or(Err(Code::InternalError))
+#[derive(Debug, Default)]
+pub struct Got {
+    pub status: u16,
+    pub len: Option<u64>,
+    pub bytes: Vec<u8>,
 }
 
-async fn request_once(tls: &TlsConnector, method: &str, url: &str, body: Option<Bytes>, mime: Option<&str>, sink: Sink) -> Result<(u16, Option<u64>, ()), Code> {
-    let t = target_of(url).ok_or(Code::InternalError)?;
+async fn soon<T>(what: &str, f: impl Future<Output = T>) -> Result<T, String> {
+    tokio::time::timeout(IO_TIMEOUT, f).await.map_err(|_| format!("{what}: no answer in {}s", IO_TIMEOUT.as_secs()))
+}
+
+pub async fn request(tls: &TlsConnector, method: &str, url: &str, body: Option<Bytes>, heads: &[(&str, &str)], sink: Sink) -> Result<Got, String> {
+    let t = target_of(url).ok_or("url")?;
     let host = if (t.https && t.port == 443) || (!t.https && t.port == 80) { t.host.clone() } else { format!("{}:{}", t.host, t.port) };
-    let tcp = TcpStream::connect((t.host.as_str(), t.port)).await.map_err(|_| Code::InternalError)?;
+    let tcp = soon("connect", TcpStream::connect((t.host.as_str(), t.port))).await?.map_err(|e| format!("connect: {e}"))?;
     let mut b = hyper::Request::builder().method(method).uri(t.path_query.as_str()).header(hyper::header::HOST, host);
-    if let Some(m) = mime {
-        b = b.header(hyper::header::CONTENT_TYPE, m);
+    for (k, v) in heads {
+        b = b.header(*k, *v);
     }
     let len = body.as_ref().map_or(0, Bytes::len);
     if method == "PUT" {
         b = b.header(hyper::header::CONTENT_LENGTH, len);
     }
-    let req = b.body(Full::new(body.unwrap_or_default())).map_err(|_| Code::InternalError)?;
+    let req = b.body(Full::new(body.unwrap_or_default())).map_err(|e| e.to_string())?;
     if t.https {
-        let name = ServerName::try_from(t.host.clone()).map_err(|_| Code::InternalError)?;
-        let s = tls.connect(name, tcp).await.map_err(|_| Code::InternalError)?;
+        let name = ServerName::try_from(t.host.clone()).map_err(|e| e.to_string())?;
+        let s = soon("tls", tls.connect(name, tcp)).await?.map_err(|e| format!("tls: {e}"))?;
         send(TokioIo::new(s), req, sink).await
     } else {
         send(TokioIo::new(tcp), req, sink).await
     }
 }
 
-async fn send<I>(io: I, req: hyper::Request<Full<Bytes>>, sink: Sink) -> Result<(u16, Option<u64>, ()), Code>
+async fn send<I>(io: I, req: hyper::Request<Full<Bytes>>, sink: Sink) -> Result<Got, String>
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let (mut s, conn) = hyper::client::conn::http1::handshake(io).await.map_err(|_| Code::InternalError)?;
-    tokio::spawn(async move {
+    let (mut s, conn) = hyper::client::conn::http1::handshake(io).await.map_err(|e| e.to_string())?;
+    let conn = tokio::spawn(async move {
         let _ = conn.await;
     });
-    let res = s.send_request(req).await.map_err(|_| Code::InternalError)?;
-    let st = res.status().as_u16();
-    let len = res.headers().get(hyper::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    let _end = End(conn.abort_handle());
+    let res = soon("answer", s.send_request(req)).await?.map_err(|e| e.to_string())?;
+    let mut got = Got { status: res.status().as_u16(), ..Got::default() };
+    got.len = res.headers().get(hyper::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    if matches!(sink, Sink::Head) {
+        return Ok(got);
+    }
     let mut body = res.into_body();
-    match sink {
-        Sink::Head => {}
-        Sink::Drop => while let Some(f) = body.frame().await {
-            f.map_err(|_| Code::InternalError)?;
-        },
-        Sink::File(d, p) => {
-            let f = Held::create(&d, &p).await.map_err(|_| Code::InternalError)?;
-            let mut at = 0u64;
-            while let Some(fr) = body.frame().await {
-                if let Ok(b) = fr.map_err(|_| Code::InternalError)?.into_data() {
-                    let n = b.len() as u64;
-                    f.write(at, vec![b]).await.map_err(|_| Code::InternalError)?;
-                    at += n;
-                }
+    let file = match &sink {
+        Sink::File(d, p) if got.status == 200 => Some(Held::create(d, None, p).await.map_err(|e| format!("temp: {e:?}"))?),
+        _ => None,
+    };
+    let mut at = 0u64;
+    while let Some(f) = soon("bytes", body.frame()).await? {
+        let Ok(b) = f.map_err(|e| e.to_string())?.into_data() else { continue };
+        let n = b.len();
+        if let Some(f) = &file {
+            f.write(at, vec![b]).await.map_err(|e| format!("temp: {e:?}"))?;
+        } else if let Sink::First(max) = &sink {
+            got.bytes.extend_from_slice(&b[..n.min(max - got.bytes.len())]);
+            if got.bytes.len() >= *max {
+                break;
             }
         }
+        at += n as u64;
     }
-    Ok((st, len, ()))
+    if file.is_some() && got.len.is_some_and(|l| l != at) {
+        return Err("bytes: ended early".into());
+    }
+    Ok(got)
+}
+
+struct End(tokio::task::AbortHandle);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 async fn imds_call(method: &str, path: &str, headers: &[(&str, &str)]) -> Option<(u16, String)> {

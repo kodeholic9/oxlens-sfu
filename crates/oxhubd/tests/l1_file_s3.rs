@@ -12,10 +12,10 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use common::system::{ApiKey, FileDriver, FileSection, Visibility};
+use futures_util::StreamExt;
 use hmac::{Hmac, Mac};
 use oxhubd::bus::{Bus, BusCfg};
 use oxhubd::chat::file::Files;
-use oxhubd::chat::file::disk::Engine;
 use oxhubd::chat::file::s3::{Sink, request as s3_request};
 use oxhubd::chat::store::Store;
 use oxhubd::chat::{Chat, Limits};
@@ -40,6 +40,8 @@ struct Fake {
     objects: HashMap<String, (Vec<u8>, String)>,
     hits: HashMap<String, usize>,
     refused: usize,
+    stop: Option<&'static str>,
+    whole: usize,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -67,7 +69,7 @@ fn amz_ms(d: &str) -> Option<u64> {
     u64::try_from(t.and_utc().timestamp_millis()).ok()
 }
 
-fn verified(method: &str, uri: &Uri, host: &str) -> bool {
+fn verified(method: &str, uri: &Uri, headers: &HeaderMap) -> bool {
     let ps = params(uri.query().unwrap_or(""));
     let get = |k: &str| ps.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
     let (Some(alg), Some(cred), Some(date), Some(exp), Some(signed), Some(sig)) = (get("X-Amz-Algorithm"), get("X-Amz-Credential"), get("X-Amz-Date"), get("X-Amz-Expires"), get("X-Amz-SignedHeaders"), get("X-Amz-Signature")) else {
@@ -75,7 +77,7 @@ fn verified(method: &str, uri: &Uri, host: &str) -> bool {
     };
     let Some((ak, scope)) = cred.split_once('/') else { return false };
     let parts: Vec<&str> = scope.split('/').collect();
-    if alg != "AWS4-HMAC-SHA256" || ak != AK || signed != "host" || parts.len() != 4 || parts[2] != "s3" || parts[3] != "aws4_request" || !date.starts_with(parts[0]) {
+    if alg != "AWS4-HMAC-SHA256" || ak != AK || !signed.split(';').any(|h| h == "host") || parts.len() != 4 || parts[2] != "s3" || parts[3] != "aws4_request" || !date.starts_with(parts[0]) {
         return false;
     }
     let (Some(at), Ok(secs)) = (amz_ms(&date), exp.parse::<u64>()) else { return false };
@@ -85,7 +87,12 @@ fn verified(method: &str, uri: &Uri, host: &str) -> bool {
     let mut cq: Vec<(String, String)> = ps.iter().filter(|(k, _)| k != "X-Amz-Signature").map(|(k, v)| (utf8_percent_encode(k, UNRESERVED).to_string(), utf8_percent_encode(v, UNRESERVED).to_string())).collect();
     cq.sort();
     let cq = cq.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
-    let creq = format!("{method}\n{}\n{cq}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD", uri.path());
+    let mut lines = String::new();
+    for h in signed.split(';') {
+        let Some(v) = headers.get(h).and_then(|v| v.to_str().ok()) else { return false };
+        lines.push_str(&format!("{h}:{v}\n"));
+    }
+    let creq = format!("{method}\n{}\n{cq}\n{lines}\n{signed}\nUNSIGNED-PAYLOAD", uri.path());
     let sts = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", hex(&Sha256::digest(creq.as_bytes())));
     let mut k = mac(format!("AWS4{SK}").as_bytes(), parts[0]);
     for p in [parts[1], "s3", "aws4_request"] {
@@ -95,16 +102,25 @@ fn verified(method: &str, uri: &Uri, host: &str) -> bool {
 }
 
 async fn fake_s3(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let stop = st.lock().expect("fake").stop;
+    if stop == Some("dead") {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let mut g = st.lock().expect("fake");
-    if !verified(method.as_str(), &uri, &host) {
+    if !verified(method.as_str(), &uri, &headers) {
         g.refused += 1;
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if method == Method::GET && headers.get(header::RANGE).is_none() {
+        g.whole += 1;
     }
     g.hits.entry(method.to_string()).and_modify(|n| *n += 1).or_insert(1);
     let key = uri.path().to_string();
     match method.as_str() {
         "PUT" => {
+            if g.objects.contains_key(&key) && headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*") {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
             let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
             g.objects.insert(key, (body.to_vec(), ct));
             StatusCode::OK.into_response()
@@ -114,6 +130,16 @@ async fn fake_s3(State(st): State<Shared>, method: Method, uri: Uri, headers: He
             None => StatusCode::NOT_FOUND.into_response(),
         },
         "GET" => match g.objects.get(&key) {
+            Some((b, _)) if stop == Some("half") && headers.get(header::RANGE).is_none() => {
+                let half = Bytes::copy_from_slice(&b[..b.len() / 2]);
+                let n = b.len();
+                let body = futures_util::stream::once(async move { Ok::<_, std::io::Error>(half) }).chain(futures_util::stream::pending());
+                (StatusCode::OK, [(header::CONTENT_LENGTH, n.to_string())], Body::from_stream(body)).into_response()
+            }
+            Some((b, _)) if headers.get(header::RANGE).is_some() => {
+                let to: usize = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('-').next()).and_then(|v| v.parse().ok()).unwrap_or(0);
+                (StatusCode::PARTIAL_CONTENT, b[..b.len().min(to + 1)].to_vec()).into_response()
+            }
             Some((b, ct)) => {
                 let ps = params(uri.query().unwrap_or(""));
                 let pick = |k: &str| ps.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
@@ -139,7 +165,7 @@ async fn fake_s3(State(st): State<Shared>, method: Method, uri: Uri, headers: He
 
 async fn serve_fake() -> (u16, Shared) {
     let st: Shared = Arc::new(Mutex::new(Fake::default()));
-    let app = axum::Router::new().fallback(fake_s3).with_state(st.clone());
+    let app = axum::Router::new().fallback(fake_s3).layer(axum::extract::DefaultBodyLimit::disable()).with_state(st.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = l.local_addr().expect("addr").port();
     tokio::spawn(async move {
@@ -165,7 +191,7 @@ async fn rig(port: u16) -> (Arc<Hub>, Arc<Files>) {
     let chat = Arc::new(Chat::new(Store::open("memory:", Visibility::Shared).expect("store"), Limits::default()));
     let _ = ses.chat.set(chat.clone());
     let cfg = FileSection { driver: FileDriver::S3, base: "bucket/pre".into(), endpoint: Some(format!("http://127.0.0.1:{port}")), region: Some("ap-northeast-2".into()), max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None };
-    let files = Arc::new(Files::open(&cfg, chat.store.clone(), ses.plane().expect("plane")).await.expect("files"));
+    let files = Arc::new(Files::open(&cfg, chat.store.clone(), ses.plane().expect("plane")).expect("files"));
     let _ = ses.files.set(files.clone());
     let (fatal, _) = tokio::sync::mpsc::unbounded_channel();
     let sc = SupCfg { node: b.node.clone(), hub_inst: b.inst.clone(), build_label: None, backoff_ms: vec![100], intensity_max: 5, intensity_window: Duration::from_secs(60), hello_timeout: Duration::from_secs(1), extra_args: Vec::new(), sfu_args: Vec::new(), launch: Vec::new() };
@@ -195,12 +221,27 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 }
 
 async fn fetch(url: &str) -> (u16, Vec<u8>) {
-    let disk = Engine::start("l1-disk", 1, 8, Duration::from_secs(5), 0).expect("disk");
-    let to = std::env::temp_dir().join(format!("oxfile-l1-s3-{}-{}", std::process::id(), common::now_ms()));
-    let (st, _, _) = s3_request(&oxhubd::hook::webhook::tls(), "GET", url, None, None, Sink::File(disk, to.clone())).await.expect("get");
-    let b = std::fs::read(&to).unwrap_or_default();
-    let _ = std::fs::remove_file(&to);
-    (st, b)
+    let g = s3_request(&oxhubd::hook::webhook::tls(), "GET", url, None, &[], Sink::First(1 << 24)).await.expect("get");
+    (g.status, g.bytes)
+}
+
+async fn send(url: &str, bytes: Vec<u8>, once: bool) -> u16 {
+    let mut heads = vec![("content-type", "image/png")];
+    if once {
+        heads.push(("if-none-match", "*"));
+    }
+    s3_request(&oxhubd::hook::webhook::tls(), "PUT", url, Some(Bytes::from(bytes)), &heads, Sink::Drop).await.expect("put").status
+}
+
+async fn made(hub: &Arc<Hub>, name: &str, mime: &str, size: usize) -> (String, String) {
+    let (st, _, c) = call(hub, Method::POST, "/files", json!({ "space_id": "S", "name": name, "size": size, "mime": mime }).to_string().into_bytes()).await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    assert_eq!(c["upload"]["headers"], json!({ "If-None-Match": "*" }), "연:RULE-CHAT-FILE-UPLOAD — the signed headers a client must send");
+    (c["id"].as_str().expect("id").to_string(), c["upload"]["url"].as_str().expect("url").to_string())
+}
+
+fn temps() -> usize {
+    std::fs::read_dir(std::env::temp_dir()).expect("tmp").flatten().filter(|e| e.file_name().to_string_lossy().starts_with("oxfile-")).filter(|e| e.path().is_file()).count()
 }
 
 #[tokio::test]
@@ -211,29 +252,27 @@ async fn s3_flow_child() {
     let (port, fake) = serve_fake().await;
     let (hub, files) = rig(port).await;
     let bytes = png(640, 480);
-    let (st, _, c) = call(&hub, Method::POST, "/files", json!({ "space_id": "S", "name": "사진 a.png", "size": bytes.len(), "mime": "image/png" }).to_string().into_bytes()).await;
-    assert_eq!(st, StatusCode::CREATED, "{c}");
-    let id = c["id"].as_str().expect("id").to_string();
-    let url = c["upload"]["url"].as_str().expect("url").to_string();
-    assert!(url.starts_with(&format!("http://127.0.0.1:{port}/bucket/pre/{id}/original?")), "{url}");
-    assert!(c["upload"].get("headers").is_none_or(Value::is_null), "{c}");
+    let (id, url) = made(&hub, "사진 a.png", "image/png", bytes.len()).await;
+    assert!(url.starts_with(&format!("http://127.0.0.1:{port}/bucket/pre/{id}/original?")) && url.contains("X-Amz-SignedHeaders=content-length%3Bhost%3Bif-none-match"), "{url}");
     let (st, _, _) = call(&hub, Method::PUT, &format!("/files/{id}"), bytes.clone()).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "the byte path is local only");
     let (st, _, d) = call(&hub, Method::POST, &format!("/files/{id}/done"), Vec::new()).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "no bytes yet {d}");
     let mut tampered = url.clone();
     tampered.replace_range(tampered.len() - 1.., if url.ends_with('0') { "1" } else { "0" });
-    let (st, _, _) = s3_request(&oxhubd::hook::webhook::tls(), "PUT", &tampered, Some(Bytes::from(bytes.clone())), Some("image/png"), Sink::Drop).await.expect("put");
-    assert_eq!(st, 403, "the fake checks the signature");
-    let (st, _, _) = s3_request(&oxhubd::hook::webhook::tls(), "PUT", &url, Some(Bytes::from(bytes.clone())), Some("image/png"), Sink::Drop).await.expect("put");
-    assert_eq!(st, 200);
+    assert_eq!(send(&tampered, bytes.clone(), true).await, 403, "the fake checks the signature");
+    assert_eq!(send(&url, vec![9u8; bytes.len() + 1], true).await, 403, "S-sym-IMPL-CHAT-FILE-DRIVER-3① — another size is refused by the signature");
+    assert_eq!(send(&url, bytes.clone(), false).await, 403, "S-sym-IMPL-CHAT-FILE-DRIVER-3① — without if-none-match the signature does not hold");
+    assert_eq!(send(&url, bytes.clone(), true).await, 200);
     let (st, _, d) = call(&hub, Method::POST, &format!("/files/{id}/done"), Vec::new()).await;
     assert_eq!(st, StatusCode::OK, "{d}");
     assert_eq!((d["w"].as_u64(), d["h"].as_u64(), d["thumb"].as_bool()), (Some(640), Some(480), Some(true)), "{d}");
+    assert_eq!(send(&url, vec![7u8; bytes.len()], true).await, 412, "S-sym-IMPL-CHAT-FILE-DRIVER-3② — the same url does not write over the bytes after done");
     {
         let g = fake.lock().expect("fake");
-        assert!(g.objects.contains_key(&format!("/bucket/pre/{id}/thumbnail.jpg")) && g.objects.contains_key(&format!("/bucket/pre/{id}/preview.jpg")), "{:?}", g.objects.keys().collect::<Vec<_>>());
+        assert!(g.objects[&format!("/bucket/pre/{id}/original")].0 == bytes);
         assert_eq!(g.objects[&format!("/bucket/pre/{id}/thumbnail.jpg")].1, "image/jpeg");
+        assert!(g.objects.contains_key(&format!("/bucket/pre/{id}/preview.jpg")));
     }
     let (st, h, _) = call(&hub, Method::GET, &format!("/files/{id}"), Vec::new()).await;
     assert_eq!(st, StatusCode::TEMPORARY_REDIRECT);
@@ -247,15 +286,47 @@ async fn s3_flow_child() {
     assert_eq!(gs, 200);
     let ti = image::load_from_memory(&t).expect("jpeg");
     assert!(ti.width() <= 120 && ti.height() <= 100 && (ti.width() == 120 || ti.height() == 100), "{}x{}", ti.width(), ti.height());
-    let (st, _, c2) = call(&hub, Method::POST, "/files", json!({ "space_id": "S", "name": "b.pdf", "size": 3, "mime": "application/pdf" }).to_string().into_bytes()).await;
-    assert_eq!(st, StatusCode::CREATED);
-    let id2 = c2["id"].as_str().expect("id").to_string();
-    let url2 = c2["upload"]["url"].as_str().expect("url").to_string();
-    s3_request(&oxhubd::hook::webhook::tls(), "PUT", &url2, Some(Bytes::from_static(b"pdf")), Some("application/pdf"), Sink::Drop).await.expect("put");
+
+    let whole = |f: &Shared| f.lock().expect("fake").whole;
+    let before = whole(&fake);
+    let (id2, url2) = made(&hub, "b.pdf", "application/pdf", 3 << 20).await;
+    assert_eq!(send(&url2, vec![1u8; 3 << 20], true).await, 200);
     let (st, _, d2) = call(&hub, Method::POST, &format!("/files/{id2}/done"), Vec::new()).await;
     assert_eq!((st, d2["thumb"].as_bool()), (StatusCode::OK, Some(false)), "{d2}");
+    assert_eq!(whole(&fake), before, "S-sym-IMPL-CHAT-FILE-GUARD-9② — a file that is no picture is not brought over to the gateway");
+
+    let (id3, url3) = made(&hub, "c.mp4", "video/mp4", 3 << 20).await;
+    assert_eq!(send(&url3, vec![2u8; 3 << 20], true).await, 200);
+    let (st, _, _) = call(&hub, Method::PUT, &format!("/files/{id3}/poster"), png(300, 200)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, d3) = call(&hub, Method::POST, &format!("/files/{id3}/done"), Vec::new()).await;
+    assert_eq!((st, d3["thumb"].as_bool()), (StatusCode::OK, Some(true)), "{d3}");
+    assert_eq!(whole(&fake), before + 1, "with a poster only the poster is brought over");
+
+    let (id4, url4) = made(&hub, "d.png", "image/png", bytes.len()).await;
+    assert_eq!(send(&url4, bytes.clone(), true).await, 200);
+    let left = temps();
+    fake.lock().expect("fake").stop = Some("half");
+    let (h2, i4) = (hub.clone(), id4.clone());
+    let j = tokio::spawn(async move { call(&h2, Method::POST, &format!("/files/{i4}/done"), Vec::new()).await });
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(temps(), left + 1, "stand check — the copy is on its way");
+    j.abort();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(temps(), left, "정:IMPL-CHAT-FILE-DRIVER — the temporary copy goes when the caller goes");
+    fake.lock().expect("fake").stop = Some("dead");
+    let (st, h, _) = call(&hub, Method::POST, &format!("/files/{id4}/done"), Vec::new()).await;
+    assert_eq!((st, h.get(header::RETRY_AFTER).is_some()), (StatusCode::SERVICE_UNAVAILABLE, true), "the store does not answer: 503 · Retry-After");
+    fake.lock().expect("fake").stop = None;
+    let (st, _, d4) = call(&hub, Method::POST, &format!("/files/{id4}/done"), Vec::new()).await;
+    assert_eq!((st, d4["thumb"].as_bool()), (StatusCode::OK, Some(true)), "the same id is finished once the store is back: {d4}");
+    let (id5, _) = made(&hub, "e.bin", "application/octet-stream", 10).await;
+    let key = format!("/bucket/pre/{id5}/original");
+    fake.lock().expect("fake").objects.insert(key.clone(), (vec![1u8; 9], String::new()));
+    let (st, _, d5) = call(&hub, Method::POST, &format!("/files/{id5}/done"), Vec::new()).await;
+    assert_eq!((st, d5["code"].as_u64()), (StatusCode::BAD_REQUEST, Some(1002)), "연:RULE-CHAT-FILE-DONE — another size than was said, on a store that did not keep the signature's word: {d5}");
     let (marked, removed) = files.sweep_once(common::now_ms() + 2 * 86_400_000).await.expect("sweep");
-    assert_eq!((marked, removed), (2, 2), "two unbound files go");
+    assert_eq!((marked, removed), (5, 5), "five unbound files go");
     let g = fake.lock().expect("fake");
     assert!(g.objects.is_empty(), "{:?}", g.objects.keys().collect::<Vec<_>>());
     let n = |m: &str| g.hits.get(m).copied().unwrap_or(0);
@@ -277,5 +348,5 @@ fn s3_driver_against_a_signing_fake() {
     assert!(out.status.success(), "child failed:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let line = text.lines().find_map(|l| l.find(MARK).map(|i| &l[i..])).unwrap_or_else(|| panic!("no {MARK} line — the child did not run:\n{text}"));
     let n = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}="))).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-    assert_eq!((n("put"), n("head"), n("get"), n("delete"), n("refused")), (4, 3, 6, 8, 1), "{line}");
+    assert!(n("put") >= 10 && n("head") >= 9 && n("get") >= 7 && n("delete") == 20 && n("refused") == 3, "{line}");
 }

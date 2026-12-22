@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CHAT-FILE-DRIVER · 연:RULE-CHAT-FILE-DOWNLOAD · 연:RULE-CHAT-FILE-UPLOAD · model: claude-opus-5-5
-//! S3 서명 주소 — AWS Signature Version 4 쿼리 서명(`X-Amz-*`) · 서명할 머리는 `host` 하나 · 몸은 `UNSIGNED-PAYLOAD` · 날짜 · 지역 · 서비스 `s3` 범위의 키 사슬.
+//! S3 서명 주소 — AWS Signature Version 4 쿼리 서명(`X-Amz-*`) · 서명할 머리는 `host` 와 부르는 쪽이 준 것(올리기 — `content-length` · `if-none-match`) · 몸은 `UNSIGNED-PAYLOAD` · 날짜 · 지역 · 서비스 `s3` 범위의 키 사슬.
 
 use hmac::{Hmac, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -25,6 +25,7 @@ pub struct Presign<'a> {
     pub amz_date: &'a str,
     pub expires: u64,
     pub extra: &'a [(&'a str, String)],
+    pub headers: &'a [(&'a str, String)],
 }
 
 pub fn enc(s: &str) -> String {
@@ -53,12 +54,17 @@ pub fn amz_date(ms: u64) -> String {
 pub fn presign(c: &Creds, p: &Presign<'_>) -> String {
     let day = &p.amz_date[..8];
     let scope = format!("{day}/{}/s3/aws4_request", p.region);
+    let mut heads: Vec<(String, String)> = p.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())).collect();
+    heads.push(("host".into(), p.host.to_string()));
+    heads.sort();
+    let names = heads.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
+    let lines = heads.iter().map(|(k, v)| format!("{k}:{v}\n")).collect::<String>();
     let mut q: Vec<(String, String)> = vec![
         ("X-Amz-Algorithm".into(), "AWS4-HMAC-SHA256".into()),
         ("X-Amz-Credential".into(), format!("{}/{scope}", c.access_key)),
         ("X-Amz-Date".into(), p.amz_date.to_string()),
         ("X-Amz-Expires".into(), p.expires.to_string()),
-        ("X-Amz-SignedHeaders".into(), "host".into()),
+        ("X-Amz-SignedHeaders".into(), names.clone()),
     ];
     if let Some(t) = &c.token {
         q.push(("X-Amz-Security-Token".into(), t.clone()));
@@ -70,7 +76,7 @@ pub fn presign(c: &Creds, p: &Presign<'_>) -> String {
     enc_q.sort();
     let query = enc_q.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
     let path = enc_path(p.path);
-    let canonical = format!("{}\n{path}\n{query}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD", p.method, p.host);
+    let canonical = format!("{}\n{path}\n{query}\n{lines}\n{names}\nUNSIGNED-PAYLOAD", p.method);
     let to_sign = format!("AWS4-HMAC-SHA256\n{}\n{scope}\n{}", p.amz_date, hex(&Sha256::digest(canonical.as_bytes())));
     let k = hmac(format!("AWS4{}", c.secret_key).as_bytes(), day);
     let k = hmac(&k, p.region);

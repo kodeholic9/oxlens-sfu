@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS files_msg ON files (msg_id);
 CREATE INDEX IF NOT EXISTS files_state ON files (state, expires_at);
+CREATE TABLE IF NOT EXISTS file_store (one INTEGER PRIMARY KEY CHECK (one = 1), id TEXT NOT NULL);
 "#;
 
 const SEEN_JOINED: &str =
@@ -816,6 +817,18 @@ impl Pg {
             let c = conn.await?;
             let rows = all(&c, "SELECT id FROM files WHERE state = 'deleted' ORDER BY expires_at, id LIMIT $1", &[&lim]).await?;
             rows.iter().map(|r| get::<String>(r, 0)).collect()
+        })
+    }
+
+    pub(super) fn file_store(&self, offer: Option<&str>) -> Result<Option<String>, Code> {
+        let (conn, offer) = (self.conn(), offer.map(str::to_string));
+        self.call(async move {
+            let c = conn.await?;
+            if let Some(o) = offer {
+                exec(&c, "INSERT INTO file_store (one, id) VALUES (1, $1) ON CONFLICT (one) DO NOTHING", &[&o]).await?;
+            }
+            let rows = all(&c, "SELECT id FROM file_store WHERE one = 1", &[]).await?;
+            rows.first().map(|r| get::<String>(r, 0)).transpose()
         })
     }
 

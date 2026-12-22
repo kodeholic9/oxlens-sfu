@@ -68,7 +68,7 @@ fn the_wall_clock_is_read_only_where_a_time_goes_out() {
         ("oxhubd/hook/webhook.rs deliver", "webhook 서명 ts"),
         ("oxhubd/hook/zgate/mod.rs conn", "3rd 연결 cid 열린 시각"),
         ("oxhubd/chat/file/http.rs create", "파일 created_t · expires_at(만들기 응답 — 연:RULE-CHAT-FILE-UPLOAD)"),
-        ("oxhubd/chat/file/http.rs finish", "파일 done_t(정리가 저장된 벽시계 시각과 견준다 — 정:IMPL-CHAT-FILE-SWEEP)"),
+        ("oxhubd/chat/file/http.rs end", "파일 done_t(정리가 저장된 벽시계 시각과 견준다 — 정:IMPL-CHAT-FILE-SWEEP)"),
         ("oxhubd/chat/file/mod.rs sweep_loop", "파일 정리 기준(저장된 벽시계 시각과 견준다 — 정:IMPL-CHAT-FILE-SWEEP)"),
         ("oxhubd/chat/file/disk.rs sweep_parts", "남은 .part 의 나이(파일 시스템의 수정 시각은 벽시계다 — 정:IMPL-CHAT-FILE-SWEEP 3)"),
         ("oxhubd/chat/file/mod.rs upload", "s3 서명 PUT 수명 = 저장된 expires_at 까지"),

@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CHAT-FILE-GUARD · 연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-DOWNLOAD · model: claude-opus-5-5
-//! 파일 쪽 스레드 한 벌 — 시그널링과 나눈 비동기 런타임(제 워커 · 제 막는 일 풀 — 메타 DB 만 쓴다) · 디스크 엔진 · 썸네일 엔진(낮은 우선순위 · 리눅스) · 버퍼 풀 · 흐름 관문(올리기 · 받기 따로 · 한 사용자 상한 · 줄 상한 · 기다림 시한). 메모리 상한 = 받기 흐름 × 창 × 덩이 + 올리기 흐름 × 묶음 둘 × 덩이 + 썸네일 수 × 풀기 상한.
+//! 파일 쪽 스레드 한 벌 — 시그널링과 나눈 비동기 런타임(제 워커 · 제 막는 일 풀 — 메타 DB 만 쓴다) · 디스크 엔진 · 썸네일 엔진(낮은 우선순위 · 리눅스) · 버퍼 풀 · 흐름 관문(올리기 · 받기 따로 · 한 사용자 상한 · 줄 상한 · 기다림 시한). 메모리 상한 = 받기 흐름 × 창 × 덩이 + 올리기 흐름 × 묶음 둘 × 덩이 + 썸네일 수 × (그림 파일 상한 + 풀기 상한).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +22,7 @@ pub const DISK_THREADS: usize = 16;
 pub const DISK_LINE: usize = 256;
 pub const THUMB_THREADS: usize = 2;
 pub const THUMB_LINE: usize = 32;
+pub const DONE_MAX: Duration = Duration::from_secs(90);
 pub const THUMB_NICE: i32 = 10;
 pub const BUFS_KEEP: usize = 64;
 
@@ -31,6 +32,7 @@ pub struct Knobs {
     pub downloads: usize,
     pub user_uploads: usize,
     pub user_downloads: usize,
+    pub user_thumbs: usize,
     pub line: usize,
     pub wait: Duration,
     pub stall: Duration,
@@ -47,6 +49,7 @@ impl Default for Knobs {
             downloads: FILE_MAX_DOWNLOADS_DEFAULT,
             user_uploads: 4,
             user_downloads: 8,
+            user_thumbs: THUMB_THREADS,
             line: 256,
             wait: Duration::from_secs(75),
             stall: Duration::from_secs(60),
@@ -124,6 +127,8 @@ impl Lane {
         }
         if self.waiting.fetch_add(1, Ordering::AcqRel) >= self.line {
             self.waiting.fetch_sub(1, Ordering::AcqRel);
+            drop(sem);
+            self.forget(user);
             return Err(Code::InternalError);
         }
         let _w = Waiting(self);
@@ -142,6 +147,43 @@ impl Lane {
     }
 }
 
+#[derive(Default)]
+pub struct Doing(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+pub struct Alone<'a> {
+    doing: &'a Doing,
+    id: String,
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Doing {
+    pub async fn enter(&self, id: &str) -> Alone<'_> {
+        let m = self.0.lock().map(|mut g| g.entry(id.to_string()).or_default().clone()).unwrap_or_default();
+        let mut a = Alone { doing: self, id: id.into(), held: None };
+        a.held = Some(m.lock_owned().await);
+        a
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.lock().map_or(0, |g| g.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Drop for Alone<'_> {
+    fn drop(&mut self) {
+        drop(self.held.take());
+        if let Ok(mut g) = self.doing.0.lock()
+            && g.get(&self.id).is_some_and(|m| Arc::strong_count(m) == 1)
+        {
+            g.remove(&self.id);
+        }
+    }
+}
+
 pub struct Plane {
     pub rt: Handle,
     own: Mutex<Option<Runtime>>,
@@ -150,6 +192,7 @@ pub struct Plane {
     pub bufs: Arc<Bufs>,
     pub up: Arc<Lane>,
     pub down: Arc<Lane>,
+    pub thumbs: Arc<Lane>,
     pub knobs: Knobs,
 }
 
@@ -186,6 +229,7 @@ impl Plane {
             bufs: Bufs::new(CHUNK, BUFS_KEEP),
             up: Lane::new(k.uploads, k.user_uploads, k.line, k.wait),
             down: Lane::new(k.downloads, k.user_downloads, k.line, k.wait),
+            thumbs: Lane::new(THUMB_THREADS, k.user_thumbs, k.line, k.thumb_wait),
             knobs: k,
         }))
     }

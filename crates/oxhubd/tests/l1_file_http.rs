@@ -68,7 +68,9 @@ async fn rig(tag: &str, files: Option<(Option<u64>, Option<usize>)>) -> Rig {
         let k = Knobs { downloads: ms.unwrap_or(64), ..Default::default() };
         let plane = Plane::start(k).expect("plane");
         let _ = ses.plane.set(plane.clone());
-        let f = Files::open(&section(&dir.join("files"), mb), chat.store.clone(), plane).await.expect("files");
+        std::fs::create_dir(dir.join("files")).expect("base");
+        let f = Files::open(&section(&dir.join("files"), mb), chat.store.clone(), plane).expect("files");
+        f.watch_once().await;
         let _ = ses.files.set(Arc::new(f));
     }
     let (fatal, _) = tokio::sync::mpsc::unbounded_channel();
@@ -449,7 +451,8 @@ async fn the_sweep_keeps_a_row_whose_bytes_did_not_go_and_two_sweepers_agree() {
         assert_eq!(put(&r.hub, "a", &id, b"z".to_vec(), Some(1)).await.st, StatusCode::NO_CONTENT);
         ids.push(id);
     }
-    let twin = Arc::new(Files::open(&section(&r.dir.join("files"), None), r.chat.store.clone(), files.plane.clone()).await.expect("twin"));
+    let twin = Arc::new(Files::open(&section(&r.dir.join("files"), None), r.chat.store.clone(), files.plane.clone()).expect("twin"));
+    twin.watch_once().await;
     let (a, b) = tokio::join!(files.sweep_once(far), twin.sweep_once(far));
     let (a, b) = (a.expect("a"), b.expect("b"));
     assert_eq!((a.0 + b.0, a.1 + b.1), (6, 6), "S-sym-IMPL-CHAT-FILE-SWEEP-2② — two sweepers: each row marked once and removed once");
@@ -461,13 +464,13 @@ fn s3_signed_urls() {
     let disk = oxhubd::chat::file::disk::Engine::start("l1-disk", 1, 8, Duration::from_secs(5), 0).expect("disk");
     use oxhubd::chat::file::sigv4::{Creds, Presign, presign};
     let c = Creds { access_key: "AKIAIOSFODNN7EXAMPLE".into(), secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(), token: None };
-    let url = presign(&c, &Presign { method: "GET", scheme: "https", host: "examplebucket.s3.amazonaws.com", path: "/test.txt", region: "us-east-1", amz_date: "20130524T000000Z", expires: 86_400, extra: &[] });
+    let url = presign(&c, &Presign { method: "GET", scheme: "https", host: "examplebucket.s3.amazonaws.com", path: "/test.txt", region: "us-east-1", amz_date: "20130524T000000Z", expires: 86_400, extra: &[], headers: &[] });
     assert!(url.ends_with("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), "정:IMPL-CHAT-FILE-DRIVER — AWS SigV4 query example vector: {url}");
     let s3 = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt/pre".into(), endpoint: Some("http://127.0.0.1:9000".into()), region: Some("ap-northeast-2".into()), max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None }, disk.clone()).expect("s3");
     let id = "a".repeat(32);
-    let u = s3.url_with(&c, "PUT", &s3.key(&id, oxhubd::chat::file::Variant::Original), 600, 1_700_000_000_000, &[]);
+    let u = s3.url_with(&c, "PUT", &s3.key(&id, oxhubd::chat::file::Variant::Original), 600, 1_700_000_000_000, Default::default());
     assert!(u.starts_with(&format!("http://127.0.0.1:9000/bkt/pre/{id}/original?")) && u.contains("X-Amz-Expires=600") && u.contains("ap-northeast-2%2Fs3%2Faws4_request"), "path style under the endpoint: {u}");
     let aws = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt".into(), endpoint: None, region: None, max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None }, disk.clone()).expect("s3");
-    let g = aws.url_with(&c, "GET", &aws.key(&id, oxhubd::chat::file::Variant::Thumbnail), 300, 1_700_000_000_000, &[("response-content-disposition", "attachment".into())]);
+    let g = aws.url_with(&c, "GET", &aws.key(&id, oxhubd::chat::file::Variant::Thumbnail), 300, 1_700_000_000_000, oxhubd::chat::file::s3::With { query: &[("response-content-disposition", "attachment".into())], headers: &[] });
     assert!(g.starts_with(&format!("https://bkt.s3.us-east-1.amazonaws.com/{id}/thumbnail.jpg?")) && g.contains("response-content-disposition=attachment"), "virtual host · response header override: {g}");
 }
