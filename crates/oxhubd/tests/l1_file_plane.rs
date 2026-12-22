@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::system::{ApiKey, FileDriver, FileSection, Visibility};
 use oxhubd::bus::{Bus, BusCfg};
 use oxhubd::chat::file::disk::{Engine, Fault, Held, MARK};
-use oxhubd::chat::file::plane::{CHUNK, Knobs, Lane, Plane, WINDOW};
+use oxhubd::chat::file::plane::{self, CHUNK, Knobs, Lane, Plane, WINDOW};
 use oxhubd::chat::file::s3;
 use oxhubd::chat::file::{Files, Variant};
 use oxhubd::chat::store::Store;
@@ -340,7 +340,7 @@ async fn an_upload_that_stops_is_ended() {
 
 #[tokio::test]
 async fn one_user_cannot_take_every_stream_and_a_long_line_is_refused() {
-    let l = Lane::new(4, 2, 3, Duration::from_millis(300));
+    let l = Lane::new(plane::Limits { all: 4, user: 2, line: 3, user_line: 3, wait: Duration::from_millis(300) });
     let a1 = l.enter("a").await.expect("1");
     let _a2 = l.enter("a").await.expect("2");
     let l2 = l.clone();
@@ -366,6 +366,50 @@ async fn one_user_cannot_take_every_stream_and_a_long_line_is_refused() {
     assert_eq!(r.iter().filter(|x| **x).count(), 0, "S-sym-IMPL-CHAT-FILE-GUARD-6② — waiting has an end");
     drop((_a2, _x, _y, _z));
     assert_eq!(l.users(), 0, "정:IMPL-CHAT-FILE-GUARD — a refused user leaves nothing behind");
+}
+
+#[tokio::test]
+async fn one_user_cannot_fill_the_waiting_line_of_any_lane() {
+    let k = Knobs::default();
+    let p = Plane::start(k.clone()).expect("plane");
+    for (what, lane, all) in [("uploads", &p.up, k.uploads), ("downloads", &p.down, k.downloads), ("thumbnails", &p.thumbs, 2)] {
+        let mut held = Vec::new();
+        let mut n = 0;
+        while lane.free() > 0 {
+            for _ in 0..2 {
+                held.push(lane.enter(&format!("other{n}")).await.expect("free"));
+            }
+            n += 1;
+        }
+        assert_eq!(held.len(), all, "stand check — {what} are all taken");
+        let mut greedy = Vec::new();
+        for _ in 0..k.line + 40 {
+            let l = lane.clone();
+            greedy.push(tokio::spawn(async move { l.enter("greedy").await.is_ok() }));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let l = lane.clone();
+        let next = tokio::spawn(async move { l.enter("next").await.is_ok() });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!next.is_finished(), "S-sym-IMPL-CHAT-FILE-GUARD-6③ — {what}: one user standing in line {} times leaves room for another", k.line + 40);
+        assert_eq!(greedy.iter().filter(|g| !g.is_finished()).count(), k.user_line, "정:IMPL-CHAT-FILE-GUARD — {what}: what is over one user's share is refused at once");
+        greedy.iter().for_each(|g| g.abort());
+        drop(held);
+        assert!(next.await.expect("join"), "{what}: and it gets its turn");
+        assert_eq!((lane.free(), lane.users()), (all, 0), "{what}: nothing is left behind");
+        let mut many = Vec::new();
+        for _ in 0..100 {
+            let l = lane.clone();
+            many.push(tokio::spawn(async move {
+                let t = l.enter("album").await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                t.is_ok()
+            }));
+        }
+        for m in many {
+            assert!(m.await.expect("join"), "{what}: a hundred pictures sent at once all go");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
