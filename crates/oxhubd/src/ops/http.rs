@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -16,6 +17,8 @@ use oxsig::{Code, Failure};
 use serde_json::{Value, json};
 
 use super::{Hub, admin};
+use crate::chat::file::flow::Cut;
+use crate::chat::file::http as file;
 use crate::ses;
 
 pub fn status_of(code: u16) -> StatusCode {
@@ -102,14 +105,27 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/:room", any(room))
         .route("/rooms/:room/bot", any(bot_command))
         .route("/rooms/:room/probe/:user", any(bot_probe))
-        .route("/rec/:space/:file", any(rec_file))
         .route("/spaces", any(spaces))
         .route("/spaces/:space/members", any(space_members))
         .route("/spaces/:space/members/:user", any(space_member))
-        .route("/files", any(crate::chat::file::http::root))
-        .route("/files/:id", any(crate::chat::file::http::one))
-        .route("/files/:id/:what", any(crate::chat::file::http::sub));
+        .merge(Router::new().route("/rec/:space/:file", any(rec_file)).route_layer(axum::middleware::from_fn_with_state(hub.clone(), file::on_plane)))
+        .merge(file_routes(&hub).route_layer(axum::middleware::from_fn_with_state(hub.clone(), file::elsewhere)));
     let r = if base.is_empty() { ops.merge(client) } else { ops.nest(&base, client) };
+    r.layer(axum::middleware::map_response_with_state(hub.clone(), count_failed)).with_state(hub)
+}
+
+fn file_routes(hub: &Arc<Hub>) -> Router<Arc<Hub>> {
+    Router::new()
+        .route("/files", any(file::root))
+        .route("/files/:id", any(file::one))
+        .route("/files/:id/:what", any(file::sub))
+        .route_layer(axum::middleware::from_fn_with_state(hub.clone(), file::on_plane))
+}
+
+pub fn file_router(hub: Arc<Hub>) -> Router {
+    let base = hub.base_path.trim_end_matches('/').to_string();
+    let r = file_routes(&hub);
+    let r = if base.is_empty() { r } else { Router::new().nest(&base, r) };
     r.layer(axum::middleware::map_response_with_state(hub.clone(), count_failed)).with_state(hub)
 }
 
@@ -422,14 +438,14 @@ async fn bot_probe(State(hub): St, method: Method, Path((room, target)): Path<(S
     }
 }
 
-async fn rec_file(State(hub): St, method: Method, Path((space, file)): Path<(String, String)>, headers: HeaderMap) -> Response {
+async fn rec_file(State(hub): St, method: Method, Path((space, name)): Path<(String, String)>, cut: Option<axum::extract::Extension<Cut>>, headers: HeaderMap) -> Response {
     if method == Method::OPTIONS {
         return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
     }
     if method != Method::GET {
         return cors(&hub, &headers, StatusCode::METHOD_NOT_ALLOWED.into_response());
     }
-    let r = rec_answer(&hub, &space, &file, &headers).await;
+    let r = rec_answer(&hub, &space, &name, &headers, file::cut_of(cut)).await;
     cors(&hub, &headers, r)
 }
 
@@ -446,7 +462,7 @@ fn rec_fail(f: Failure) -> Response {
     }
 }
 
-async fn rec_answer(hub: &Hub, space: &str, file: &str, headers: &HeaderMap) -> Response {
+async fn rec_answer(hub: &Hub, space: &str, name: &str, headers: &HeaderMap, cut: Cut) -> Response {
     let Some(tok) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) else {
         return fail(Code::TokenInvalid.failure());
     };
@@ -455,26 +471,21 @@ async fn rec_answer(hub: &Hub, space: &str, file: &str, headers: &HeaderMap) -> 
         Err(c) => return fail(c.failure()),
     };
     let Some(chat) = hub.ses.chat.get().cloned() else { return fail(Code::ChatDisabled.failure()) };
-    if !common::keyspace::valid_piece(space) || !crate::chat::store::rec_file_ok(file) {
+    if !common::keyspace::valid_piece(space) || !crate::chat::store::rec_file_ok(name) {
         return fail(Code::InvalidPayload.failure());
     }
-    let Some(talk_id) = rec_talk_id(space, file) else { return rec_fail(Code::FileNotFound.failure()) };
+    let Some(talk_id) = rec_talk_id(space, name) else { return rec_fail(Code::FileNotFound.failure()) };
     if let Err(c) = chat.rec_seen(&user, space, talk_id).await {
         return rec_fail(c.failure());
     }
     let Some(root) = &hub.data_root else { return rec_fail(Code::FileNotFound.failure()) };
-    let path = root.join("rec").join(space).join(file);
-    let mime = if file.ends_with(".mkv") { "video/x-matroska" } else if file.ends_with(".ogg") { "audio/ogg" } else { "application/octet-stream" };
-    let streams = hub.ses.files.get().map(|f| f.streams.clone()).unwrap_or_else(rec_streams);
-    match crate::chat::file::http::stream(&streams, &path, mime, file, headers).await {
+    let path = root.join("rec").join(space).join(name);
+    let mime = if name.ends_with(".mkv") { "video/x-matroska" } else if name.ends_with(".ogg") { "audio/ogg" } else { "application/octet-stream" };
+    let Ok(plane) = hub.ses.plane() else { return rec_fail(Code::InternalError.failure()) };
+    match file::stream(&plane, &user, file::Shown { path: &path, mime, name, tag: None }, headers, cut).await {
         Ok(r) => r,
-        Err(f) => rec_fail(f),
+        Err(n) => file::refuse(n, rec_fail),
     }
-}
-
-fn rec_streams() -> Arc<tokio::sync::Semaphore> {
-    static S: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    S.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(common::system::FILE_MAX_STREAMS_DEFAULT))).clone()
 }
 
 pub fn byte_range(spec: &str, len: u64) -> Option<(u64, u64)> {
@@ -673,38 +684,88 @@ async fn a_log_level(State(hub): St, ConnectInfo(p): Peer, h: HeaderMap, body: B
     res(admin::log_level(&hub, &v).await)
 }
 
+pub const HEAD_WAIT: Duration = Duration::from_secs(30);
+pub const FILE_CONNS: usize = 1_024;
+
 pub async fn serve(hub: Arc<Hub>, listen: &str, tls: Option<(String, String)>) -> Result<(), String> {
     let app = router(hub.clone());
     let lis = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
-    match tls {
-        None => {
-            tokio::spawn(async move {
-                let _ = axum::serve(lis, app.into_make_service_with_connect_info::<SocketAddr>()).await;
-            });
-        }
-        Some((cert, key)) => {
-            let acceptor = tls_acceptor(&cert, &key)?;
-            tokio::spawn(async move {
-                loop {
-                    let Ok((stream, peer)) = lis.accept().await else { continue };
-                    let acceptor = acceptor.clone();
-                    let app = app.clone();
-                    tokio::spawn(async move {
-                        let Ok(tls) = acceptor.accept(stream).await else { return };
-                        let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
-                            req.extensions_mut().insert(ConnectInfo(peer));
-                            let app = app.clone();
-                            async move { tower::ServiceExt::oneshot(app, req).await }
-                        });
-                        let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
-                            .serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(tls), svc)
-                            .await;
-                    });
+    let tls = tls.map(|(c, k)| tls_acceptor(&c, &k)).transpose()?;
+    tokio::spawn(accept(lis, app, tls, None));
+    Ok(())
+}
+
+pub async fn serve_files(hub: Arc<Hub>, listen: &str, tls: Option<(String, String)>) -> Result<SocketAddr, String> {
+    let app = file_router(hub.clone());
+    let plane = hub.ses.plane()?;
+    let tls = tls.map(|(c, k)| tls_acceptor(&c, &k)).transpose()?;
+    let at = listen.to_string();
+    let lis = plane.on(async move { tokio::net::TcpListener::bind(&at).await.map_err(|e| format!("file.listen {at}: {e}")) }).await.ok_or("file runtime")??;
+    let addr = lis.local_addr().map_err(|e| format!("file.listen: {e}"))?;
+    plane.rt.spawn(accept(lis, app, tls, Some(Arc::new(tokio::sync::Semaphore::new(FILE_CONNS)))));
+    Ok(addr)
+}
+
+async fn accept(lis: tokio::net::TcpListener, app: Router, tls: Option<tokio_rustls::TlsAcceptor>, files: Option<Arc<tokio::sync::Semaphore>>) {
+    loop {
+        let conn = match &files {
+            Some(s) => s.clone().acquire_owned().await.ok(),
+            None => None,
+        };
+        let (stream, peer) = match lis.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                if !matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset) {
+                    tracing::warn!(kind = "diag", spec = "SV-IMPL-CFG-SYSTEM-FILE", "accept: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-            });
+                continue;
+            }
+        };
+        let (app, tls, only_files) = (app.clone(), tls.clone(), files.is_some());
+        tokio::spawn(async move {
+            let _conn = conn;
+            if only_files {
+                let _ = stream.set_nodelay(true);
+            }
+            let cut = Cut::default();
+            match tls {
+                None => talk(stream, app, peer, cut, only_files).await,
+                Some(a) => {
+                    let Ok(Ok(io)) = tokio::time::timeout(HEAD_WAIT, a.accept(stream)).await else { return };
+                    talk(io, app, peer, cut, only_files).await;
+                }
+            }
+        });
+    }
+}
+
+async fn talk<I>(io: I, app: Router, peer: SocketAddr, cut: Cut, only_files: bool)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let end = cut.0.clone();
+    let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+        req.extensions_mut().insert(ConnectInfo(peer));
+        req.extensions_mut().insert(cut.clone());
+        let app = app.clone();
+        async move { tower::ServiceExt::oneshot(app, req).await }
+    });
+    let io = hyper_util::rt::TokioIo::new(io);
+    if only_files {
+        let mut b = hyper::server::conn::http1::Builder::new();
+        b.timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(HEAD_WAIT);
+        tokio::select! {
+            _ = b.serve_connection(io, svc) => {}
+            () = end.cancelled() => {}
+        }
+    } else {
+        let b = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+        tokio::select! {
+            _ = b.serve_connection_with_upgrades(io, svc) => {}
+            () = end.cancelled() => {}
         }
     }
-    Ok(())
 }
 
 fn tls_acceptor(cert: &str, key: &str) -> Result<tokio_rustls::TlsAcceptor, String> {

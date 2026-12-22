@@ -3,7 +3,7 @@
 //! s3 드라이버 — 키 `[접두/]{id}/{종류}` · 클라에는 서명 주소(올리기 PUT · 내려받기 GET) · 게이트웨이 자신의 HEAD · GET · PUT · DELETE 도 서명 주소로 · `endpoint` 가 있으면 경로 꼴(`{endpoint}/{버킷}/{키}`) · 없으면 AWS 가상 호스트 꼴 · 자격은 표준 사슬(환경 변수 `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `AWS_SESSION_TOKEN` → 인스턴스 역할 IMDSv2 · 만료 5분 전 다시 받음) · 비밀 키는 시스템 파일에 싣지 않는다.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,12 +11,12 @@ use common::system::FileSection;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper_util::rt::TokioIo;
 use oxsig::Code;
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use super::Variant;
+use super::disk::{self, Engine, Held};
 use super::sigv4::{Creds, Presign, amz_date, enc_path, presign};
 
 pub const REGION_DEFAULT: &str = "us-east-1";
@@ -30,6 +30,7 @@ pub struct S3 {
     pub region: String,
     pub endpoint: Option<Endpoint>,
     tls: TlsConnector,
+    disk: Arc<Engine>,
     cached: Mutex<Option<(Creds, u64)>>,
 }
 
@@ -84,7 +85,7 @@ pub fn env_creds() -> Option<Creds> {
 }
 
 impl S3 {
-    pub fn open(cfg: &FileSection) -> Result<S3, String> {
+    pub fn open(cfg: &FileSection, disk: Arc<Engine>) -> Result<S3, String> {
         let (bucket, prefix) = match cfg.base.split_once('/') {
             Some((b, p)) => (b.to_string(), p.trim_matches('/').to_string()),
             None => (cfg.base.clone(), String::new()),
@@ -99,6 +100,7 @@ impl S3 {
             region: cfg.region.clone().unwrap_or_else(|| REGION_DEFAULT.into()),
             endpoint,
             tls: crate::hook::webhook::tls(),
+            disk,
             cached: Mutex::new(None),
         })
     }
@@ -172,27 +174,26 @@ impl S3 {
 
     pub async fn fetch(&self, id: &str, v: Variant) -> Result<Option<PathBuf>, Code> {
         let url = self.url("GET", id, v, 300, &[]).await?;
-        let to = std::env::temp_dir().join(format!("oxfile-{id}-{}", v.leaf()));
-        let (st, _, _) = request(&self.tls, "GET", &url, None, None, Sink::File(to.clone())).await?;
+        let to = std::env::temp_dir().join(format!("oxfile-{id}-{}-{}", v.leaf(), disk::unique()));
+        let (st, _, _) = request(&self.tls, "GET", &url, None, None, Sink::File(self.disk.clone(), to.clone())).await?;
         match st {
             200 => Ok(Some(to)),
             404 | 403 => {
-                let _ = std::fs::remove_file(&to);
+                disk::drop_file(&self.disk, to);
                 Ok(None)
             }
             _ => {
-                let _ = std::fs::remove_file(&to);
+                disk::drop_file(&self.disk, to);
                 Err(Code::InternalError)
             }
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sink {
     Head,
     Drop,
-    File(PathBuf),
+    File(Arc<Engine>, PathBuf),
 }
 
 pub async fn request(tls: &TlsConnector, method: &str, url: &str, body: Option<Bytes>, mime: Option<&str>, sink: Sink) -> Result<(u16, Option<u64>, ()), Code> {
@@ -238,14 +239,16 @@ where
         Sink::Drop => while let Some(f) = body.frame().await {
             f.map_err(|_| Code::InternalError)?;
         },
-        Sink::File(p) => {
-            let mut f = tokio::fs::File::create(&p).await.map_err(|_| Code::InternalError)?;
+        Sink::File(d, p) => {
+            let f = Held::create(&d, &p).await.map_err(|_| Code::InternalError)?;
+            let mut at = 0u64;
             while let Some(fr) = body.frame().await {
-                if let Ok(d) = fr.map_err(|_| Code::InternalError)?.into_data() {
-                    f.write_all(&d).await.map_err(|_| Code::InternalError)?;
+                if let Ok(b) = fr.map_err(|_| Code::InternalError)?.into_data() {
+                    let n = b.len() as u64;
+                    f.write(at, vec![b]).await.map_err(|_| Code::InternalError)?;
+                    at += n;
                 }
             }
-            f.flush().await.map_err(|_| Code::InternalError)?;
         }
     }
     Ok((st, len, ()))

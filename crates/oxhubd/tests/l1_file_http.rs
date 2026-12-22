@@ -11,6 +11,7 @@ use common::system::{ApiKey, FileDriver, FileSection, Visibility};
 use futures_util::StreamExt;
 use oxhubd::bus::{Bus, BusCfg};
 use oxhubd::chat::file::Files;
+use oxhubd::chat::file::plane::{CHUNK, Knobs, Plane};
 use oxhubd::chat::store::{Store, Sweep};
 use oxhubd::chat::{Chat, Limits};
 use oxhubd::ops::Hub;
@@ -50,8 +51,8 @@ fn tmp(tag: &str) -> std::path::PathBuf {
     d
 }
 
-fn section(base: &std::path::Path, max_bytes: Option<u64>, max_streams: Option<usize>) -> FileSection {
-    FileSection { driver: FileDriver::Local, base: base.display().to_string(), endpoint: None, region: None, max_bytes, max_streams, rec_keep_days: None }
+fn section(base: &std::path::Path, max_bytes: Option<u64>) -> FileSection {
+    FileSection { driver: FileDriver::Local, base: base.display().to_string(), endpoint: None, region: None, max_bytes, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None }
 }
 
 async fn rig(tag: &str, files: Option<(Option<u64>, Option<usize>)>) -> Rig {
@@ -64,7 +65,10 @@ async fn rig(tag: &str, files: Option<(Option<u64>, Option<usize>)>) -> Rig {
     let _ = ses.chat.set(chat.clone());
     let dir = tmp(tag);
     if let Some((mb, ms)) = files {
-        let f = Files::open(&section(&dir.join("files"), mb, ms), chat.store.clone()).expect("files");
+        let k = Knobs { downloads: ms.unwrap_or(64), ..Default::default() };
+        let plane = Plane::start(k).expect("plane");
+        let _ = ses.plane.set(plane.clone());
+        let f = Files::open(&section(&dir.join("files"), mb), chat.store.clone(), plane).await.expect("files");
         let _ = ses.files.set(Arc::new(f));
     }
     let (fatal, _) = tokio::sync::mpsc::unbounded_channel();
@@ -331,7 +335,7 @@ async fn a_poster_is_the_thumbnail_source() {
 #[tokio::test]
 async fn downloads_stream_in_chunks_and_the_old_rec_path_too() {
     let r = rig("stream", Some((None, None))).await;
-    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+    let big: Vec<u8> = (0..900_000u32).map(|i| (i % 253) as u8).collect();
     let (id, _) = uploaded(&r.hub, "a", big.clone(), "application/octet-stream").await;
     let resp = oxhubd::ops::http::router(r.hub.clone()).oneshot(request(Method::GET, &format!("/files/{id}"), Some(&token("a")), Vec::new(), &[])).await.expect("answer");
     let mut frames = resp.into_body().into_data_stream();
@@ -342,7 +346,7 @@ async fn downloads_stream_in_chunks_and_the_old_rec_path_too() {
         most = most.max(f.len());
         got.extend_from_slice(&f);
     }
-    assert!(n > 1 && most <= 64 * 1024 && got == big, "S-sym-IMPL-CHAT-FILE-GUARD-1① — read and sent piece by piece, not one whole read ({n} frames · largest {most})");
+    assert!(n > 1 && most <= CHUNK && got == big, "S-sym-IMPL-CHAT-FILE-GUARD-1① — read and sent piece by piece, not one whole read ({n} frames · largest {most})");
     let talk = common::talk::talk_id(5_000);
     r.chat.store.talk(&common::talk::Report::Start { talk_id: talk.clone(), room_id: "S".into(), user_id: "a".into(), start: 1, deadline: 9, sfu_id: "s".into() }, Some(2_000)).expect("talk");
     let name = format!("S-{talk}-a.ogg");
@@ -445,7 +449,7 @@ async fn the_sweep_keeps_a_row_whose_bytes_did_not_go_and_two_sweepers_agree() {
         assert_eq!(put(&r.hub, "a", &id, b"z".to_vec(), Some(1)).await.st, StatusCode::NO_CONTENT);
         ids.push(id);
     }
-    let twin = Arc::new(Files::open(&section(&r.dir.join("files"), None, None), r.chat.store.clone()).expect("twin"));
+    let twin = Arc::new(Files::open(&section(&r.dir.join("files"), None), r.chat.store.clone(), files.plane.clone()).await.expect("twin"));
     let (a, b) = tokio::join!(files.sweep_once(far), twin.sweep_once(far));
     let (a, b) = (a.expect("a"), b.expect("b"));
     assert_eq!((a.0 + b.0, a.1 + b.1), (6, 6), "S-sym-IMPL-CHAT-FILE-SWEEP-2② — two sweepers: each row marked once and removed once");
@@ -454,15 +458,16 @@ async fn the_sweep_keeps_a_row_whose_bytes_did_not_go_and_two_sweepers_agree() {
 
 #[test]
 fn s3_signed_urls() {
+    let disk = oxhubd::chat::file::disk::Engine::start("l1-disk", 1, 8, Duration::from_secs(5), 0).expect("disk");
     use oxhubd::chat::file::sigv4::{Creds, Presign, presign};
     let c = Creds { access_key: "AKIAIOSFODNN7EXAMPLE".into(), secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(), token: None };
     let url = presign(&c, &Presign { method: "GET", scheme: "https", host: "examplebucket.s3.amazonaws.com", path: "/test.txt", region: "us-east-1", amz_date: "20130524T000000Z", expires: 86_400, extra: &[] });
     assert!(url.ends_with("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), "정:IMPL-CHAT-FILE-DRIVER — AWS SigV4 query example vector: {url}");
-    let s3 = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt/pre".into(), endpoint: Some("http://127.0.0.1:9000".into()), region: Some("ap-northeast-2".into()), max_bytes: None, max_streams: None, rec_keep_days: None }).expect("s3");
+    let s3 = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt/pre".into(), endpoint: Some("http://127.0.0.1:9000".into()), region: Some("ap-northeast-2".into()), max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None }, disk.clone()).expect("s3");
     let id = "a".repeat(32);
     let u = s3.url_with(&c, "PUT", &s3.key(&id, oxhubd::chat::file::Variant::Original), 600, 1_700_000_000_000, &[]);
     assert!(u.starts_with(&format!("http://127.0.0.1:9000/bkt/pre/{id}/original?")) && u.contains("X-Amz-Expires=600") && u.contains("ap-northeast-2%2Fs3%2Faws4_request"), "path style under the endpoint: {u}");
-    let aws = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt".into(), endpoint: None, region: None, max_bytes: None, max_streams: None, rec_keep_days: None }).expect("s3");
+    let aws = oxhubd::chat::file::s3::S3::open(&FileSection { driver: FileDriver::S3, base: "bkt".into(), endpoint: None, region: None, max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None }, disk.clone()).expect("s3");
     let g = aws.url_with(&c, "GET", &aws.key(&id, oxhubd::chat::file::Variant::Thumbnail), 300, 1_700_000_000_000, &[("response-content-disposition", "attachment".into())]);
     assert!(g.starts_with(&format!("https://bkt.s3.us-east-1.amazonaws.com/{id}/thumbnail.jpg?")) && g.contains("response-content-disposition=attachment"), "virtual host · response header override: {g}");
 }

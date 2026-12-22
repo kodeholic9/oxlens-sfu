@@ -118,7 +118,8 @@ impl HubCfg {
         if ru == RoomUnit::Rec {
             let fb = self.system.file_base();
             a.push("--file-base".into());
-            a.push(if fb.is_empty() { hub_base(&self.listen, &self.system.hub.base_path, self.system.hub.tls.is_some()) } else { fb.join(",") });
+            let own = self.system.file.as_ref().and_then(|f| f.listen.as_deref()).unwrap_or(&self.listen);
+            a.push(if fb.is_empty() { hub_base(own, &self.system.hub.base_path, self.system.hub.tls.is_some()) } else { fb.join(",") });
         }
         a
     }

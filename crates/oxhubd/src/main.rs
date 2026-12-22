@@ -158,6 +158,18 @@ async fn run(cfg: HubCfg) -> i32 {
         }
     }
     let chat_ext: std::sync::OnceLock<Arc<oxhubd::chat::ext::ChatExt>> = std::sync::OnceLock::new();
+    if let Some(f) = &cfg.system.file {
+        let k = oxhubd::chat::file::plane::Knobs { uploads: f.max_uploads(), downloads: f.max_downloads(), ..Default::default() };
+        match oxhubd::chat::file::plane::Plane::start(k) {
+            Ok(p) => {
+                let _ = ctx.plane.set(p);
+            }
+            Err(e) => {
+                eprintln!("oxhubd: {e}");
+                return 2;
+            }
+        }
+    }
     if let Some(c) = &cfg.system.chat {
         match oxhubd::chat::store::Store::open_pool(&c.db, c.pool(), c.history_visibility) {
             Ok(st) => {
@@ -182,10 +194,18 @@ async fn run(cfg: HubCfg) -> i32 {
                     let _ = chat_ext.set(Arc::new(oxhubd::chat::ext::ChatExt::new(chat.store.clone(), chat.acks(), keys, knobs)));
                 }
                 if let Some(fc) = &cfg.system.file {
-                    match oxhubd::chat::file::Files::open(fc, chat.store.clone()) {
+                    let plane = match ctx.plane() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("oxhubd: {e}");
+                            return 2;
+                        }
+                    };
+                    let (fc, st, pl) = (fc.clone(), chat.store.clone(), plane.clone());
+                    match plane.on(async move { oxhubd::chat::file::Files::open(&fc, st, pl).await }).await.unwrap_or_else(|| Err("file runtime".into())) {
                         Ok(f) => {
                             let f = Arc::new(f);
-                            tokio::spawn(f.clone().sweep_loop());
+                            plane.rt.spawn(f.clone().sweep_loop());
                             let _ = ctx.files.set(f);
                         }
                         Err(e) => {
@@ -260,6 +280,12 @@ async fn run(cfg: HubCfg) -> i32 {
     tokio::spawn(ops::dispatch(hub.clone(), bus_rx));
     tokio::spawn(ops::sweeper(hub.clone()));
     let tls = cfg.system.hub.tls.as_ref().map(|t| (t.cert.clone(), t.key.clone()));
+    if let Some(at) = cfg.system.file.as_ref().and_then(|f| f.listen.as_deref())
+        && let Err(e) = ops::http::serve_files(hub.clone(), at, tls.clone()).await
+    {
+        eprintln!("oxhubd: {e}");
+        return 2;
+    }
     if let Err(e) = ops::http::serve(hub.clone(), &cfg.listen, tls).await {
         tracing::warn!(kind = "diag", spec = "SV-IMPL-CFG-SYSTEM-FILE", "{e}");
         return 2;

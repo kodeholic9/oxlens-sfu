@@ -133,10 +133,19 @@ pub struct Ctx {
     pub shutting_down: AtomicBool,
     pub chat: std::sync::OnceLock<Arc<crate::chat::Chat>>,
     pub files: std::sync::OnceLock<Arc<crate::chat::file::Files>>,
+    pub plane: std::sync::OnceLock<Arc<crate::chat::file::plane::Plane>>,
     pub send_queue_max_bytes: usize,
 }
 
 impl Ctx {
+    pub fn plane(&self) -> Result<Arc<crate::chat::file::plane::Plane>, String> {
+        if let Some(p) = self.plane.get() {
+            return Ok(p.clone());
+        }
+        let p = crate::chat::file::plane::Plane::start(crate::chat::file::plane::Knobs::default())?;
+        Ok(self.plane.get_or_init(|| p).clone())
+    }
+
     pub fn new(policy: Policy, accounts: Accounts, bus: Arc<Bus>, send_queue_max_bytes: usize) -> Arc<Ctx> {
         let home = Home { node: bus.node.clone(), inst: bus.inst.clone() };
         Arc::new(Ctx {
@@ -153,6 +162,7 @@ impl Ctx {
             shutting_down: AtomicBool::new(false),
             chat: std::sync::OnceLock::new(),
             files: std::sync::OnceLock::new(),
+            plane: std::sync::OnceLock::new(),
             send_queue_max_bytes,
         })
     }

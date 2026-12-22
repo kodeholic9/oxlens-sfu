@@ -1,22 +1,26 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 연:CHAT.http.FILE_CREATE · 연:CHAT.http.FILE_PUT · 연:CHAT.http.FILE_POSTER · 연:CHAT.http.FILE_DONE · 연:CHAT.http.FILE_GET · 연:CHAT.http.FILE_THUMBNAIL · 연:CHAT.http.FILE_PREVIEW · 연:RULE-CHAT-FILE-SWITCH · 연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-PUT · 연:RULE-CHAT-FILE-POSTER · 연:RULE-CHAT-FILE-DONE · 연:RULE-CHAT-FILE-DOWNLOAD · 연:RULE-CHAT-FILE-THUMB · 연:RULE-CHAT-FILE-PREVIEW · 연:RULE-TRN-CORS · 정:IMPL-CHAT-FILE-STORE · 정:IMPL-CHAT-FILE-GUARD · model: claude-opus-5-5
-//! 파일 접속점 — Bearer 만 · 파일 기능이 없으면 경로는 두고 `FILE_DISABLED` · 만들기(공간 · 멤버 — 녹화 참가자 토큰은 멤버 검사 없이 녹취) · 바이트(local 만 · 받는 대로 디스크 · 길이 = 선언 · 덮어쓰기 거절) · 포스터(2 MiB · 그림만) · 끝(바이트 수 대조 · 썸네일 · 멱등) · 내려받기(올린 사람 · 묶인 메시지가 보이는 멤버 · Range · `nosniff` · `attachment` · s3 면 307) · 바이트 흐름은 동시 수 상한에서 기다린다 · 옛 녹취 경로도 같은 스트리밍 응답.
+//! 파일 접속점 — Bearer 만 · 파일 기능이 없으면 경로는 두고 `FILE_DISABLED` · 만들기(공간 · 멤버 — 녹화 참가자 토큰은 멤버 검사 없이 녹취) · 바이트(local 만 · 받는 대로 디스크 · 길이 = 선언 · 덮어쓰기 거절) · 포스터(2 MiB · 그림만) · 끝(바이트 수 대조 · 썸네일 · 멱등) · 내려받기(올린 사람 · 묶인 메시지가 보이는 멤버 · Range · `If-Range` · `nosniff` · `attachment` · `ETag` · 304 는 권한 검사 뒤 · s3 면 307) · 바이트 흐름은 상한에서 기다리고 줄 · 시한을 넘으면 503(`Retry-After`) · 옛 녹취 경로도 같은 스트리밍 응답 · 모든 처리는 파일 런타임에서 돈다(`on_plane`).
 
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Extension, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::extract::Request;
+use axum::middleware::Next;
 use futures_util::StreamExt;
 use oxsig::msg::{FileCreateRes, FileInfo};
 use oxsig::{Code, Failure};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use super::disk::{Fault, Held};
+use super::flow::{self, Cut};
 use super::local::PutFault;
-use super::{CHUNK, EXPIRES_MS, Files, NAME_MAX, POSTER_MAX, Served, Variant, thumb};
+use super::plane::{Lane, Plane, Ticket};
+use super::{EXPIRES_MS, Files, NAME_MAX, POSTER_MAX, Served, Variant, thumb};
 use crate::chat::store::{FileRow, FileState, Origin, file_id_form, new_file_id};
 use crate::ops::Hub;
 use crate::ops::http::{byte_range, cors, fail_status};
@@ -38,6 +42,66 @@ pub fn file_status(c: Code) -> u16 {
 pub fn file_fail(f: Failure) -> Response {
     let st = Code::from_num(f.code).map_or(crate::ops::http::status_of(f.code).as_u16(), file_status);
     fail_status(st, f)
+}
+
+pub const RETRY_AFTER_SECS: u64 = 5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum No {
+    Busy,
+    Fail(Failure),
+}
+
+impl From<Failure> for No {
+    fn from(f: Failure) -> No {
+        No::Fail(f)
+    }
+}
+
+impl From<Fault> for No {
+    fn from(f: Fault) -> No {
+        match f {
+            Fault::Busy => No::Busy,
+            Fault::Io(_) => No::Fail(Code::InternalError.failure()),
+        }
+    }
+}
+
+pub fn refuse(n: No, fail: impl FnOnce(Failure) -> Response) -> Response {
+    match n {
+        No::Busy => busy(),
+        No::Fail(f) => fail(f),
+    }
+}
+
+fn busy() -> Response {
+    let mut r = fail_status(503, Code::InternalError.failure().with_message("file streams are full — try again"));
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECS));
+    r
+}
+
+pub async fn on_plane(State(hub): St, req: Request, next: Next) -> Response {
+    let Ok(plane) = hub.ses.plane() else { return file_fail(Code::InternalError.failure()) };
+    match plane.on(next.run(req)).await {
+        Some(r) => r,
+        None => file_fail(Code::InternalError.failure()),
+    }
+}
+
+pub async fn elsewhere(State(hub): St, req: Request, next: Next) -> Response {
+    let moved = hub.ses.files.get().is_some_and(|f| f.cfg.listen.is_some());
+    if !moved {
+        return next.run(req).await;
+    }
+    let headers = req.headers().clone();
+    if req.method() == Method::OPTIONS {
+        return cors(&hub, &headers, StatusCode::NO_CONTENT.into_response());
+    }
+    cors(&hub, &headers, file_fail(Code::FileDisabled.failure()))
+}
+
+async fn lane(l: &Arc<Lane>, user: &str) -> Result<Ticket, No> {
+    l.enter(user).await.map_err(|_| No::Busy)
 }
 
 pub fn disposition(name: &str) -> String {
@@ -82,8 +146,8 @@ fn preflight(hub: &Hub, method: &Method, headers: &HeaderMap, allow: &[Method]) 
     None
 }
 
-fn answer(hub: &Hub, headers: &HeaderMap, r: Result<Response, Failure>) -> Response {
-    cors(hub, headers, r.unwrap_or_else(file_fail))
+fn answer(hub: &Hub, headers: &HeaderMap, r: Result<Response, No>) -> Response {
+    cors(hub, headers, r.unwrap_or_else(|n| refuse(n, file_fail)))
 }
 
 pub async fn root(State(hub): St, method: Method, headers: HeaderMap, body: Bytes) -> Response {
@@ -112,7 +176,7 @@ pub fn create_req(body: &[u8], max: u64) -> Result<(String, String, u64, String)
     Ok((space, name, size, mime))
 }
 
-async fn create(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<Response, Failure> {
+async fn create(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<Response, No> {
     let fs = files(hub)?;
     let who = caller(hub, headers)?;
     let (space, name, size, mime) = create_req(body, fs.cfg.max_bytes())?;
@@ -140,15 +204,19 @@ async fn create(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<Response,
     Ok((StatusCode::CREATED, axum::Json(res)).into_response())
 }
 
-pub async fn one(State(hub): St, method: Method, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> Response {
+pub fn cut_of(t: Option<Extension<Cut>>) -> Cut {
+    t.map_or_else(Cut::default, |Extension(t)| t)
+}
+
+pub async fn one(State(hub): St, method: Method, UrlPath(id): UrlPath<String>, cut: Option<Extension<Cut>>, headers: HeaderMap, body: Body) -> Response {
     if let Some(r) = preflight(&hub, &method, &headers, &[Method::GET, Method::PUT]) {
         return r;
     }
-    let r = if method == Method::PUT { put(&hub, &id, &headers, body).await } else { get(&hub, &id, Variant::Original, &headers).await };
+    let r = if method == Method::PUT { put(&hub, &id, &headers, body).await } else { get(&hub, &id, Variant::Original, &headers, cut_of(cut)).await };
     answer(&hub, &headers, r)
 }
 
-pub async fn sub(State(hub): St, method: Method, UrlPath((id, what)): UrlPath<(String, String)>, headers: HeaderMap, body: Body) -> Response {
+pub async fn sub(State(hub): St, method: Method, UrlPath((id, what)): UrlPath<(String, String)>, cut: Option<Extension<Cut>>, headers: HeaderMap, body: Body) -> Response {
     let r = match what.as_str() {
         "poster" => {
             if let Some(r) = preflight(&hub, &method, &headers, &[Method::PUT]) {
@@ -167,33 +235,36 @@ pub async fn sub(State(hub): St, method: Method, UrlPath((id, what)): UrlPath<(S
                 return r;
             }
             let v = if what == "thumbnail" { Variant::Thumbnail } else { Variant::Preview };
-            get(&hub, &id, v, &headers).await
+            get(&hub, &id, v, &headers, cut_of(cut)).await
         }
         _ => return cors(&hub, &headers, StatusCode::NOT_FOUND.into_response()),
     };
     answer(&hub, &headers, r)
 }
 
-async fn put(hub: &Hub, id: &str, headers: &HeaderMap, body: Body) -> Result<Response, Failure> {
+async fn put(hub: &Hub, id: &str, headers: &HeaderMap, body: Body) -> Result<Response, No> {
     let fs = files(hub)?;
     let who = caller(hub, headers)?;
     let row = own_row(&fs, id, &who.user).await?;
-    let Some(local) = fs.local() else { return Err(Code::InvalidPayload.failure().with_message("s3 — send the bytes to the signed url")) };
+    let Some(local) = fs.local() else { return Err(Code::InvalidPayload.failure().with_message("s3 — send the bytes to the signed url").into()) };
     if row.state != FileState::Created {
-        return Err(Code::InvalidPayload.failure().with_message("bytes already done"));
+        return Err(Code::InvalidPayload.failure().with_message("bytes already done").into());
     }
     let Some(len) = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) else {
-        return Err(Code::MissingField.failure().with_message("content-length"));
+        return Err(Code::MissingField.failure().with_message("content-length").into());
     };
     if len != row.size {
-        return Err(Code::InvalidPayload.failure().with_message("content-length differs from size"));
+        return Err(Code::InvalidPayload.failure().with_message("content-length differs from size").into());
     }
-    let _permit = fs.streams.clone().acquire_owned().await.map_err(|_| Code::InternalError.failure())?;
-    match local.put(id, row.size, body.into_data_stream()).await {
-        Ok(_) => Ok(cors_free(StatusCode::NO_CONTENT)),
-        Err(PutFault::Exists) => Err(Code::InvalidPayload.failure().with_message("bytes already there — not overwritten")),
-        Err(PutFault::Length) => Err(Code::InvalidPayload.failure().with_message("byte count differs from size")),
-        Err(PutFault::Io) => Err(Code::InternalError.failure()),
+    let _ticket = lane(&fs.plane.up, &who.user).await?;
+    let bad = |m: &str| No::Fail(Code::InvalidPayload.failure().with_message(m));
+    match local.put(id, row.size, body.into_data_stream(), fs.plane.knobs.stall).await {
+        Ok(()) => Ok(cors_free(StatusCode::NO_CONTENT)),
+        Err(PutFault::Exists) => Err(bad("bytes already there — not overwritten")),
+        Err(PutFault::Length) => Err(bad("byte count differs from size")),
+        Err(PutFault::Stalled) => Err(bad("the bytes stopped")),
+        Err(PutFault::Busy) => Err(No::Busy),
+        Err(PutFault::Io) => Err(Code::InternalError.failure().into()),
     }
 }
 
@@ -214,22 +285,22 @@ pub async fn read_capped(body: Body, cap: usize) -> Result<Vec<u8>, Failure> {
     Ok(out)
 }
 
-async fn poster(hub: &Hub, id: &str, headers: &HeaderMap, body: Body) -> Result<Response, Failure> {
+async fn poster(hub: &Hub, id: &str, headers: &HeaderMap, body: Body) -> Result<Response, No> {
     let fs = files(hub)?;
     let who = caller(hub, headers)?;
     let row = own_row(&fs, id, &who.user).await?;
     if row.state != FileState::Created {
-        return Err(Code::InvalidPayload.failure().with_message("poster after done"));
+        return Err(Code::InvalidPayload.failure().with_message("poster after done").into());
     }
-    let bytes = read_capped(body, POSTER_MAX).await?;
+    let bytes = tokio::time::timeout(fs.plane.knobs.stall, read_capped(body, POSTER_MAX)).await.map_err(|_| Code::InvalidPayload.failure().with_message("the bytes stopped"))??;
     if thumb::shape_of_bytes(&bytes).is_none() {
-        return Err(Code::InvalidPayload.failure().with_message("poster is not a picture"));
+        return Err(Code::InvalidPayload.failure().with_message("poster is not a picture").into());
     }
     fs.put_small(id, Variant::Poster, bytes, "application/octet-stream").await.map_err(Code::failure)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn done(hub: &Hub, id: &str, headers: &HeaderMap) -> Result<Response, Failure> {
+async fn done(hub: &Hub, id: &str, headers: &HeaderMap) -> Result<Response, No> {
     let fs = files(hub)?;
     let who = caller(hub, headers)?;
     let row = own_row(&fs, id, &who.user).await?;
@@ -238,21 +309,23 @@ async fn done(hub: &Hub, id: &str, headers: &HeaderMap) -> Result<Response, Fail
     }
     let got = fs.size(id).await.map_err(Code::failure)?;
     if got != Some(row.size) {
-        return Err(Code::InvalidPayload.failure().with_message("byte count differs from size"));
+        return Err(Code::InvalidPayload.failure().with_message("byte count differs from size").into());
     }
     let info = finish(&fs, &row).await?;
     Ok(axum::Json(info).into_response())
 }
 
-async fn finish(fs: &Files, row: &FileRow) -> Result<FileInfo, Failure> {
+async fn finish(fs: &Files, row: &FileRow) -> Result<FileInfo, No> {
     let original = fs.source(&row.id, Variant::Original).await.map_err(Code::failure)?.ok_or_else(|| Code::InvalidPayload.failure().with_message("no bytes"))?;
     let poster = fs.source(&row.id, Variant::Poster).await.map_err(Code::failure)?;
     let (o, p) = (original.clone(), poster.clone());
-    let made = tokio::task::spawn_blocking(move || thumb::make(&o, p.as_deref())).await.unwrap_or_default();
+    let d = fs.plane.disk.clone();
+    let made = fs.plane.thumb.run(move || thumb::make(&d, &o, p.as_deref())).await;
     fs.release(&original);
     if let Some(p) = &poster {
         fs.release(p);
     }
+    let made = made?;
     let thumbed = made.thumb.is_some() && made.preview.is_some();
     if let (Some(t), Some(p)) = (made.thumb, made.preview) {
         fs.put_small(&row.id, Variant::Thumbnail, t, "image/jpeg").await.map_err(Code::failure)?;
@@ -263,16 +336,41 @@ async fn finish(fs: &Files, row: &FileRow) -> Result<FileInfo, Failure> {
     Ok(done.info())
 }
 
-async fn get(hub: &Hub, id: &str, v: Variant, headers: &HeaderMap) -> Result<Response, Failure> {
+pub fn etag(id: &str, v: Variant) -> String {
+    match v {
+        Variant::Original => format!("\"{id}\""),
+        _ => format!("\"{id}.{}\"", v.leaf()),
+    }
+}
+
+fn same_tag(list: &str, tag: &str) -> bool {
+    list.split(',').map(str::trim).any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag)
+}
+
+fn cached(h: &mut HeaderMap, tag: &str) {
+    if let Ok(v) = HeaderValue::from_str(tag) {
+        h.insert(header::ETAG, v);
+    }
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));
+    h.append(header::VARY, HeaderValue::from_static("Authorization, Origin"));
+}
+
+async fn get(hub: &Hub, id: &str, v: Variant, headers: &HeaderMap, cut: Cut) -> Result<Response, No> {
     let fs = files(hub)?;
     let who = caller(hub, headers)?;
     if !file_id_form(id) {
-        return Err(Code::FileNotFound.failure());
+        return Err(Code::FileNotFound.failure().into());
     }
     let (st, u, i) = (fs.store.clone(), who.user.clone(), id.to_string());
     let row = blocking(move || st.file_access(&u, &i)).await?;
     if row.state != FileState::Done || (v != Variant::Original && !row.thumb) {
-        return Err(Code::FileNotFound.failure());
+        return Err(Code::FileNotFound.failure().into());
+    }
+    let tag = etag(id, v);
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|l| same_tag(l, &tag)) {
+        let mut r = StatusCode::NOT_MODIFIED.into_response();
+        cached(r.headers_mut(), &tag);
+        return Ok(r);
     }
     let (name, mime) = match v {
         Variant::Original => (row.name.clone(), row.mime.clone()),
@@ -286,14 +384,26 @@ async fn get(hub: &Hub, id: &str, v: Variant, headers: &HeaderMap) -> Result<Res
             }
             Ok(r)
         }
-        Served::Path(p) => stream(&fs.streams, &p, &mime, &name, headers).await,
+        Served::Path(p) => stream(&fs.plane, &who.user, Shown { path: &p, mime: &mime, name: &name, tag: Some(&tag) }, headers, cut).await,
     }
 }
 
-pub async fn stream(streams: &Arc<tokio::sync::Semaphore>, path: &Path, mime: &str, name: &str, headers: &HeaderMap) -> Result<Response, Failure> {
-    let mut f = tokio::fs::File::open(path).await.map_err(|_| Code::FileNotFound.failure())?;
-    let total = f.metadata().await.map_err(|_| Code::FileNotFound.failure())?.len();
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+pub struct Shown<'a> {
+    pub path: &'a Path,
+    pub mime: &'a str,
+    pub name: &'a str,
+    pub tag: Option<&'a str>,
+}
+
+pub async fn stream(plane: &Arc<Plane>, user: &str, show: Shown<'_>, headers: &HeaderMap, cut: Cut) -> Result<Response, No> {
+    let ticket = lane(&plane.down, user).await?;
+    let file = Held::open(&plane.disk, show.path).await.map_err(|f| match f {
+        Fault::Busy => No::Busy,
+        Fault::Io(_) => No::Fail(Code::FileNotFound.failure()),
+    })?;
+    let total = file.len;
+    let whole = headers.get(header::IF_RANGE).is_some_and(|v| v.to_str().ok() != show.tag);
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).filter(|_| !whole);
     let (status, start, end) = match range.map(|r| byte_range(r, total)) {
         None => (StatusCode::OK, 0, total.saturating_sub(1)),
         Some(Some((a, b))) => (StatusCode::PARTIAL_CONTENT, a, b),
@@ -306,30 +416,13 @@ pub async fn stream(streams: &Arc<tokio::sync::Semaphore>, path: &Path, mime: &s
         }
     };
     let len = if total == 0 { 0 } else { end - start + 1 };
-    f.seek(std::io::SeekFrom::Start(start)).await.map_err(|_| Code::InternalError.failure())?;
-    let permit = streams.clone().acquire_owned().await.map_err(|_| Code::InternalError.failure())?;
-    let s = futures_util::stream::unfold((f, len, permit), |(mut f, left, permit)| async move {
-        if left == 0 {
-            return None;
-        }
-        let want = usize::try_from(left.min(CHUNK as u64)).unwrap_or(CHUNK);
-        let mut buf = vec![0u8; want];
-        match f.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (f, left - n as u64, permit)))
-            }
-            Err(e) => Some((Err(e), (f, 0, permit))),
-        }
-    });
-    let mut r = Response::new(Body::from_stream(s));
+    let mut r = Response::new(if len == 0 { Body::empty() } else { flow::send(plane, ticket, file, start, len, cut) });
     *r.status_mut() = status;
     let h = r.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(mime) {
+    if let Ok(v) = HeaderValue::from_str(show.mime) {
         h.insert(header::CONTENT_TYPE, v);
     }
-    if let Ok(v) = HeaderValue::from_str(&disposition(name)) {
+    if let Ok(v) = HeaderValue::from_str(&disposition(show.name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -339,6 +432,9 @@ pub async fn stream(streams: &Arc<tokio::sync::Semaphore>, path: &Path, mime: &s
         && let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
     {
         h.insert(header::CONTENT_RANGE, v);
+    }
+    if let Some(t) = show.tag {
+        cached(h, t);
     }
     Ok(r)
 }

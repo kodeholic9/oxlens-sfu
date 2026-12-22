@@ -26,6 +26,7 @@ axum = { workspace = true }
 futures-util = { workspace = true }
 jsonwebtoken = { workspace = true }
 uuid = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 oxmesh = { workspace = true }
 tonic = { workspace = true }
@@ -52,6 +53,7 @@ zenoh-buffers = "=1.10.1"
 x509-parser = "0.16"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 percent-encoding = "2"
+rustix = { version = "1", features = ["fs", "process", "std"] }
 
 [dev-dependencies]
 tokio-tungstenite = "0.24"

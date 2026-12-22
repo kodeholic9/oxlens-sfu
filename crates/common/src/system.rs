@@ -37,7 +37,8 @@ pub struct System {
 }
 
 pub const FILE_MAX_BYTES_DEFAULT: u64 = 104_857_600;
-pub const FILE_MAX_STREAMS_DEFAULT: usize = 64;
+pub const FILE_MAX_UPLOADS_DEFAULT: usize = 32;
+pub const FILE_MAX_DOWNLOADS_DEFAULT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,7 +68,11 @@ pub struct FileSection {
     #[serde(default)]
     pub max_bytes: Option<u64>,
     #[serde(default)]
-    pub max_streams: Option<usize>,
+    pub max_uploads: Option<usize>,
+    #[serde(default)]
+    pub max_downloads: Option<usize>,
+    #[serde(default)]
+    pub listen: Option<String>,
     #[serde(default)]
     pub rec_keep_days: Option<u32>,
 }
@@ -77,8 +82,12 @@ impl FileSection {
         self.max_bytes.unwrap_or(FILE_MAX_BYTES_DEFAULT)
     }
 
-    pub fn max_streams(&self) -> usize {
-        self.max_streams.unwrap_or(FILE_MAX_STREAMS_DEFAULT)
+    pub fn max_uploads(&self) -> usize {
+        self.max_uploads.unwrap_or(FILE_MAX_UPLOADS_DEFAULT)
+    }
+
+    pub fn max_downloads(&self) -> usize {
+        self.max_downloads.unwrap_or(FILE_MAX_DOWNLOADS_DEFAULT)
     }
 
     pub fn rec_keep_days(&self) -> u32 {
@@ -97,8 +106,13 @@ impl FileSection {
                 return Err(SystemError("file.endpoint · file.region 은 s3 만 읽는다".into()));
             }
         }
-        if self.max_bytes == Some(0) || self.max_streams == Some(0) || self.rec_keep_days == Some(0) {
-            return Err(SystemError("file.max_bytes · max_streams · rec_keep_days 는 1 이상".into()));
+        if let Some(l) = &self.listen
+            && l.rsplit_once(':').and_then(|(h, p)| (!h.is_empty()).then_some(p)).and_then(|p| p.parse::<u16>().ok()).is_none()
+        {
+            return Err(SystemError(format!("file.listen {l:?} — <주소>:<포트>")));
+        }
+        if self.max_bytes == Some(0) || self.max_uploads == Some(0) || self.max_downloads == Some(0) || self.rec_keep_days == Some(0) {
+            return Err(SystemError("file.max_bytes · max_uploads · max_downloads · rec_keep_days 는 1 이상".into()));
         }
         Ok(())
     }
@@ -695,6 +709,12 @@ impl System {
                 return Err(SystemError("[file] 이 있는데 [chat] 이 없다".into()));
             }
             f.validate()?;
+            let port = |l: &str| l.rsplit_once(':').map(|(_, p)| p.to_string());
+            if let Some(l) = &f.listen
+                && port(l) == port(&self.hub.listen)
+            {
+                return Err(SystemError(format!("file.listen {l:?} — hub.listen 과 같은 포트")));
+            }
         }
         if let Some(b) = self.data.as_ref().and_then(|d| d.file_base.as_ref())
             && let Some(bad) = b.iter().find(|x| !(x.starts_with("http://") || x.starts_with("https://")))
@@ -875,7 +895,9 @@ impl System {
                 v.push(("file.endpoint".into(), f.endpoint.clone().unwrap_or_else(|| "-".into())));
                 v.push(("file.region".into(), f.region.clone().unwrap_or_else(|| "-".into())));
                 v.push(("file.max_bytes".into(), f.max_bytes().to_string()));
-                v.push(("file.max_streams".into(), f.max_streams().to_string()));
+                v.push(("file.max_uploads".into(), f.max_uploads().to_string()));
+                v.push(("file.max_downloads".into(), f.max_downloads().to_string()));
+                v.push(("file.listen".into(), f.listen.clone().unwrap_or_else(|| "-".into())));
                 v.push(("file.rec_keep_days".into(), f.rec_keep_days().to_string()));
             }
             None => v.push(("file".into(), "-".into())),
@@ -981,8 +1003,8 @@ mod tests {
         let chat = "[chat]\ndb = \"memory:\"\n";
         let ok = System::parse(&format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/mnt/files\"\n")).expect("정:IMPL-CFG-SYSTEM-FILE [file] local");
         let f = ok.file.as_ref().expect("file");
-        assert_eq!((f.max_bytes(), f.max_streams(), f.rec_keep_days()), (104_857_600, 64, 30), "정:IMPL-CFG-SYSTEM-FILE [file] 기본값 — max_bytes 104857600 · max_streams 64 · rec_keep_days 30");
-        for k in ["file.driver", "file.base", "file.endpoint", "file.region", "file.max_bytes", "file.max_streams", "file.rec_keep_days", "data.file_base"] {
+        assert_eq!((f.max_bytes(), f.max_uploads(), f.max_downloads(), f.rec_keep_days()), (104_857_600, 32, 64, 30), "정:IMPL-CFG-SYSTEM-FILE [file] 기본값 — max_bytes 104857600 · max_streams 64 · rec_keep_days 30");
+        for k in ["file.driver", "file.base", "file.endpoint", "file.region", "file.max_bytes", "file.max_uploads", "file.max_downloads", "file.listen", "file.rec_keep_days", "data.file_base"] {
             assert!(ok.banner_fields().iter().any(|(n, _)| n == k), "정:RULE-CFG-THREE-PLACES 배너 전량 — {k}");
         }
         assert!(System::parse(&format!("{MIN}{chat}[file]\ndriver = \"s3\"\nbase = \"bucket/p\"\nendpoint = \"http://minio:9000\"\nregion = \"ap-northeast-2\"\n")).is_ok(), "s3 는 endpoint · region 을 읽는다");
@@ -995,7 +1017,10 @@ mod tests {
             ("local 인데 endpoint", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nendpoint = \"http://x\"\n")),
             ("local 인데 region", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nregion = \"r\"\n")),
             ("max_bytes 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_bytes = 0\n")),
-            ("max_streams 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_streams = 0\n")),
+            ("max_uploads 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_uploads = 0\n")),
+            ("max_downloads 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_downloads = 0\n")),
+            ("listen 이 주소:포트가 아님", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"1982\"\n")),
+            ("listen 이 본 포트와 같음", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"127.0.0.1:1974\"\n")),
             ("rec_keep_days 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nrec_keep_days = 0\n")),
             ("모르는 키", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nsize = 1\n")),
             ("rec 유닛 · file_base 없음 · [file] 없음", format!("{MIN}{rec}")),

@@ -15,6 +15,7 @@ use common::system::{ApiKey, FileDriver, FileSection, Visibility};
 use hmac::{Hmac, Mac};
 use oxhubd::bus::{Bus, BusCfg};
 use oxhubd::chat::file::Files;
+use oxhubd::chat::file::disk::Engine;
 use oxhubd::chat::file::s3::{Sink, request as s3_request};
 use oxhubd::chat::store::Store;
 use oxhubd::chat::{Chat, Limits};
@@ -163,8 +164,8 @@ async fn rig(port: u16) -> (Arc<Hub>, Arc<Files>) {
     let ses = Ctx::new(policy.clone(), accounts(), b.clone(), 1 << 20);
     let chat = Arc::new(Chat::new(Store::open("memory:", Visibility::Shared).expect("store"), Limits::default()));
     let _ = ses.chat.set(chat.clone());
-    let cfg = FileSection { driver: FileDriver::S3, base: "bucket/pre".into(), endpoint: Some(format!("http://127.0.0.1:{port}")), region: Some("ap-northeast-2".into()), max_bytes: None, max_streams: None, rec_keep_days: None };
-    let files = Arc::new(Files::open(&cfg, chat.store.clone()).expect("files"));
+    let cfg = FileSection { driver: FileDriver::S3, base: "bucket/pre".into(), endpoint: Some(format!("http://127.0.0.1:{port}")), region: Some("ap-northeast-2".into()), max_bytes: None, max_uploads: None, max_downloads: None, listen: None, rec_keep_days: None };
+    let files = Arc::new(Files::open(&cfg, chat.store.clone(), ses.plane().expect("plane")).await.expect("files"));
     let _ = ses.files.set(files.clone());
     let (fatal, _) = tokio::sync::mpsc::unbounded_channel();
     let sc = SupCfg { node: b.node.clone(), hub_inst: b.inst.clone(), build_label: None, backoff_ms: vec![100], intensity_max: 5, intensity_window: Duration::from_secs(60), hello_timeout: Duration::from_secs(1), extra_args: Vec::new(), sfu_args: Vec::new(), launch: Vec::new() };
@@ -194,8 +195,9 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 }
 
 async fn fetch(url: &str) -> (u16, Vec<u8>) {
+    let disk = Engine::start("l1-disk", 1, 8, Duration::from_secs(5), 0).expect("disk");
     let to = std::env::temp_dir().join(format!("oxfile-l1-s3-{}-{}", std::process::id(), common::now_ms()));
-    let (st, _, _) = s3_request(&oxhubd::hook::webhook::tls(), "GET", url, None, None, Sink::File(to.clone())).await.expect("get");
+    let (st, _, _) = s3_request(&oxhubd::hook::webhook::tls(), "GET", url, None, None, Sink::File(disk, to.clone())).await.expect("get");
     let b = std::fs::read(&to).unwrap_or_default();
     let _ = std::fs::remove_file(&to);
     (st, b)

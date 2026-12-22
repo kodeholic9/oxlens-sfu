@@ -1,9 +1,12 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-CHAT-FILE-STORE · 정:IMPL-CHAT-FILE-DRIVER · 정:IMPL-CHAT-FILE-GUARD · 정:IMPL-CHAT-FILE-SWEEP · 연:RULE-CHAT-FILE-SWITCH · 연:RULE-CHAT-FILE-LIFE · 연:RULE-CHAT-FILE-THUMB · model: claude-opus-5-5
-//! 파일 기능 — `[file]` 표가 있는 게이트웨이에만 선다 · 메타는 채팅 저장소 · 바이트는 드라이버(local 디렉터리 · s3 서명 주소) · 바이트 흐름 동시 수 상한은 세마포어(닿으면 기다린다) · 그림 풀기 · 줄이기는 막는 일 전용 스레드 · 한 시간마다 정리(만료 · 묶이지 않음 · 녹취 보관 → 지움 표시 → 바이트 지우고 행 지움).
+//! 파일 기능 — `[file]` 표가 있는 게이트웨이에만 선다 · 메타는 채팅 저장소 · 바이트는 드라이버(local 디렉터리 · s3 서명 주소) · 스레드 · 상한은 파일 쪽 한 벌(`plane`) · 막히는 파일 호출은 디스크 문(`disk`)만 · 한 시간마다 정리(만료 · 묶이지 않음 · 녹취 보관 → 지움 표시 → 바이트 지우고 행 지움).
 
+pub mod disk;
+pub mod flow;
 pub mod http;
 pub mod local;
+pub mod plane;
 pub mod s3;
 pub mod sigv4;
 pub mod thumb;
@@ -15,8 +18,8 @@ use std::time::Duration;
 use common::system::{FileDriver, FileSection};
 use oxsig::Code;
 use oxsig::msg::FileUpload;
-use tokio::sync::Semaphore;
 
+use self::plane::Plane;
 use crate::chat::store::{Store, Sweep, UNBOUND_MS};
 
 pub const EXPIRES_MS: u64 = 86_400_000;
@@ -25,7 +28,6 @@ pub const SWEEP_BATCH: usize = 256;
 pub const POSTER_MAX: usize = 2 * 1024 * 1024;
 pub const NAME_MAX: usize = 255;
 pub const GET_URL_SECS: u64 = 300;
-pub const CHUNK: usize = 64 * 1024;
 const DAY_MS: u64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub enum Driver {
 pub struct Files {
     pub cfg: FileSection,
     pub driver: Driver,
-    pub streams: Arc<Semaphore>,
+    pub plane: Arc<Plane>,
     pub store: Arc<Store>,
 }
 
@@ -67,12 +69,12 @@ pub enum Served {
 }
 
 impl Files {
-    pub fn open(cfg: &FileSection, store: Arc<Store>) -> Result<Files, String> {
+    pub async fn open(cfg: &FileSection, store: Arc<Store>, plane: Arc<Plane>) -> Result<Files, String> {
         let driver = match cfg.driver {
-            FileDriver::Local => Driver::Local(local::Local::open(&cfg.base)?),
-            FileDriver::S3 => Driver::S3(s3::S3::open(cfg)?),
+            FileDriver::Local => Driver::Local(local::Local::open(&cfg.base, plane.disk.clone()).await?),
+            FileDriver::S3 => Driver::S3(s3::S3::open(cfg, plane.disk.clone())?),
         };
-        Ok(Files { cfg: cfg.clone(), driver, streams: Arc::new(Semaphore::new(cfg.max_streams())), store })
+        Ok(Files { cfg: cfg.clone(), driver, plane, store })
     }
 
     pub fn local(&self) -> Option<&local::Local> {
@@ -94,28 +96,28 @@ impl Files {
 
     pub async fn size(&self, id: &str) -> Result<Option<u64>, Code> {
         match &self.driver {
-            Driver::Local(l) => Ok(l.size(id, Variant::Original)),
+            Driver::Local(l) => l.size(id, Variant::Original).await,
             Driver::S3(s) => s.head(id, Variant::Original).await,
         }
     }
 
     pub async fn put_small(&self, id: &str, v: Variant, bytes: Vec<u8>, mime: &str) -> Result<(), Code> {
         match &self.driver {
-            Driver::Local(l) => l.write(id, v, &bytes).await,
+            Driver::Local(l) => l.write(id, v, bytes).await,
             Driver::S3(s) => s.put(id, v, bytes, mime).await,
         }
     }
 
     pub async fn source(&self, id: &str, v: Variant) -> Result<Option<PathBuf>, Code> {
         match &self.driver {
-            Driver::Local(l) => Ok(l.size(id, v).map(|_| l.path(id, v))),
+            Driver::Local(l) => Ok(l.size(id, v).await?.map(|_| l.path(id, v))),
             Driver::S3(s) => s.fetch(id, v).await,
         }
     }
 
     pub fn release(&self, p: &std::path::Path) {
         if let Driver::S3(_) = &self.driver {
-            let _ = std::fs::remove_file(p);
+            disk::drop_file(&self.plane.disk, p.to_path_buf());
         }
     }
 
@@ -145,6 +147,11 @@ impl Files {
         let sw = Sweep { now, unbound_ms: UNBOUND_MS, rec_keep_ms: u64::from(self.cfg.rec_keep_days()).saturating_mul(DAY_MS) };
         let st = self.store.clone();
         let marked = tokio::task::spawn_blocking(move || st.file_mark(sw)).await.unwrap_or(Err(Code::InternalError))?;
+        if let Driver::Local(l) = &self.driver
+            && let Err(c) = l.sweep_parts(Duration::from_millis(EXPIRES_MS)).await
+        {
+            tracing::warn!(kind = "diag", spec = "SV-IMPL-CHAT-FILE-SWEEP", code = c.num(), "half-received bytes not swept");
+        }
         let mut removed = 0;
         loop {
             let st = self.store.clone();
