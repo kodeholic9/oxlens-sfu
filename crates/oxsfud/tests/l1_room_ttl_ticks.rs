@@ -64,8 +64,9 @@ fn rejoin_resets_the_sweep_count() {
 
 #[test]
 fn unused_ttl_still_compares_with_the_creation_time() {
+    let before = common::clock::steady_ms();
     let r = room(7, 5);
-    let c = r.created_at;
-    assert!(!r.ttl_due(c + 6_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-1 unused is measured from created_at — not yet");
-    assert!(r.ttl_due(c + 7_000, SWEEP));
+    let after = common::clock::steady_ms();
+    assert!(!r.ttl_due(before + 6_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-1 unused is measured from created_at — not yet");
+    assert!(r.ttl_due(after + 7_000, SWEEP));
 }

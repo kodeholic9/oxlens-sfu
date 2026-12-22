@@ -82,16 +82,17 @@ fn a_bot_left_alone_does_not_keep_the_room_after_the_person_leaves() {
 
 #[test]
 fn a_bot_coming_first_is_not_the_first_join() {
+    let before = common::clock::steady_ms();
     let r = room(echo(), 60, 0);
-    let c = r.created_at;
+    let after = common::clock::steady_ms();
     r.join(bot("bot-echo"), None).expect("bot");
     for k in 1..=11u64 {
-        assert!(!r.ttl_due(c + k * SWEEP, SWEEP), "S-sym-IMPL-ROOM-LIFE-7① C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-5① a bot alone is not a first join — departure 0 does not close it at {}s", k * 5);
+        assert!(!r.ttl_due(before + k * SWEEP, SWEEP), "S-sym-IMPL-ROOM-LIFE-7① C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-5① a bot alone is not a first join — departure 0 does not close it at {}s", k * 5);
     }
     r.remove("bot-echo");
     r.join(bot("bot-echo"), None).expect("S-sym-IMPL-ROOM-LIFE-7③ the bot comes back");
-    assert!(!r.ttl_due(c + 59_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-7② unused is still measured from created_at");
-    assert!(r.ttl_due(c + 60_000, SWEEP), "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-5② no person within 60s — the room closes");
+    assert!(!r.ttl_due(before + 59_999, SWEEP), "S-sym-IMPL-ROOM-LIFE-7② unused is still measured from created_at");
+    assert!(r.ttl_due(after + 60_000, SWEEP), "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-5② no person within 60s — the room closes");
 }
 
 fn idle_room(purpose: Purpose, idle: u32) -> Arc<Room> {

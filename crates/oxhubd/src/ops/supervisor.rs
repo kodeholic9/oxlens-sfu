@@ -83,10 +83,12 @@ pub struct UnitRec {
     attempts: VecDeque<Instant>,
 }
 
+pub type Answer = oneshot::Sender<Result<(UnitState, UnitState), String>>;
+
 pub enum Cmd {
-    Load(oneshot::Sender<Result<(UnitState, UnitState), String>>),
-    Stop(oneshot::Sender<Result<(UnitState, UnitState), String>>),
-    Kill(oneshot::Sender<Result<(UnitState, UnitState), String>>),
+    Load(Answer),
+    Stop(Answer),
+    Kill(Answer),
 }
 
 pub struct UnitHandle {
@@ -530,16 +532,8 @@ impl Supervisor {
                 if let Ok(mut r) = u.rec.lock() {
                     r.epoch = None;
                 }
-                match outcome {
-                    Outcome::Exited | Outcome::Killed | Outcome::Lost(_) => {
-                        if self.stopping.load(Ordering::SeqCst) {
-                            u.set(UnitState::Stopped, "shutdown");
-                            return;
-                        }
-                        self.go_down(&u, outcome.cause());
-                    }
-                    Outcome::Stopped => {}
-                    Outcome::Gone => return,
+                if self.settle(&u, outcome) {
+                    return;
                 }
                 continue;
             }
@@ -558,18 +552,38 @@ impl Supervisor {
             if let Ok(mut r) = u.rec.lock() {
                 r.epoch = None;
             }
-            match outcome {
-                Outcome::Exited | Outcome::Killed | Outcome::Lost(_) => {
-                    if self.stopping.load(Ordering::SeqCst) {
-                        u.set(UnitState::Stopped, "shutdown");
-                        return;
-                    }
-                    self.go_down(&u, outcome.cause());
-                }
-                Outcome::Stopped => {}
-                Outcome::Gone => return,
+            if self.settle(&u, outcome) {
+                return;
             }
         }
+    }
+
+    fn settle(&self, u: &UnitHandle, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Gone => true,
+            Outcome::Stopped(from, answer) => {
+                u.set(UnitState::Stopped, "stop");
+                let _ = answer.send(Ok((from, UnitState::Stopped)));
+                false
+            }
+            Outcome::Killed(answer) => {
+                let ended = self.end_or_down(u, "kill");
+                let _ = answer.send(Ok((UnitState::Running, UnitState::Down)));
+                ended
+            }
+            Outcome::Lost(why) => self.end_or_down(u, why),
+            Outcome::Exited => self.end_or_down(u, "exit"),
+        }
+    }
+
+    fn end_or_down(&self, u: &UnitHandle, cause: &str) -> bool {
+        let ended = self.stopping.load(Ordering::SeqCst);
+        if ended {
+            u.set(UnitState::Stopped, "shutdown");
+        } else {
+            self.go_down(u, cause);
+        }
+        ended
     }
 
     fn go_down(&self, u: &UnitHandle, cause: &str) {
@@ -606,13 +620,10 @@ impl Supervisor {
                     why = self.remote_lost(&mut watch) => return Outcome::Lost(why),
                     c = rx.recv() => match c {
                         Some(Cmd::Stop(ack)) => {
-                            let from = u.set(UnitState::Stopped, "stop");
-                            let _ = ack.send(Ok((from, UnitState::Stopped)));
-                            return Outcome::Stopped;
+                            return Outcome::Stopped(u.state(), ack);
                         }
                         Some(Cmd::Kill(ack)) => {
-                            let _ = ack.send(Ok((UnitState::Running, UnitState::Down)));
-                            return Outcome::Killed;
+                            return Outcome::Killed(ack);
                         }
                         Some(Cmd::Load(ack)) => {
                             let _ = ack.send(Err("already running".into()));
@@ -630,15 +641,12 @@ impl Supervisor {
                     Some(Cmd::Stop(ack)) => {
                         let from = u.set(UnitState::Stopping, "stop");
                         terminate(&mut child, common::system::UNIT_STOP_GRACE).await;
-                        u.set(UnitState::Stopped, "stop");
-                        let _ = ack.send(Ok((from, UnitState::Stopped)));
-                        return Outcome::Stopped;
+                        return Outcome::Stopped(from, ack);
                     }
                     Some(Cmd::Kill(ack)) => {
                         let _ = child.start_kill();
                         let _ = child.wait().await;
-                        let _ = ack.send(Ok((UnitState::Running, UnitState::Down)));
-                        return Outcome::Killed;
+                        return Outcome::Killed(ack);
                     }
                     Some(Cmd::Load(ack)) => { let _ = ack.send(Err("already running".into())); }
                     None => {
@@ -740,20 +748,10 @@ impl Supervisor {
 
 enum Outcome {
     Exited,
-    Killed,
+    Killed(Answer),
     Lost(&'static str),
-    Stopped,
+    Stopped(UnitState, Answer),
     Gone,
-}
-
-impl Outcome {
-    fn cause(&self) -> &'static str {
-        match self {
-            Outcome::Killed => "kill",
-            Outcome::Lost(why) => why,
-            _ => "exit",
-        }
-    }
 }
 
 struct Watch {

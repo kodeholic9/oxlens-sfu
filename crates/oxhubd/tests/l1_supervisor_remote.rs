@@ -61,7 +61,6 @@ async fn until(s: &Supervisor, id: &str, within: Duration, want: impl Fn(UnitSta
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "흔들림 격리(context 202611/20261128c · 20261129) — 단독 3/5 · HEAD 2/5 · 서버 없이 1/6 실패 · cargo test -p oxhubd --test l1_supervisor_remote -- --ignored 로 돈다"]
 async fn a_remote_unit_attaches_watches_and_detaches() {
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
     let addr = probe.local_addr().expect("addr");
@@ -121,6 +120,7 @@ async fn a_remote_unit_attaches_watches_and_detaches() {
 
     let got = tokio::time::timeout(Duration::from_secs(2), s.request("r1", "kill")).await;
     assert!(matches!(got, Ok(Ok((UnitState::Running, UnitState::Down)))), "S-sym-RULE-OPS-SURFACE-1⑤ kill on a remote unit answers Running → Down: {got:?}");
+    assert_ne!(s.unit("r1").map(|u| u.state()), Some(UnitState::Running), "S-sym-RULE-OPS-SURFACE-1⑤ the answer comes after the unit went Down — a status read right after it does not show the old Running");
     let (ok, seen, _) = until(&s, "r1", Duration::from_secs(5), |st, ep| st == UnitState::Running && ep.as_deref() == Some("sfu-e3")).await;
     assert!(ok && seen.contains(&UnitState::Down), "S-sym-RULE-OPS-SURFACE-1⑤ kill detaches and attaches again — the same sfud, nothing was killed: {seen:?}");
 }
