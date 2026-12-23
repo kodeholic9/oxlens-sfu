@@ -132,9 +132,13 @@ fn gates() {
     }
 }
 
-fn mono_to_steady(mono_ms: u64) -> u64 {
+pub fn mono_to_steady(mono_ms: u64) -> u64 {
     let off = common::clock::steady_ms().saturating_sub(super::floor::now_ms());
     mono_ms + off
+}
+
+pub fn mono_to_steady_opt(mono_ms: u64) -> u64 {
+    if mono_ms == 0 { 0 } else { mono_to_steady(mono_ms) }
 }
 
 fn stall(win: &mut HashMap<usize, (u64, u64)>) {

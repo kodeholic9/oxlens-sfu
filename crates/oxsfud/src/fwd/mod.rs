@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-FWD-STEPS · 정:RULE-FWD-BRANCH-AUTHORITY · 정:IMPL-FWD-ROOM · 정:RULE-FWD-MEDIA-WORKERS · 정:IMPL-FWD-SOURCE-SWITCH · 정:RULE-CONC-HOT-PATH · 정:RULE-OPS-TRANSIT · 정:RULE-FWD-SCOPE · 정:CAND-FWD-REWRITER-LOCK · 정:IMPL-SUB-TABLE · model: claude-opus-5-5
+// spec: v1.6 · 정:RULE-FWD-STEPS · 정:RULE-FWD-BRANCH-AUTHORITY · 정:IMPL-FWD-ROOM · 정:RULE-FWD-MEDIA-WORKERS · 정:IMPL-FWD-SOURCE-SWITCH · 정:RULE-CONC-HOT-PATH · 정:RULE-OPS-TRANSIT · 정:RULE-OPS-MATRIX · 정:RULE-FWD-SCOPE · 정:CAND-FWD-REWRITER-LOCK · 정:IMPL-SUB-TABLE · model: claude-opus-5-5
 //! 전달 — `on_rtp`(복호한 평문 RTP 하나: 발언권 관문 · 줄 고르기 · 목적지 워커 묶음) · 다운링크 몫(재기록 · PT · 확장 · TWCC · SRTP · 송신 · 체류).
 
 pub mod core;
@@ -77,6 +77,58 @@ pub struct DownRow {
     pub t_cap: AtomicU8,
     pub t_auto: AtomicU8,
     pub tskip: AtomicU64,
+    pub key: KeyWait,
+}
+
+pub const KEY_RENEW_MS: u64 = 1_500;
+
+#[derive(Default)]
+pub struct KeyWait {
+    since: AtomicU64,
+    seen: AtomicU64,
+    pub asks: AtomicU64,
+    pub keys: AtomicU64,
+    pub again: AtomicU64,
+    ts: AtomicU64,
+}
+
+impl KeyWait {
+    fn renew(&self, now: u64) -> bool {
+        let seen = self.seen.swap(now, Ordering::Relaxed);
+        let fresh = self.since.load(Ordering::Relaxed) == 0 || now.saturating_sub(seen) > KEY_RENEW_MS;
+        if fresh {
+            self.since.store(now, Ordering::Release);
+        }
+        fresh
+    }
+
+    pub fn on_drop(&self, now: u64) {
+        self.renew(now);
+    }
+
+    pub fn on_ask(&self, now: u64) {
+        self.asks.fetch_add(1, Ordering::Relaxed);
+        if self.renew(now) && self.keys.load(Ordering::Relaxed) > 0 {
+            self.again.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn on_key(&self, ts: u32) {
+        self.since.store(0, Ordering::Release);
+        let mark = (1u64 << 32) | u64::from(ts);
+        if self.ts.swap(mark, Ordering::Relaxed) != mark {
+            self.keys.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn clear(&self) {
+        self.since.store(0, Ordering::Release);
+    }
+
+    pub fn waiting_since(&self, now: u64) -> Option<u64> {
+        let since = self.since.load(Ordering::Acquire);
+        (since != 0 && now.saturating_sub(self.seen.load(Ordering::Relaxed)) <= KEY_RENEW_MS).then_some(since)
+    }
 }
 
 impl DownRow {
@@ -128,6 +180,7 @@ impl DownRow {
             t_cap: AtomicU8::new(crate::sim::temporal::TL_NONE),
             t_auto: AtomicU8::new(crate::sim::temporal::TL_TOP),
             tskip: AtomicU64::new(0),
+            key: KeyWait::default(),
         }
     }
 
@@ -202,6 +255,7 @@ pub fn apply_row_cmd(row: &DownRow, rev: u64, reset: Option<crate::sim::Start>) 
     }
     if let Some(start) = reset {
         crate::sim::reset(row, common::clock::steady_ms(), start);
+        row.key.clear();
     }
     row.src_track.store(None);
     row.applied.store(rev, Ordering::Release);
@@ -992,6 +1046,7 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
             if row.kind == Kind::Video && rw.src != Some(pkt.src_key) && !pkt.keyframe {
                 drop(rw);
                 crate::ops::drop_count("await_keyframe");
+                row.key.on_drop(now_ms);
                 if let Some(t) = &pkt.track {
                     crate::rtcp::request_pli(t, crate::rtcp::PLI_AWAIT_KEY);
                 }
@@ -1044,10 +1099,11 @@ pub fn send_down(w: &Worker, row: &DownRow, pkt: &Pkt) {
         crate::ops::drop_count("send_fail");
         return;
     }
-    if pkt.keyframe
-        && let Ok(mut l) = row.nack.lock()
-    {
-        l.on_key_sent();
+    if pkt.keyframe {
+        row.key.on_key(mapped.ts);
+        if let Ok(mut l) = row.nack.lock() {
+            l.on_key_sent();
+        }
     }
     crate::rtcp::sent_twcc(conn, twcc, enc.len(), mono_us(), 0);
     row.sent.fetch_add(1, Ordering::Relaxed);

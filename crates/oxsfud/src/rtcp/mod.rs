@@ -741,6 +741,7 @@ pub fn on_rtcp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: &[u8]) {
                 match table.as_ref().and_then(|t| t.row_by_ssrc(ms)) {
                     Some((row, _)) => {
                         tr.tx.pli_in.fetch_add(1, Ordering::Relaxed);
+                        row.key.on_ask(common::clock::steady_ms());
                         if let Ok(mut l) = row.nack.lock() {
                             l.on_key_request();
                         }

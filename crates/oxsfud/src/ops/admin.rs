@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:RULE-OPS-SURFACE · 정:IMPL-OPS-DESTROY-REAP · 정:RULE-OPS-DROPS · 정:RULE-OPS-TRANSIT · 정:RULE-FLR-SNAPSHOT · 운영:RULE-CTL-LOG-LEVEL · 정:IMPL-AFF-FORCED · 연:RULE-AFF-NO-FORCED-IN-RES · 연:RULE-ROOM-ROOM-EVENT-PARTIAL · 정:IMPL-ROOM-LIFE · model: claude-opus-5-5
-//! 운영 경로(sfud 몫) — 연결 · 배정표 · 버림 · 체류 · 방 상세 · 방 목록 · `reap` · `destroy`(확인값 = 그 방 `version`) · 로그 수준 일시 덮기.
+// spec: v1.6 · 정:RULE-OPS-SURFACE · 정:IMPL-OPS-DESTROY-REAP · 정:RULE-OPS-DROPS · 정:RULE-OPS-TRANSIT · 정:RULE-OPS-MATRIX · 정:RULE-FLR-SNAPSHOT · 운영:RULE-CTL-LOG-LEVEL · 정:IMPL-AFF-FORCED · 연:RULE-AFF-NO-FORCED-IN-RES · 연:RULE-ROOM-ROOM-EVENT-PARTIAL · 정:IMPL-ROOM-LIFE · model: claude-opus-5-5
+//! 운영 경로(sfud 몫) — 연결 · 배정표 · 버림 · 체류 · 방 상세 · 방 행렬 · 방 목록 · `reap` · `destroy`(확인값 = 그 방 `version`) · 로그 수준 일시 덮기.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,6 +27,7 @@ pub fn handle(env: &Envelope) -> Result<Value, Failure> {
         ("GET", ["admin", "transit"]) => Ok(transit()),
         ("GET", ["admin", "rooms"]) => rooms(),
         ("GET", ["admin", "rooms", r, "snapshot"]) => room_snapshot(r),
+        ("GET", ["admin", "rooms", r, "matrix"]) => super::matrix::read(r, env.body.get("since").and_then(|v| v.as_str())),
         ("GET", ["admin", "users", u, "links"]) => links(u),
         ("GET", ["admin", "users", u, "media"]) => user_media(u),
         ("POST", ["admin", "rooms", r, "reap", u]) => reap(r, u),

@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod floor;
 pub mod handle;
+pub mod matrix;
 pub mod media;
 pub mod permission;
 pub mod rooms;

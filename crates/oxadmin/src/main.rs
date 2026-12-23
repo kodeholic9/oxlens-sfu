@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
+// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 운영:RULE-READ-ROOM-MATRIX · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
 //! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다.
 
 mod http;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use http::Hub;
 
 const USAGE: &str = "oxadmin [--hub <host:port|url>] [--hub-ca <hub 인증서 PEM>] [--json] [--api-key K --api-secret S] <명령>
-  sfus | sfu <id> | rooms | room <id> | users | user <id> [--interval-ms <ms>] | snapshot | drops | transit
+  sfus | sfu <id> | rooms | room <id> | matrix <room> | users | user <id> [--interval-ms <ms>] | snapshot | drops | transit
   bus [--all] [--user <id>] | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
   probe <user> | user-cut <user> | reap <room> <user> | destroy <room> | log-level <level> [--ttl <secs>]
   history <user> [--session <지문>] [--room <R>] [--since <ms>] [--until <ms>] [--diag] [--stat] | history --room <R> …
@@ -187,6 +187,7 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
                 table(arr(&f, "timers"), &["name", "user_id", "at"]);
             }
         }
+        "matrix" => matrix(c, need(r, 1, "방 id")?)?,
         "users" => {
             let v = c.get("/admin/users")?;
             if !c.raw(&v) {
@@ -600,6 +601,82 @@ fn rooms_diff(views: &[BusView]) -> Vec<Value> {
             (!without.is_empty()).then(|| json!({ "room": room, "seen_by": with.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), "missing_on": without.iter().map(|x| x.0.clone()).collect::<Vec<_>>() }))
         })
         .collect()
+}
+
+const MATRIX_BITS: &[(u32, &str)] = &[
+    (0, "SUB_DOWN"),
+    (1, "PUB_DOWN"),
+    (2, "CONNECTING"),
+    (8, "PUB_SILENT"),
+    (9, "NO_FLOOR"),
+    (10, "PUB_MUTED"),
+    (16, "CODEC_UNABLE"),
+    (17, "SUB_PAUSED"),
+    (18, "UNPLACED"),
+    (19, "NOT_READY"),
+    (20, "GATE_LEAK"),
+    (21, "KEY_REPEAT"),
+    (22, "KEY_STARVED"),
+    (23, "KEY_WAIT"),
+    (24, "BWE_PAUSE"),
+    (25, "LAYER_GONE"),
+    (26, "LAYER_LOW"),
+    (27, "SENT_ZERO"),
+    (28, "DEGRADED"),
+    (29, "FLOW"),
+];
+const MATRIX_FLOW: u64 = 1 << 29;
+
+fn matrix_names(bits: &Value) -> String {
+    let b = bits.as_u64().unwrap_or(0);
+    let v: Vec<&str> = MATRIX_BITS.iter().filter(|(n, _)| b & (1 << n) != 0).map(|(_, s)| *s).collect();
+    if v.is_empty() { "-".into() } else { v.join("|") }
+}
+
+fn matrix(c: &Ctx, room: &str) -> Result<(), String> {
+    let path = format!("/admin/rooms/{}/matrix", enc(room));
+    let first = c.get(&path)?;
+    let v = if first["settled"] == true {
+        first
+    } else {
+        std::thread::sleep(Duration::from_millis(first["period_ms"].as_u64().unwrap_or(1_000) + 200));
+        c.get(&path)?
+    };
+    if c.raw(&v) {
+        return Ok(());
+    }
+    kv(&v, &["room_id", "sfu_id", "now", "hidden_count", "omitted", "floor"]);
+    let (people, tracks) = (arr(&v, "people"), arr(&v, "tracks"));
+    let named = |rows: &[Value]| -> Vec<Value> {
+        rows.iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r["state"] = json!(matrix_names(&r["bits"]));
+                r
+            })
+            .collect()
+    };
+    println!("\n사람");
+    table(&named(people), &["user_id", "participant_type", "state", "sub_heard_at", "pub_heard_at"]);
+    println!("\n트랙");
+    table(&named(tracks), &["track_id", "user_id", "kind", "duplex", "codec", "ssrc", "state"]);
+    let mut flowing = 0;
+    let mut rows = Vec::new();
+    for mut r in named(arr(&v, "cells")) {
+        if r["bits"].as_u64() == Some(MATRIX_FLOW) {
+            flowing += 1;
+            continue;
+        }
+        let of = |k: &str, l: &[Value], f: &str| r[k].as_u64().and_then(|i| l.get(i as usize)).map(|x| x[f].clone()).unwrap_or(Value::Null);
+        let (to, from, kind) = (of("u", people, "user_id"), of("t", tracks, "user_id"), of("t", tracks, "kind"));
+        r["to"] = to;
+        r["from"] = from;
+        r["kind"] = kind;
+        rows.push(r);
+    }
+    println!("\n칸 — FLOW 만 참 {flowing} · 나머지 {}", rows.len());
+    table(&rows, &["to", "from", "kind", "state", "why", "sent", "expected", "waited_ms", "plis", "keys", "layer", "cap", "mid", "ssrc"]);
+    Ok(())
 }
 
 fn main() {

@@ -86,6 +86,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin/history", get(a_history))
         .route("/admin/rooms/:room/bot-diag", get(a_bot_diag))
         .route("/admin/rooms/:room/snapshot", get(a_room_snapshot))
+        .route("/admin/rooms/:room/matrix", get(a_room_matrix))
         .route("/admin/sfus/:id/rooms", get(a_sfu_rooms))
         .route("/admin/users/:user/media", get(a_user_media))
         .route("/admin/users/:user/probe", get(a_user_probe))
@@ -587,6 +588,10 @@ async fn a_bot_diag(State(hub): St, ConnectInfo(p): Peer, Path(room): Path<Strin
 async fn a_room_snapshot(State(hub): St, ConnectInfo(p): Peer, Path(room): Path<String>, h: HeaderMap) -> Response {
     guard!(hub, p, h);
     res(admin::room_snapshot(&hub, &room).await)
+}
+async fn a_room_matrix(State(hub): St, ConnectInfo(p): Peer, Path(room): Path<String>, Query(q): Query<std::collections::HashMap<String, String>>, h: HeaderMap) -> Response {
+    guard!(hub, p, h);
+    res(admin::room_matrix(&hub, &room, q.get("since").map(|s| s.as_str())).await)
 }
 fn unit_res(r: admin::AdminResult) -> Response {
     match r {

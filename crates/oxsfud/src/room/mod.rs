@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 정:IMPL-ROOM-LIFE · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-DERIVED · 정:IMPL-ROOM-VERSION-ISSUE · 정:IMPL-ROOM-EMIT · 정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-HIDDEN · 연:ROOM.type.MemberInfo · 정:RULE-ROOM-SERVER-SCOPE · 연:RULE-ROOM-LISTENERS-IN-ROSTER · 연:RULE-ROOM-PARTICIPANT-TYPE · 정:RULE-DOC-SCOPE-SERVER · 정:IMPL-ROOM-JOIN · 정:IMPL-FWD-ROOM · 정:IMPL-FLR-LOCK · 정:RULE-BUS-PUBLIC · model: claude-opus-5-5
+// spec: v1.6 · 정:IMPL-ROOM-LIFE · 연:RULE-ROOM-BOT-ROOM · 정:IMPL-ROOM-DERIVED · 정:IMPL-ROOM-VERSION-ISSUE · 정:IMPL-ROOM-EMIT · 정:IMPL-ROOM-PERMISSION · 연:RULE-ROOM-HIDDEN · 연:ROOM.type.MemberInfo · 정:RULE-ROOM-SERVER-SCOPE · 연:RULE-ROOM-LISTENERS-IN-ROSTER · 연:RULE-ROOM-PARTICIPANT-TYPE · 정:RULE-DOC-SCOPE-SERVER · 정:IMPL-ROOM-JOIN · 정:IMPL-FWD-ROOM · 정:IMPL-FLR-LOCK · 정:RULE-OPS-MATRIX · 정:RULE-BUS-PUBLIC · model: claude-opus-5-5
 //! 방 — 정체 · 쓰임(보통 방 · 봇 방 — 봇 방은 사람 정원 하나 · 수명은 사람 등록만 센다) · 명단(등록 기준 — 투명 포함) · 정원 판정(순수 함수 `seat` — 입장 앞 판정 · 등록 임계 구역이 같은 것을 부른다) · 권한 오버라이드 표 · version(seq 증가와 통지 enqueue 를 한 임계 구역에서 · 스냅샷의 명단 · 나 · 트랙 · version 도 한 임계 구역에서 읽는다 — `view`) · 수명(TTL 둘 · 영구 표지 · 봇 방 유휴 — 사람이 있어도 마지막 무전(발언권 잡힘 · 놓임) 또는 사람의 첫 입장 뒤 `idle_ttl` 이 지나면 닫는다 · 판정은 순수 함수 `idle_due`) · 발언권 판정 로직 · 집행 재료 · 슬롯 둘 · `room` 토큰. 방 집합은 넣기 · 빼기가 그 잠금 안에서 패킷 길의 방 → 슬롯 사본까지 고치고, 빼기는 그 방일 때만 뺀다.
 
 use std::collections::{BTreeMap, HashMap};
@@ -180,6 +180,7 @@ pub struct Room {
     pub exec: crate::ops::floor::RoomFloor,
     pub slots: [Arc<SlotFan>; 2],
     pub stall_cool: Mutex<HashMap<String, u64>>,
+    pub watch: Mutex<Option<Arc<crate::ops::matrix::Watch>>>,
 }
 
 pub struct RoomInit {
@@ -217,6 +218,7 @@ impl Room {
             exec: crate::ops::floor::RoomFloor::new(),
             slots: [Arc::new(SlotFan::new(true)), Arc::new(SlotFan::new(false))],
             stall_cool: Mutex::new(HashMap::new()),
+            watch: Mutex::new(None),
         })
     }
 
