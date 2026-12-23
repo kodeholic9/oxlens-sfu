@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:RULE-RTCP-NACK-DOWN · 정:RULE-SIM-TICK · model: claude-opus-5-5
-//! 하향 NACK 장부 — 다운링크 줄마다 최근 seq 의 재전송 횟수 · 마지막으로 청한 시각 · 키프레임 기다림. 재전송 여부(키프레임 기다림 · 나이 상한 · seq 마다 상한)와 반복 NACK 셈과 보낼 차례(대기줄 · 차례마다 줄당 2개 — 꺼낼 때 판정)를 한 장부가 정한다. 시각은 인자.
+//! 하향 NACK 장부 — 다운링크 줄마다 최근 seq 의 재전송 횟수 · 마지막으로 청한 시각 · 키프레임 청함. 재전송 여부(올 키프레임 기다림 · 나이 상한 · seq 마다 상한)와 반복 NACK 셈과 보낼 차례(대기줄 · 차례마다 줄당 2개 — 꺼낼 때 판정)를 한 장부가 정한다. 멈춤은 저장하지 않고 꺼낼 때마다 `rtx_hold` 로 유도한다. 시각은 인자.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -35,6 +35,46 @@ impl Why {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hold {
+    #[default]
+    NotAsked,
+    NotPassed,
+    Answered,
+    Expired,
+    KeyDue,
+}
+
+impl Hold {
+    pub fn holds(self) -> bool {
+        self == Hold::KeyDue
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Hold::NotAsked => "not_asked",
+            Hold::NotPassed => "not_passed",
+            Hold::Answered => "answered",
+            Hold::Expired => "expired",
+            Hold::KeyDue => "key_due",
+        }
+    }
+}
+
+pub fn rtx_hold(asked: bool, now: u64, last_pli: u64, last_key: u64, gap: u64) -> Hold {
+    if !asked {
+        Hold::NotAsked
+    } else if last_pli == 0 {
+        Hold::NotPassed
+    } else if last_key > last_pli {
+        Hold::Answered
+    } else if now.saturating_sub(last_pli) >= gap {
+        Hold::Expired
+    } else {
+        Hold::KeyDue
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub send: bool,
@@ -53,7 +93,8 @@ struct Cell {
 pub struct Ledger {
     cells: Vec<Option<Cell>>,
     pub repeats: u64,
-    pub wait_key: bool,
+    key_asked: bool,
+    judged: Hold,
     queue: VecDeque<u16>,
     queued: HashSet<u16>,
 }
@@ -79,13 +120,13 @@ impl Ledger {
         self.queue.len()
     }
 
-    pub fn drain<T>(&mut self, now: u64, mut look: impl FnMut(u16) -> Option<(u64, T)>) -> Drained<T> {
+    pub fn drain<T>(&mut self, now: u64, hold: Hold, mut look: impl FnMut(u16) -> Option<(u64, T)>) -> Drained<T> {
         let mut out = Drained { sent: Vec::new(), refused: Vec::new() };
         while out.sent.len() < PER_TURN {
             let Some(seq) = self.queue.pop_front() else { break };
             self.queued.remove(&seq);
             let Some((age, item)) = look(seq) else { continue };
-            let st = self.step(seq, now, age);
+            let st = self.step(seq, now, age, hold);
             if st.send {
                 out.sent.push((seq, item));
             } else {
@@ -96,15 +137,23 @@ impl Ledger {
     }
 
     pub fn on_key_request(&mut self) {
-        self.wait_key = true;
+        self.key_asked = true;
+    }
+
+    pub fn key_asked(&self) -> bool {
+        self.key_asked
+    }
+
+    pub fn judged(&mut self, hold: Hold) -> bool {
+        std::mem::replace(&mut self.judged, hold) != hold && hold != Hold::NotAsked
     }
 
     pub fn on_key_sent(&mut self) {
-        self.wait_key = false;
+        self.key_asked = false;
     }
 
-    pub fn step(&mut self, seq: u16, now: u64, age_ms: u64) -> Step {
-        if self.wait_key {
+    pub fn step(&mut self, seq: u16, now: u64, age_ms: u64, hold: Hold) -> Step {
+        if hold.holds() {
             return Step { send: false, repeated: false, why: Why::WaitKey };
         }
         if age_ms > MAX_AGE_MS {

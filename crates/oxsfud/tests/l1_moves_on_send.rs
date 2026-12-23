@@ -87,14 +87,14 @@ fn the_keyframe_wait_is_released_only_by_a_keyframe_that_went_out() {
     send_down(&w, &row, &key);
     assert_eq!(row.sent.load(Ordering::Acquire), 0, "stand check — no SRTP context, nothing went out");
     assert!(
-        row.nack.lock().expect("nack").wait_key,
-        "정:RULE-RTCP-NACK-DOWN ③ⓐ 「그 줄로 다음 키프레임이 나갈 때까지 재전송하지 않는다」 — a keyframe that was not sent does not release the wait"
+        row.nack.lock().expect("nack").key_asked(),
+        "정:RULE-RTCP-NACK-DOWN ③ⓐ 「그 줄로 다음 키프레임이 나갈 때까지」 — a keyframe that was not sent does not clear the ask"
     );
     conn.srtp_tx.lock().expect("srtp").replace(srtp());
     key.seq = 2;
     send_down(&w, &row, &key);
     assert_eq!(row.sent.load(Ordering::Acquire), 1, "stand check — with a context the keyframe goes out");
-    assert!(!row.nack.lock().expect("nack").wait_key, "정:RULE-RTCP-NACK-DOWN the keyframe that went out releases the wait (positive control)");
+    assert!(!row.nack.lock().expect("nack").key_asked(), "정:RULE-RTCP-NACK-DOWN the keyframe that went out clears the ask (positive control)");
 }
 
 #[test]

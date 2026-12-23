@@ -995,11 +995,13 @@
  "nack_ledger": [
   {
    "name": "끊김 뒤 몰림 — 서로 다른 seq 의 첫 NACK 은 모두 재전송 · 반복 0(D5)",
+   "gap_ms": 1000,
    "steps": [
     {
      "seq": 100,
      "at_ms": 0,
      "age_ms": 300,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1008,6 +1010,7 @@
      "seq": 101,
      "at_ms": 0,
      "age_ms": 280,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1016,6 +1019,7 @@
      "seq": 102,
      "at_ms": 0,
      "age_ms": 260,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1024,6 +1028,7 @@
      "seq": 103,
      "at_ms": 1,
      "age_ms": 240,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1032,6 +1037,7 @@
      "seq": 104,
      "at_ms": 1,
      "age_ms": 220,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1041,11 +1047,13 @@
   },
   {
    "name": "같은 seq — 100ms 안 다시 청함은 무시 · 그 뒤는 반복(재전송) · 상한 10번",
+   "gap_ms": 1000,
    "steps": [
     {
      "seq": 7,
      "at_ms": 0,
      "age_ms": 50,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1054,6 +1062,7 @@
      "seq": 7,
      "at_ms": 50,
      "age_ms": 100,
+     "hold": false,
      "send": false,
      "repeated": false,
      "why": "soon"
@@ -1062,6 +1071,7 @@
      "seq": 7,
      "at_ms": 150,
      "age_ms": 200,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1070,6 +1080,7 @@
      "seq": 7,
      "at_ms": 300,
      "age_ms": 350,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1078,6 +1089,7 @@
      "seq": 7,
      "at_ms": 450,
      "age_ms": 500,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1086,6 +1098,7 @@
      "seq": 7,
      "at_ms": 600,
      "age_ms": 650,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1094,6 +1107,7 @@
      "seq": 7,
      "at_ms": 750,
      "age_ms": 800,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1102,6 +1116,7 @@
      "seq": 7,
      "at_ms": 900,
      "age_ms": 950,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1110,6 +1125,7 @@
      "seq": 7,
      "at_ms": 1050,
      "age_ms": 1100,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1118,6 +1134,7 @@
      "seq": 7,
      "at_ms": 1200,
      "age_ms": 1250,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1126,6 +1143,7 @@
      "seq": 7,
      "at_ms": 1350,
      "age_ms": 1400,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1134,6 +1152,7 @@
      "seq": 7,
      "at_ms": 1500,
      "age_ms": 1550,
+     "hold": false,
      "send": false,
      "repeated": false,
      "why": "limit"
@@ -1142,6 +1161,7 @@
      "seq": 7,
      "at_ms": 1650,
      "age_ms": 1700,
+     "hold": false,
      "send": false,
      "repeated": false,
      "why": "limit"
@@ -1151,11 +1171,13 @@
   },
   {
    "name": "같은 칸 다른 seq(칸 수만큼 떨어짐)는 새 seq · 오래된 칸(살아 있는 시간 넘음)도 새 seq",
+   "gap_ms": 1000,
    "steps": [
     {
      "seq": 5,
      "at_ms": 0,
      "age_ms": 10,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1164,6 +1186,7 @@
      "seq": 1029,
      "at_ms": 10,
      "age_ms": 10,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1172,6 +1195,7 @@
      "seq": 1029,
      "at_ms": 200,
      "age_ms": 200,
+     "hold": false,
      "send": true,
      "repeated": true,
      "why": "repeat"
@@ -1180,6 +1204,7 @@
      "seq": 1029,
      "at_ms": 2300,
      "age_ms": 1500,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1189,11 +1214,13 @@
   },
   {
    "name": "나이 상한 — 원본이 「마지막」보다 2s 넘게 오래면 재전송 안 함 · 셈도 안 함(F5 재전송 폭주)",
+   "gap_ms": 1000,
    "steps": [
     {
      "seq": 9,
      "at_ms": 0,
      "age_ms": 2000,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1202,6 +1229,7 @@
      "seq": 10,
      "at_ms": 0,
      "age_ms": 2001,
+     "hold": false,
      "send": false,
      "repeated": false,
      "why": "old"
@@ -1210,6 +1238,7 @@
      "seq": 10,
      "at_ms": 200,
      "age_ms": 2201,
+     "hold": false,
      "send": false,
      "repeated": false,
      "why": "old"
@@ -1218,12 +1247,14 @@
    "repeats": 0
   },
   {
-   "name": "구독자 키프레임 요청 뒤 그 줄의 다음 키프레임까지 재전송 멈춤 · 셈도 안 함(LiveKit FlagStopRTXOnPLI)",
+   "name": "구독자 키프레임 요청이 넘어갔으면 키프레임이 올 때까지 재전송 멈춤 · 셈도 안 함(LiveKit FlagStopRTXOnPLI)",
+   "gap_ms": 1000,
    "steps": [
     {
      "seq": 20,
-     "at_ms": 0,
+     "at_ms": 1000,
      "age_ms": 100,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
@@ -1232,17 +1263,178 @@
      "event": "keyRequest"
     },
     {
+     "event": "pliSent",
+     "at_ms": 1010
+    },
+    {
      "seq": 21,
-     "at_ms": 10,
+     "at_ms": 1020,
      "age_ms": 100,
+     "hold": true,
      "send": false,
      "repeated": false,
      "why": "waitKey"
     },
     {
      "seq": 20,
-     "at_ms": 200,
+     "at_ms": 1200,
      "age_ms": 300,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "event": "keyArrived",
+     "at_ms": 1290
+    },
+    {
+     "event": "keySent"
+    },
+    {
+     "seq": 22,
+     "at_ms": 1300,
+     "age_ms": 50,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 20,
+     "at_ms": 1400,
+     "age_ms": 500,
+     "hold": false,
+     "send": true,
+     "repeated": true,
+     "why": "repeat"
+    }
+   ],
+   "repeats": 1
+  },
+  {
+   "name": "★엇갈린 요청 — 키프레임이 온 뒤 닿은 둘째 요청이 스로틀 창에 막히면 올 키프레임이 없다 · 재전송한다(202612/20261223c)",
+   "gap_ms": 1000,
+   "steps": [
+    {
+     "event": "pliSent",
+     "at_ms": 1010
+    },
+    {
+     "event": "keyArrived",
+     "at_ms": 1050
+    },
+    {
+     "event": "keySent"
+    },
+    {
+     "event": "keyRequest"
+    },
+    {
+     "seq": 30,
+     "at_ms": 1300,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 31,
+     "at_ms": 1400,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 32,
+     "at_ms": 1900,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    }
+   ],
+   "repeats": 0
+  },
+  {
+   "name": "★넘긴 요청이 답 없이 끝남(엔진 버림 · 망 유실) — 스로틀 창까지만 멈춘다",
+   "gap_ms": 1000,
+   "steps": [
+    {
+     "event": "keyRequest"
+    },
+    {
+     "event": "pliSent",
+     "at_ms": 2000
+    },
+    {
+     "seq": 40,
+     "at_ms": 2100,
+     "age_ms": 60,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "seq": 41,
+     "at_ms": 2999,
+     "age_ms": 60,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "seq": 42,
+     "at_ms": 3000,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 43,
+     "at_ms": 3100,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    }
+   ],
+   "repeats": 0
+  },
+  {
+   "name": "아직 넘기지 않은 요청(발행 워커의 차례 전) · 남의 요청으로 키프레임이 오는 중 — 앞은 재전송 · 뒤는 청한 줄만 멈춘다",
+   "gap_ms": 1000,
+   "steps": [
+    {
+     "event": "keyRequest"
+    },
+    {
+     "seq": 50,
+     "at_ms": 500,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "event": "pliSent",
+     "at_ms": 510
+    },
+    {
+     "seq": 51,
+     "at_ms": 520,
+     "age_ms": 60,
+     "hold": true,
      "send": false,
      "repeated": false,
      "why": "waitKey"
@@ -1251,28 +1443,22 @@
      "event": "keySent"
     },
     {
-     "seq": 22,
-     "at_ms": 300,
-     "age_ms": 50,
+     "seq": 52,
+     "at_ms": 530,
+     "age_ms": 60,
+     "hold": false,
      "send": true,
      "repeated": false,
      "why": "first"
-    },
-    {
-     "seq": 20,
-     "at_ms": 400,
-     "age_ms": 500,
-     "send": true,
-     "repeated": true,
-     "why": "repeat"
     }
    ],
-   "repeats": 1
+   "repeats": 0
   }
  ],
  "nack_drain": [
   {
    "name": "평소 — NACK 하나에 seq 둘이면 그 자리에서 다 나간다 · 대기줄 빔",
+   "gap_ms": 1000,
    "ages": {
     "40": 80,
     "41": 80
@@ -1304,6 +1490,7 @@
   },
   {
    "name": "평소 — seq 셋이면 둘은 그 자리 · 하나는 다음 차례",
+   "gap_ms": 1000,
    "ages": {
     "50": 80,
     "51": 80,
@@ -1346,6 +1533,7 @@
   },
   {
    "name": "끊김 뒤 몰림 — 나이 넘은 것은 거르고(셈 밖) 앞의 것부터 차례마다 둘(D20)",
+   "gap_ms": 1000,
    "ages": {
     "1": 2500,
     "2": 2400,
@@ -1412,6 +1600,7 @@
   },
   {
    "name": "대기 중 같은 seq 를 다시 청함 — 다시 넣지 않는다 · 대기줄이 차 있으면 그 자리에서 꺼내지 않는다(다음 차례)",
+   "gap_ms": 1000,
    "ages": {
     "60": 100,
     "61": 100,
@@ -1476,6 +1665,7 @@
   },
   {
    "name": "대기 중 키프레임 요청 — 꺼낼 때 거른다(셈 밖 · 한 차례에 다 비움) · 키프레임이 나간 뒤 새 NACK 은 보낸다",
+   "gap_ms": 1000,
    "ages": {
     "70": 100,
     "71": 100,
@@ -1506,6 +1696,10 @@
     },
     {
      "event": "keyRequest"
+    },
+    {
+     "event": "pliSent",
+     "at_ms": 5
     },
     {
      "event": "tick",
@@ -1540,6 +1734,7 @@
   },
   {
    "name": "바깥 관문(RTX 게이트 · 캐시 없음)에서 거른 것도 셈 밖",
+   "gap_ms": 1000,
    "ages": {
     "82": 100,
     "84": 100

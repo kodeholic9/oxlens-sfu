@@ -519,6 +519,8 @@ fn rtcp_nack_ledger_vectors() {
     for c in cases(&v, "nack_ledger") {
         let name = c["name"].as_str().unwrap_or("");
         let mut l = Ledger::default();
+        let gap = c["gap_ms"].as_u64().unwrap_or(0);
+        let (mut pli, mut key) = (0, 0);
         for (i, s) in c["steps"].as_array().unwrap_or(&vec![]).iter().enumerate() {
             match s["event"].as_str() {
                 Some("keyRequest") => {
@@ -529,9 +531,20 @@ fn rtcp_nack_ledger_vectors() {
                     l.on_key_sent();
                     continue;
                 }
+                Some("pliSent") => {
+                    pli = s["at_ms"].as_u64().unwrap_or(0);
+                    continue;
+                }
+                Some("keyArrived") => {
+                    key = s["at_ms"].as_u64().unwrap_or(0);
+                    continue;
+                }
                 _ => {}
             }
-            let st = l.step(s["seq"].as_u64().unwrap_or(0) as u16, s["at_ms"].as_u64().unwrap_or(0), s["age_ms"].as_u64().unwrap_or(0));
+            let at = s["at_ms"].as_u64().unwrap_or(0);
+            let hold = rtx_hold(l.key_asked(), at, pli, key, gap);
+            assert_eq!(hold.holds(), s["hold"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-7 — 멈춤 {name} 걸음 {i}");
+            let st = l.step(s["seq"].as_u64().unwrap_or(0) as u16, at, s["age_ms"].as_u64().unwrap_or(0), hold);
             assert_eq!(st.why.name(), s["why"].as_str().unwrap_or(""), "S-sym-RULE-RTCP-NACK-DOWN-2 · S-sym-RULE-RTCP-NACK-DOWN-3 · S-sym-RULE-RTCP-NACK-DOWN-5①② · S-sym-RULE-SIM-TICK-5 — 장부 판정 {name} 걸음 {i}");
             assert_eq!(st.send, s["send"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-2 — 재전송 {name} 걸음 {i}");
             assert_eq!(st.repeated, s["repeated"].as_bool().unwrap_or(false), "S-sym-RULE-SIM-TICK-4 — 반복 셈 {name} 걸음 {i}");
@@ -584,11 +597,18 @@ fn rtcp_nack_drain_vectors() {
     for c in cs {
         let name = c["name"].as_str().unwrap_or("");
         let mut l = Ledger::default();
+        let gap = c["gap_ms"].as_u64().unwrap_or(0);
+        let mut pli = 0;
         let steps = c["steps"].as_array().cloned().unwrap_or_default();
         let ages: std::collections::HashMap<u16, u64> = c["ages"].as_object().map(|o| o.iter().filter_map(|(k, a)| Some((k.parse().ok()?, a.as_u64()?))).collect()).unwrap_or_default();
         for (i, s) in steps.iter().enumerate() {
             let at = s["at_ms"].as_u64().unwrap_or(0);
+            let hold = rtx_hold(l.key_asked(), at, pli, 0, gap);
             let d = match s["event"].as_str() {
+                Some("pliSent") => {
+                    pli = at;
+                    continue;
+                }
                 Some("keyRequest") => {
                     l.on_key_request();
                     continue;
@@ -601,9 +621,9 @@ fn rtcp_nack_drain_vectors() {
                     let seqs: Vec<u16> = s["seqs"].as_array().unwrap_or(&vec![]).iter().map(|x| x.as_u64().unwrap_or(0) as u16).collect();
                     let idle = l.enqueue(&seqs);
                     assert_eq!(idle, s["idle"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-4① 대기줄이 비어 있었나 {name} 걸음 {i}");
-                    if idle { l.drain(at, |q| ages.get(&q).map(|a| (*a, ()))) } else { Drained { sent: Vec::new(), refused: Vec::new() } }
+                    if idle { l.drain(at, hold, |q| ages.get(&q).map(|a| (*a, ()))) } else { Drained { sent: Vec::new(), refused: Vec::new() } }
                 }
-                _ => l.drain(at, |q| ages.get(&q).map(|a| (*a, ()))),
+                _ => l.drain(at, hold, |q| ages.get(&q).map(|a| (*a, ()))),
             };
             let sent: Vec<u64> = d.sent.iter().map(|(q, _)| *q as u64).collect();
             let want: Vec<u64> = s["sent"].as_array().unwrap_or(&vec![]).iter().map(|x| x.as_u64().unwrap_or(0)).collect();

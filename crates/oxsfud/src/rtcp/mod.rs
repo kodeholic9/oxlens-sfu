@@ -889,13 +889,43 @@ fn rtx_source(row: &DownRow, slot_ep: Option<u64>, out_seq: u16) -> Option<(u64,
     Some((age_ms, RtxSrc { track, orig, ts_off, hlen, ts, marker }))
 }
 
+struct SrcKey {
+    pli_ms: u64,
+    key_ms: u64,
+    gap_ms: u64,
+}
+
+fn src_key(row: &DownRow) -> Option<SrcKey> {
+    let src = row.src_track.load_full()?;
+    let pli_ms = src.pli.lock().ok()?.last_ms;
+    Some(SrcKey { pli_ms, key_ms: src.last_keyframe_ms.load(Ordering::Acquire), gap_ms: throttle_ms(&src) })
+}
+
+fn row_hold(row: &DownRow, l: &mut nack::Ledger, now: u64) -> nack::Hold {
+    let k = if l.key_asked() { src_key(row) } else { None };
+    let k = k.unwrap_or(SrcKey { pli_ms: 0, key_ms: 0, gap_ms: 0 });
+    let hold = nack::rtx_hold(l.key_asked(), now, k.pli_ms, k.key_ms, k.gap_ms);
+    if l.judged(hold) {
+        let age = |at: u64| if at == 0 { "-".to_string() } else { now.saturating_sub(at).to_string() };
+        tracing::info!(
+            kind = "diag", spec = "SV-RULE-RTCP-NACK-DOWN", session = %row.conn.session, user = %row.conn.user,
+            "in.ssrc" = row.ssrc, "in.hold" = hold.holds(), "in.why" = hold.name(), "in.pli_age_ms" = age(k.pli_ms), "in.key_age_ms" = age(k.key_ms),
+            "rtx hold judged"
+        );
+    }
+    hold
+}
+
 pub fn drain_rtx(w: &Worker, row: &DownRow) {
     let Some(m) = media() else { return };
     let now = common::clock::steady_ms();
     let Some(rtx_ssrc) = row.rtx_ssrc else { return };
     let slot_ep = if row.slot { row.room.load().as_deref().and_then(|r| crate::ops::slot_of(r, row.kind)).map(|f| f.episode()) } else { None };
     let d = match row.nack.lock() {
-        Ok(mut l) => l.drain(now, |out_seq| rtx_source(row, slot_ep, out_seq)),
+        Ok(mut l) => {
+            let hold = row_hold(row, &mut l, now);
+            l.drain(now, hold, |out_seq| rtx_source(row, slot_ep, out_seq))
+        }
         Err(_) => return,
     };
     for why in &d.refused {
