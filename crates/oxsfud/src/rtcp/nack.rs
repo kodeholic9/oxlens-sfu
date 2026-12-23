@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 정:RULE-RTCP-NACK-DOWN · 정:RULE-SIM-TICK · model: claude-opus-5-5
-//! 하향 NACK 장부 — 다운링크 줄마다 최근 seq 의 재전송 횟수 · 마지막으로 청한 시각 · 키프레임 청함. 재전송 여부(올 키프레임 기다림 · 나이 상한 · seq 마다 상한)와 반복 NACK 셈과 보낼 차례(대기줄 · 차례마다 줄당 2개 — 꺼낼 때 판정)를 한 장부가 정한다. 멈춤은 저장하지 않고 꺼낼 때마다 `rtx_hold` 로 유도한다. 시각은 인자.
+//! 하향 NACK 장부 — 다운링크 줄마다 최근 seq 의 재전송 횟수 · 마지막으로 청한 시각 · 키프레임을 청한 때. 재전송 여부(올 키프레임 기다림 · 나이 상한 · seq 마다 상한)와 반복 NACK 셈과 보낼 차례(대기줄 · 차례마다 줄당 2개 — 꺼낼 때 판정)를 한 장부가 정한다. 멈춤은 저장하지 않고 꺼낼 때마다 `rtx_hold` 로 유도한다. 시각은 인자.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -42,6 +42,7 @@ pub enum Hold {
     NotPassed,
     Answered,
     Expired,
+    Stale,
     KeyDue,
 }
 
@@ -56,20 +57,22 @@ impl Hold {
             Hold::NotPassed => "not_passed",
             Hold::Answered => "answered",
             Hold::Expired => "expired",
+            Hold::Stale => "stale",
             Hold::KeyDue => "key_due",
         }
     }
 }
 
-pub fn rtx_hold(asked: bool, now: u64, last_pli: u64, last_key: u64, gap: u64) -> Hold {
-    if !asked {
-        Hold::NotAsked
-    } else if last_pli == 0 {
+pub fn rtx_hold(asked_at: Option<u64>, now: u64, last_pli: u64, last_key: u64, gap: u64) -> Hold {
+    let Some(asked_at) = asked_at else { return Hold::NotAsked };
+    if last_pli == 0 {
         Hold::NotPassed
     } else if last_key > last_pli {
         Hold::Answered
     } else if now.saturating_sub(last_pli) >= gap {
         Hold::Expired
+    } else if now.saturating_sub(asked_at) >= gap {
+        Hold::Stale
     } else {
         Hold::KeyDue
     }
@@ -93,7 +96,7 @@ struct Cell {
 pub struct Ledger {
     cells: Vec<Option<Cell>>,
     pub repeats: u64,
-    key_asked: bool,
+    key_asked_at: Option<u64>,
     judged: Hold,
     queue: VecDeque<u16>,
     queued: HashSet<u16>,
@@ -136,12 +139,12 @@ impl Ledger {
         out
     }
 
-    pub fn on_key_request(&mut self) {
-        self.key_asked = true;
+    pub fn on_key_request(&mut self, now: u64) {
+        self.key_asked_at = Some(now);
     }
 
-    pub fn key_asked(&self) -> bool {
-        self.key_asked
+    pub fn key_asked_at(&self) -> Option<u64> {
+        self.key_asked_at
     }
 
     pub fn judged(&mut self, hold: Hold) -> bool {
@@ -149,7 +152,7 @@ impl Ledger {
     }
 
     pub fn on_key_sent(&mut self) {
-        self.key_asked = false;
+        self.key_asked_at = None;
     }
 
     pub fn step(&mut self, seq: u16, now: u64, age_ms: u64, hold: Hold) -> Step {

@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.16 · 정:RULE-RTCP-NACK-DOWN · 정:IMPL-RTCP-TERMINATE · model: claude-opus-5-6
-//! 1층 동작 — 구독자가 키프레임을 청한 줄의 재전송은 올 키프레임이 있을 때만 멈춘다: 요청이 닿은 때와 발행 워커가 넘기는 때 사이 · 키프레임이 닿은 때와 그 줄로 나가는 때 사이 · 앞 키프레임 뒤에 닿아 스로틀 창에 막힌 요청 · 넘겼으나 답이 없는 요청에서 줄이 끝없이 막히지 않는다(context 202612/20261223c).
+//! 1층 동작 — 구독자가 키프레임을 청한 줄의 재전송은 올 키프레임이 있을 때만 멈춘다: 요청이 닿은 때와 발행 워커가 넘기는 때 사이 · 키프레임이 닿은 때와 그 줄로 나가는 때 사이 · 앞 키프레임 뒤에 닿아 스로틀 창에 막힌 요청 · 넘겼으나 답이 없는 요청에서 줄이 끝없이 막히지 않고 · 창에 막힌 옛 청함은 남의 까닭으로 넘어간 PLI 에 줄을 멈추지 않는다(context 202612/20261223c).
 
 mod support;
 
@@ -116,4 +116,27 @@ fn a_request_that_crossed_the_keyframe_does_not_stop_retransmission() {
     for i in 0..3 {
         assert_eq!(s.nack_fresh(), SENT, "S-sym-RULE-RTCP-NACK-DOWN-7① NACK {i} after a request that crossed the keyframe is answered — no keyframe is due");
     }
+}
+
+#[test]
+fn an_old_ask_does_not_hold_when_a_request_passes_for_someone_else() {
+    let _g = serial();
+    let s = Stand::new("rh-o");
+    let now = steady_ms();
+    s.passed(now.saturating_sub(100), now.saturating_sub(50));
+    s.ask();
+    assert_eq!(s.nack_fresh(), SENT, "stand check — the request crossed the keyframe, no keyframe is due, the row recovers by retransmission");
+    std::thread::sleep(Duration::from_millis(1_010));
+    let now = steady_ms();
+    s.passed(now, now.saturating_sub(5_000));
+    for i in 0..3 {
+        assert_eq!(
+            s.nack_fresh(),
+            SENT,
+            "S-sym-RULE-RTCP-NACK-DOWN-8① NACK {i} — a request passed for someone else after this row's ask went older than the throttle window, the row does not hold"
+        );
+    }
+    s.ask();
+    s.passed(now, now.saturating_sub(5_000));
+    assert_eq!(s.nack_fresh(), HELD, "S-sym-RULE-RTCP-NACK-DOWN-8② the row asks again while that keyframe is due — it holds (control)");
 }

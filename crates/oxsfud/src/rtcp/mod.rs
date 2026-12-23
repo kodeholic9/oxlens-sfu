@@ -741,9 +741,10 @@ pub fn on_rtcp(w: &Arc<Worker>, tr: &Arc<Transport>, plain: &[u8]) {
                 match table.as_ref().and_then(|t| t.row_by_ssrc(ms)) {
                     Some((row, _)) => {
                         tr.tx.pli_in.fetch_add(1, Ordering::Relaxed);
-                        row.key.on_ask(common::clock::steady_ms());
+                        let now = common::clock::steady_ms();
+                        row.key.on_ask(now);
                         if let Ok(mut l) = row.nack.lock() {
-                            l.on_key_request();
+                            l.on_key_request(now);
                         }
                         match row.src_track.load_full() {
                             Some(src) => request_pli(&src, PLI_USER),
@@ -902,14 +903,15 @@ fn src_key(row: &DownRow) -> Option<SrcKey> {
 }
 
 fn row_hold(row: &DownRow, l: &mut nack::Ledger, now: u64) -> nack::Hold {
-    let k = if l.key_asked() { src_key(row) } else { None };
+    let asked_at = l.key_asked_at();
+    let k = asked_at.and_then(|_| src_key(row));
     let k = k.unwrap_or(SrcKey { pli_ms: 0, key_ms: 0, gap_ms: 0 });
-    let hold = nack::rtx_hold(l.key_asked(), now, k.pli_ms, k.key_ms, k.gap_ms);
+    let hold = nack::rtx_hold(asked_at, now, k.pli_ms, k.key_ms, k.gap_ms);
     if l.judged(hold) {
         let age = |at: u64| if at == 0 { "-".to_string() } else { now.saturating_sub(at).to_string() };
         tracing::info!(
             kind = "diag", spec = "SV-RULE-RTCP-NACK-DOWN", session = %row.conn.session, user = %row.conn.user,
-            "in.ssrc" = row.ssrc, "in.hold" = hold.holds(), "in.why" = hold.name(), "in.pli_age_ms" = age(k.pli_ms), "in.key_age_ms" = age(k.key_ms),
+            "in.ssrc" = row.ssrc, "in.hold" = hold.holds(), "in.why" = hold.name(), "in.ask_age_ms" = age(asked_at.unwrap_or(0)), "in.pli_age_ms" = age(k.pli_ms), "in.key_age_ms" = age(k.key_ms),
             "rtx hold judged"
         );
     }

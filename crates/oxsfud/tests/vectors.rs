@@ -524,7 +524,7 @@ fn rtcp_nack_ledger_vectors() {
         for (i, s) in c["steps"].as_array().unwrap_or(&vec![]).iter().enumerate() {
             match s["event"].as_str() {
                 Some("keyRequest") => {
-                    l.on_key_request();
+                    l.on_key_request(s["at_ms"].as_u64().expect("the time the key was asked"));
                     continue;
                 }
                 Some("keySent") => {
@@ -542,8 +542,8 @@ fn rtcp_nack_ledger_vectors() {
                 _ => {}
             }
             let at = s["at_ms"].as_u64().unwrap_or(0);
-            let hold = rtx_hold(l.key_asked(), at, pli, key, gap);
-            assert_eq!(hold.holds(), s["hold"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-7 — 멈춤 {name} 걸음 {i}");
+            let hold = rtx_hold(l.key_asked_at(), at, pli, key, gap);
+            assert_eq!(hold.holds(), s["hold"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-7 · S-sym-RULE-RTCP-NACK-DOWN-8 — 멈춤 {name} 걸음 {i}");
             let st = l.step(s["seq"].as_u64().unwrap_or(0) as u16, at, s["age_ms"].as_u64().unwrap_or(0), hold);
             assert_eq!(st.why.name(), s["why"].as_str().unwrap_or(""), "S-sym-RULE-RTCP-NACK-DOWN-2 · S-sym-RULE-RTCP-NACK-DOWN-3 · S-sym-RULE-RTCP-NACK-DOWN-5①② · S-sym-RULE-SIM-TICK-5 — 장부 판정 {name} 걸음 {i}");
             assert_eq!(st.send, s["send"].as_bool().unwrap_or(false), "S-sym-RULE-RTCP-NACK-DOWN-2 — 재전송 {name} 걸음 {i}");
@@ -603,14 +603,14 @@ fn rtcp_nack_drain_vectors() {
         let ages: std::collections::HashMap<u16, u64> = c["ages"].as_object().map(|o| o.iter().filter_map(|(k, a)| Some((k.parse().ok()?, a.as_u64()?))).collect()).unwrap_or_default();
         for (i, s) in steps.iter().enumerate() {
             let at = s["at_ms"].as_u64().unwrap_or(0);
-            let hold = rtx_hold(l.key_asked(), at, pli, 0, gap);
+            let hold = rtx_hold(l.key_asked_at(), at, pli, 0, gap);
             let d = match s["event"].as_str() {
                 Some("pliSent") => {
                     pli = at;
                     continue;
                 }
                 Some("keyRequest") => {
-                    l.on_key_request();
+                    l.on_key_request(s["at_ms"].as_u64().expect("the time the key was asked"));
                     continue;
                 }
                 Some("keySent") => {

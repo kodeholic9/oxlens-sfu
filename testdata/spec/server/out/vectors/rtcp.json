@@ -1260,7 +1260,8 @@
      "why": "first"
     },
     {
-     "event": "keyRequest"
+     "event": "keyRequest",
+     "at_ms": 1005
     },
     {
      "event": "pliSent",
@@ -1328,7 +1329,8 @@
      "event": "keySent"
     },
     {
-     "event": "keyRequest"
+     "event": "keyRequest",
+     "at_ms": 1290
     },
     {
      "seq": 30,
@@ -1365,7 +1367,8 @@
    "gap_ms": 1000,
    "steps": [
     {
-     "event": "keyRequest"
+     "event": "keyRequest",
+     "at_ms": 2000
     },
     {
      "event": "pliSent",
@@ -1415,7 +1418,8 @@
    "gap_ms": 1000,
    "steps": [
     {
-     "event": "keyRequest"
+     "event": "keyRequest",
+     "at_ms": 490
     },
     {
      "seq": 50,
@@ -1445,6 +1449,125 @@
     {
      "seq": 52,
      "at_ms": 530,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    }
+   ],
+   "repeats": 0
+  },
+  {
+   "name": "★낡은 청함 — 창에 막힌 청함 뒤 1,000ms 가 지나 남의 까닭으로 PLI 가 넘어가면 멈추지 않는다 · 창 안이면 멈추되 청한 지 창이 지나면 푼다 · 다시 청하면 다시 멈춘다(202612/20261223c)",
+   "gap_ms": 1000,
+   "steps": [
+    {
+     "event": "pliSent",
+     "at_ms": 1010
+    },
+    {
+     "event": "keyArrived",
+     "at_ms": 1050
+    },
+    {
+     "event": "keySent"
+    },
+    {
+     "event": "keyRequest",
+     "at_ms": 1300
+    },
+    {
+     "seq": 60,
+     "at_ms": 1400,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "event": "pliSent",
+     "at_ms": 2100
+    },
+    {
+     "seq": 61,
+     "at_ms": 2110,
+     "age_ms": 60,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "seq": 62,
+     "at_ms": 2299,
+     "age_ms": 60,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "seq": 63,
+     "at_ms": 2300,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 64,
+     "at_ms": 2500,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "event": "keyArrived",
+     "at_ms": 2600
+    },
+    {
+     "event": "pliSent",
+     "at_ms": 5000
+    },
+    {
+     "seq": 65,
+     "at_ms": 5010,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "seq": 66,
+     "at_ms": 5900,
+     "age_ms": 60,
+     "hold": false,
+     "send": true,
+     "repeated": false,
+     "why": "first"
+    },
+    {
+     "event": "keyRequest",
+     "at_ms": 5910
+    },
+    {
+     "seq": 67,
+     "at_ms": 5920,
+     "age_ms": 60,
+     "hold": true,
+     "send": false,
+     "repeated": false,
+     "why": "waitKey"
+    },
+    {
+     "seq": 68,
+     "at_ms": 6000,
      "age_ms": 60,
      "hold": false,
      "send": true,
@@ -1695,7 +1818,8 @@
      "queued": 3
     },
     {
-     "event": "keyRequest"
+     "event": "keyRequest",
+     "at_ms": 4
     },
     {
      "event": "pliSent",
