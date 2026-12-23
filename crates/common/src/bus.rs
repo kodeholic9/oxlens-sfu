@@ -4,6 +4,12 @@
 
 use std::time::Duration;
 
+pub const PEER_SFU: &str = "sfud";
+
+pub fn peer_name(node: &str, role: &str) -> String {
+    format!("{node}.{role}")
+}
+
 #[derive(Clone)]
 pub struct Client {
     mesh: oxmesh::Mesh,
@@ -38,7 +44,7 @@ impl TokenSub {
 
 impl Client {
     pub async fn open(node: &str, role: &str, connect: &str) -> Result<Client, String> {
-        let mesh = oxmesh::Mesh::open(oxmesh::Config::client(&format!("{node}.{role}"), oxmesh::endpoint(connect))).await.map_err(|e| e.to_string())?;
+        let mesh = oxmesh::Mesh::open(oxmesh::Config::client(&peer_name(node, role), oxmesh::endpoint(connect))).await.map_err(|e| e.to_string())?;
         Ok(Client { mesh })
     }
 

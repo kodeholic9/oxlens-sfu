@@ -60,6 +60,14 @@ impl Role {
         }
     }
 
+    pub fn on_bus(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Role::Sfu => Some((common::system::ROLE_SFU, common::bus::PEER_SFU)),
+            Role::Rec | Role::Bot => self.room_unit().map(|r| (r.role(), r.role())),
+            Role::Log | Role::Bus => None,
+        }
+    }
+
     pub fn room_unit(self) -> Option<RoomUnit> {
         match self {
             Role::Rec => Some(RoomUnit::Rec),

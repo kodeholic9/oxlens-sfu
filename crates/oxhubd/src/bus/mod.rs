@@ -81,6 +81,19 @@ impl Drop for Forward {
 
 type SubMap = Mutex<HashMap<String, (usize, Option<Forward>)>>;
 
+pub struct Link {
+    pub peer: String,
+    pub router: bool,
+    pub dialer: String,
+    pub boot: u64,
+    pub sno: u64,
+    pub age_ms: u64,
+    pub idle_ms: u64,
+    pub queued: [usize; 4],
+    pub dropped: u64,
+    pub refused: u64,
+}
+
 pub struct Bus {
     pub keys: Keys,
     pub node: String,
@@ -89,7 +102,7 @@ pub struct Bus {
     pub cfg_connect: Vec<String>,
     pub view: Mutex<View>,
     session: Mesh,
-    link_idle_ms: u64,
+    pub lease_ms: u64,
     tx: mpsc::UnboundedSender<BusEvent>,
     node_token: Mutex<Option<Token>>,
     sess_tokens: Mutex<HashMap<String, Token>>,
@@ -129,7 +142,7 @@ impl Bus {
         mc.listen = z.listen.iter().map(|l| oxmesh::endpoint(l).to_string()).collect();
         mc.advertise = z.advertise.iter().map(|l| oxmesh::endpoint(l).to_string()).collect();
         mc.connect = z.connect.iter().map(|c| oxmesh::endpoint(c).to_string()).collect();
-        let link_idle_ms = mc.lease.as_millis() as u64 / 2;
+        let lease_ms = mc.lease.as_millis() as u64;
         let session = Mesh::open(mc).await.map_err(|e| format!("mesh open: {e}"))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let bus = Arc::new(Bus {
@@ -140,7 +153,7 @@ impl Bus {
             cfg_connect: z.connect,
             view: Mutex::new(View::new(node, inst, grace_ms)),
             session,
-            link_idle_ms,
+            lease_ms,
             tx,
             node_token: Mutex::new(None),
             sess_tokens: Mutex::new(HashMap::new()),
@@ -662,7 +675,7 @@ impl Bus {
 
     async fn linked(&self) -> bool {
         match self.session.info().await {
-            Ok(info) => info.sessions.iter().any(|s| s.router && s.idle_ms < self.link_idle_ms),
+            Ok(info) => info.sessions.iter().any(|s| s.router && s.idle_ms < self.lease_ms / 2),
             Err(_) => false,
         }
     }
@@ -673,6 +686,29 @@ impl Bus {
             .into_iter()
             .map(|s| (s.peer, if s.router { "router" } else { "client" }.to_string(), vec![format!("{} · dialer {} · sno {}", s.addr, s.dialer, s.sno)]))
             .collect()
+    }
+
+    pub async fn links(&self) -> Result<Vec<Link>, Code> {
+        let info = self.session.info().await.map_err(|e| {
+            tracing::warn!(kind = "diag", spec = "SV-RULE-MESH-SESSION", "bus links unreadable: {e}");
+            Code::InternalError
+        })?;
+        Ok(info
+            .sessions
+            .into_iter()
+            .map(|s| Link {
+                peer: s.peer,
+                router: s.router,
+                dialer: s.dialer,
+                boot: s.boot,
+                sno: s.sno,
+                age_ms: s.age_ms,
+                idle_ms: s.idle_ms,
+                queued: s.depths,
+                dropped: s.dropped,
+                refused: s.full,
+            })
+            .collect())
     }
 
     pub async fn close(&self) {

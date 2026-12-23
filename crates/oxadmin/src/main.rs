@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 운영:RULE-READ-ROOM-MATRIX · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
-//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다.
+// spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-BUS-LINKS · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 운영:RULE-READ-ROOM-MATRIX · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
+//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · `bus --links`(붙은 hub 하나의 버스 연결) · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다.
 
 mod http;
 
@@ -13,7 +13,7 @@ use http::Hub;
 
 const USAGE: &str = "oxadmin [--hub <host:port|url>] [--hub-ca <hub 인증서 PEM>] [--json] [--api-key K --api-secret S] <명령>
   sfus | sfu <id> | rooms | room <id> | matrix <room> | users | user <id> [--interval-ms <ms>] | snapshot | drops | transit
-  bus [--all] [--user <id>] | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
+  bus [--all] [--user <id>] | bus --links | unit list | unit show <id> | load <id> | stop <id> | kill <id> | shutdown
   probe <user> | user-cut <user> | reap <room> <user> | destroy <room> | log-level <level> [--ttl <secs>]
   history <user> [--session <지문>] [--room <R>] [--since <ms>] [--until <ms>] [--diag] [--stat] | history --room <R> …
   bot-diag <room> [--since <ms>] [--until <ms>]";
@@ -26,6 +26,7 @@ struct Opts {
     api_secret: Option<String>,
     interval_ms: u64,
     all: bool,
+    links: bool,
     user: Option<String>,
     ttl: Option<u64>,
     pick: Vec<(&'static str, String)>,
@@ -33,7 +34,7 @@ struct Opts {
 }
 
 fn opts(argv: Vec<String>) -> Result<Opts, String> {
-    let mut o = Opts { hub: None, hub_ca: None, json: false, api_key: None, api_secret: None, interval_ms: 1_000, all: false, user: None, ttl: None, pick: Vec::new(), rest: Vec::new() };
+    let mut o = Opts { hub: None, hub_ca: None, json: false, api_key: None, api_secret: None, interval_ms: 1_000, all: false, links: false, user: None, ttl: None, pick: Vec::new(), rest: Vec::new() };
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
         let mut val = |n: &str| it.next().ok_or_else(|| format!("{n} 에 값이 없다"));
@@ -46,6 +47,7 @@ fn opts(argv: Vec<String>) -> Result<Opts, String> {
             "--api-secret" => o.api_secret = Some(val("--api-secret")?),
             "--interval-ms" => o.interval_ms = val("--interval-ms")?.parse().map_err(|_| "--interval-ms 는 수".to_string())?,
             "--all" => o.all = true,
+            "--links" => o.links = true,
             "--ttl" => o.ttl = Some(val("--ttl")?.parse().map_err(|_| "--ttl 은 수".to_string())?),
             "--session" => o.pick.push(("session", val("--session")?)),
             "--room" => o.pick.push(("room", val("--room")?)),
@@ -223,6 +225,8 @@ fn run(c: &Ctx, o: &Opts) -> Result<(), String> {
                 table(&per_unit_rows(&v), &["unit", "sfu_id", "name", "count"]);
             }
         }
+        "bus" if o.links && (o.all || o.user.is_some()) => return Err("bus --links 는 --all · --user 와 함께 쓰지 않는다 — 붙은 hub 하나의 연결을 보인다".into()),
+        "bus" if o.links => bus_links(c)?,
         "bus" => bus(c, o.all, o.user.as_deref())?,
         "unit" => match r.get(1).map(|s| s.as_str()) {
             Some("list") => {
@@ -564,6 +568,34 @@ fn bus(c: &Ctx, all: bool, user: Option<&str>) -> Result<(), String> {
         table(&diff, &["room", "seen_by", "missing_on"]);
     }
     Ok(())
+}
+
+fn bus_links(c: &Ctx) -> Result<(), String> {
+    let v = c.get("/admin/bus/links")?;
+    if c.raw(&v) {
+        return Ok(());
+    }
+    kv(&v, &["node", "inst", "lease_ms", "isolated_since_ms"]);
+    println!("\npeers");
+    table(&link_rows(&v), &["node", "role", "session", "age_ms", "idle_ms", "control", "declare", "request", "data", "dropped", "refused"]);
+    println!("\nunits");
+    table(arr(&v, "units"), &["unit", "role", "peer", "unit_state"]);
+    Ok(())
+}
+
+fn link_rows(v: &Value) -> Vec<Value> {
+    arr(v, "peers")
+        .iter()
+        .map(|p| {
+            let (s, q) = (&p["session"], &p["queued"]);
+            json!({
+                "node": p["node"], "role": p["role"], "session": format!("{}/{}/{}", cell(&s["dialer"]), cell(&s["boot"]), cell(&s["sno"])),
+                "age_ms": p["age_ms"], "idle_ms": p["idle_ms"],
+                "control": q["control"], "declare": q["declare"], "request": q["request"], "data": q["data"],
+                "dropped": p["dropped"], "refused": p["refused"],
+            })
+        })
+        .collect()
 }
 
 type BusView = (String, Option<(Vec<String>, BTreeSet<String>)>);

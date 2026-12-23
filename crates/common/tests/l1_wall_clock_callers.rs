@@ -60,6 +60,7 @@ fn the_wall_clock_is_read_only_where_a_time_goes_out() {
         ("oxhubd/ops/mod.rs room_notice", "재료 사실 t · 사실 id"),
         ("oxhubd/ops/http.rs a_history", "로그 이력 질의 창"),
         ("oxhubd/ops/admin.rs user_media", "응답 now"),
+        ("oxhubd/ops/admin.rs bus_links", "응답 now"),
         ("oxhubd/ops/admin.rs log_level", "응답 · 유닛에 넘기는 until"),
         ("oxhubd/ses/token.rs secs_now", "JWT iat · exp"),
         ("oxhubd/ses/mod.rs bind", "세션 created_at"),

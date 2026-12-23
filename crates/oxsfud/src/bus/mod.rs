@@ -45,7 +45,7 @@ impl Bus {
     }
 
     pub async fn open(node: &str, epoch: &str, ns: &str, connect: &str) -> Result<Arc<Bus>, String> {
-        let session = Client::open(node, "sfud", connect).await.map_err(|e| format!("mesh open: {e}"))?;
+        let session = Client::open(node, common::bus::PEER_SFU, connect).await.map_err(|e| format!("mesh open: {e}"))?;
         let (tx, mut rx) = mpsc::unbounded_channel::<Put>();
         let bus = Arc::new(Bus {
             keys: Keys::new(ns),

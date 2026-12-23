@@ -83,6 +83,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin/drops", get(a_drops))
         .route("/admin/transit", get(a_transit))
         .route("/admin/bus", get(a_bus))
+        .route("/admin/bus/links", get(a_bus_links))
         .route("/admin/history", get(a_history))
         .route("/admin/rooms/:room/bot-diag", get(a_bot_diag))
         .route("/admin/rooms/:room/snapshot", get(a_room_snapshot))
@@ -570,6 +571,10 @@ async fn a_bus(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::collec
         return ok(admin::bus_all(&hub, user).await);
     }
     ok(admin::bus_view(&hub, user).await)
+}
+async fn a_bus_links(State(hub): St, ConnectInfo(p): Peer, h: HeaderMap) -> Response {
+    guard!(hub, p, h);
+    res(admin::bus_links(&hub).await)
 }
 async fn a_history(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::collections::HashMap<String, String>>, h: HeaderMap) -> Response {
     guard!(hub, p, h);
