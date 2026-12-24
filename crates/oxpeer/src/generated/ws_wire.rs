@@ -65,6 +65,7 @@ pub const CODES: &[(u16, &str, Option<bool>)] = &[
     (3020, "BOT_NOT_JOINED", Some(false)),
     (3021, "NOT_BOT_ROOM", Some(true)),
     (3022, "FILE_DISABLED", Some(true)),
+    (3023, "FLOOR_ENGAGED", Some(false)),
     (4001, "ROOM_FULL", Some(false)),
     (4002, "TRACK_LIMIT", Some(false)),
     (4003, "QUOTA_EXCEEDED", Some(false)),

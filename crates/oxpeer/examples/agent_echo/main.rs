@@ -353,6 +353,7 @@ async fn press_and_wait(client: &Client, events: &mut oxpeer::Events, room: &str
 enum Step {
     Half,
     Full,
+    FullWhileTalking,
     Press(String),
     Release(String),
     Speak(String),
@@ -374,10 +375,9 @@ fn plan(a: &Args) -> Vec<(u64, Step)> {
             (6_000, Step::Full),
             (7_000, Step::Half),
             (8_000, Step::Press(r.clone())),
-            (9_000, Step::Full),
-            (10_000, Step::Half),
-            (11_000, Step::Press(r.clone())),
-            (12_000, Step::Release(r)),
+            (9_000, Step::FullWhileTalking),
+            (10_000, Step::Release(r)),
+            (11_000, Step::Full),
         ],
         "move" => vec![(2_000, Step::Speak(r2.clone())), (3_000, Step::Press(r2.clone())), (5_000, Step::Release(r2)), (6_000, Step::Speak(r.clone())), (7_000, Step::Press(r.clone())), (9_000, Step::Release(r))],
         "reconnect" => vec![(a.reconnect_at * 1_000, Step::Reconnect)],
@@ -450,6 +450,10 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
                         },
                         Step::Half => res(audio.set_duplex(Duplex::Half).await),
                         Step::Full => res(audio.set_duplex(Duplex::Full).await),
+                        Step::FullWhileTalking => match res(audio.set_duplex(Duplex::Full).await) {
+                            (false, Some(f)) => (f["name"] == "FLOOR_ENGAGED", Some(f)),
+                            _ => (false, None),
+                        },
                         Step::Press(r) => res(client.ptt_press(r, 0).await),
                         Step::Release(r) => {
                             audio.drain().await;

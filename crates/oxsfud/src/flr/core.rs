@@ -184,6 +184,10 @@ impl Floor {
         }
     }
 
+    pub fn engaged(&self, u: &str) -> bool {
+        self.holder().as_deref() == Some(u) || self.in_q(u)
+    }
+
     fn holder_prio(&self) -> u32 {
         if self.g == G::Taken { self.sprio } else { self.rprio }
     }

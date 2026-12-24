@@ -161,7 +161,7 @@ fn t7_4_turning_full_lists_in_pub_room() {
 }
 
 #[test]
-fn t7_8_turning_full_releases_the_floor_in_pub_room() {
+fn t7_8_turning_full_reads_the_floor_of_pub_room() {
     let _g = serial();
     let h = half("t78");
     grant(&h);
@@ -169,12 +169,8 @@ fn t7_8_turning_full_releases_the_floor_in_pub_room() {
     let _rt = sfu().rt.enter();
     let body = json!({ "room_id": h.r1.id, "join_id": format!("j-{}", h.r1.id), "track_id": h.a.track_id, "duplex": "full" });
     let res = ops::media::track_set(&ctx_of(&h.u.p), &body);
-    assert!(res.is_ok(), "stand check — TRACK_SET accepted: {res:?}");
-    assert_ne!(
-        holder(&h.r1).as_deref(),
-        Some(h.u.p.user.as_str()),
-        "정:IMPL-AFF-PUB-MOVE 정:IMPL-FWD-ROOM S-sym-IMPL-FWD-ROOM-2 turning a half track full releases the floor in the pub_room it flows in"
-    );
+    assert_eq!(code(&res), Some(Code::FloorEngaged.num()), "정:IMPL-PUB-TRACK-SET 정:IMPL-FWD-ROOM S-sym-IMPL-FWD-ROOM-2 the floor that refuses the switch is that of the pub_room the half track flows in, not of the room it was published under: {}", brief(&res));
+    assert_eq!((holder(&h.r1), h.a.duplex()), (Some(h.u.p.user.clone()), Duplex::Half), "연:RULE-PUB-SET-PROC the refused switch leaves the floor and the track");
 }
 
 #[test]
@@ -319,7 +315,7 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
         ("ops/media.rs", "announce_add", 1),
         ("ops/media.rs", "unpublish", 2),
         ("ops/media.rs", "track_set", 1),
-        ("ops/media.rs", "apply_duplex", 1),
+        ("ops/media.rs", "turn_duplex", 1),
         ("ops/media.rs", "named_track_room", 1),
         ("ops/media.rs", "move_pub", 2),
         ("ops/rooms.rs", "resume", 1),
@@ -339,8 +335,8 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
             bad.push(format!("{f} {func} touches the stream room {got} times (at most {n})"));
         }
     }
-    for l in readers.iter().filter(|l| l.func == "apply_duplex" && !l.text.contains(".room.store(")) {
-        bad.push(format!("apply_duplex reads the stream room instead of the pub_room it checked: {}", at(l)));
+    for l in readers.iter().filter(|l| l.func == "turn_duplex" && !l.text.contains(".room.store(")) {
+        bad.push(format!("turn_duplex reads the stream room instead of the pub_room it checked: {}", at(l)));
     }
     let lines_of = |f: &str, func: &str| -> Vec<&Src> { src.iter().filter(|l| l.file == f && l.func == func).collect() };
     for (f, func, pat) in [
@@ -366,11 +362,20 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
             bad.push(format!("half_slot is called outside the half-room readers: {}", at(l)));
         }
     }
-    let set = lines_of("ops/media.rs", "apply_duplex");
-    let store = set.iter().position(|l| l.text.contains("room.store("));
-    let listed = set.iter().position(|l| l.text.contains("listed.store("));
-    if !matches!((store, listed), (Some(a), Some(b)) if a < b) {
-        bad.push(format!("apply_duplex stores the list room before it lists the track: room.store at {store:?} · listed.store at {listed:?}"));
+    let turn = lines_of("ops/media.rs", "turn_duplex");
+    let at_of = |pat: &str| turn.iter().position(|l| l.text.contains(pat));
+    let steps = [at_of("floor.lock("), at_of("duplex_refusal("), at_of("room.store("), at_of("set_duplex(")];
+    if steps.iter().any(|x| x.is_none()) || !steps.is_sorted() {
+        bad.push(format!("turn_duplex locks the room's floor, judges, stores the list room, then turns the track: {steps:?}"));
+    }
+    if turn.iter().any(|l| l.text.contains("listed.store(")) || !lines_of("ops/media.rs", "after_turn").iter().any(|l| l.text.contains("listed.store(")) {
+        bad.push("the turned track is listed by after_turn — after turn_duplex stored its list room".into());
+    }
+    for l in src.iter().filter(|l| l.text.contains(".set_duplex(") && l.func != "turn_duplex") {
+        bad.push(format!("a track is turned outside turn_duplex: {}", at(l)));
+    }
+    for l in src.iter().filter(|l| l.text.contains("duplex_refusal(") && !l.text.contains("fn duplex_refusal(") && l.func != "turn_duplex") {
+        bad.push(format!("the switch is judged outside turn_duplex: {}", at(l)));
     }
     assert!(
         bad.is_empty(),

@@ -247,6 +247,12 @@
    "retired": false
   },
   {
+   "code": 3023,
+   "name": "FLOOR_ENGAGED",
+   "permanent": false,
+   "retired": false
+  },
+  {
    "code": 4001,
    "name": "ROOM_FULL",
    "permanent": false,
