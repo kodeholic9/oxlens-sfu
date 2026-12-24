@@ -572,7 +572,8 @@ pub fn dc_in(tr: &Arc<Transport>, buf: &[u8]) {
         tracing::info!(kind = "diag", spec = "SV-RULE-FLR-SERVER-SCOPE", session = %tr.session, user = %tr.user, room = %room.id, "floor priority TLV of a wrong length — read as 0");
     }
     let user = tr.user.clone();
-    run(&room, Entry::of("server_rx", &user), |f, t2| Some(f.server_rx(&user, &cm, super::media::has_half(&user), t2)));
+    let half = super::media::has_half(&user);
+    run(&room, Entry::of("server_rx", &user), |f, t2| Some(f.server_rx(&user, &cm, half, t2)));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

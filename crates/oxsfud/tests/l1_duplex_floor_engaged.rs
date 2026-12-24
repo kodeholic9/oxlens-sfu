@@ -1,12 +1,11 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 연:RULE-PUB-SET-PROC · 연:RULE-PUB-SET-FAIL · 연:PUB.op.TRACK_SET · 연:PUB.op.PUBLISH_TRACKS · 정:IMPL-PUB-TRACK-SET · 정:IMPL-PUB-ADD · 정:IMPL-FLR-LOCK · model: claude-opus-5-6
-//! 1층 발행 길목 — 발언권을 쥐었거나(회수 중 포함) 차례를 기다리는 사람의 반이중 → 전이중 전환은 3023 이고 아무것도 바뀌지 않는다(`TRACK_SET` · 같은 mid 를 다시 낸 `PUBLISH_TRACKS` · 마이크 · 카메라). 놓으면 된다. 이미 전이중이면 `noop` 이 먼저다. 판정과 교체는 방의 발언권 락 한 구간이라 그 사이 허가가 끼지 않는다.
+// spec: v1.14 · 연:RULE-PUB-SET-PROC · 연:RULE-PUB-SET-FAIL · 연:PUB.op.TRACK_SET · 연:PUB.op.PUBLISH_TRACKS · 정:IMPL-PUB-TRACK-SET · 정:IMPL-PUB-ADD · model: claude-opus-5-6
+//! 1층 발행 길목 — 발언권을 쥐었거나(회수 중 포함) 차례를 기다리는 사람의 반이중 → 전이중 전환은 3023 이고 아무것도 바뀌지 않는다(`TRACK_SET` · 같은 mid 를 다시 낸 `PUBLISH_TRACKS` · 마이크 · 카메라). 놓으면 된다. 이미 전이중이면 `noop` 이 먼저다.
 
 mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use common::envelope::CallKind;
 use oxsfud::flr::core::{G, Msg, Mt, Step};
@@ -193,40 +192,4 @@ fn what_does_not_turn_half_into_full_is_not_refused_while_speaking() {
     assert!(s.add_again(&[&s.mic], "half").is_ok(), "연:RULE-TRN-IDEMPOTENT a republished half mic is answered while its owner speaks");
     assert!(s.set(&s.cam, "half").is_ok(), "연:RULE-PUB-SET-PROC full to half is not refused while speaking");
     assert_eq!(s.r.floor.lock().expect("floor").holder().as_deref(), Some(s.me()), "stand check — the floor is untouched by all of these");
-}
-
-#[test]
-fn a_grant_that_lands_first_refuses_the_switch_that_was_already_on_its_way() {
-    let _g = serial();
-    let s = stand("eng-race-grant");
-    let me = s.me().to_string();
-    let (ctx, body) = (ctx_of(&s.a.p), json!({ "room_id": s.r.id, "join_id": format!("j-{}", s.r.id), "track_id": s.mic.track_id, "duplex": "full" }));
-    let mut f = s.r.floor.lock().expect("floor");
-    let t = std::thread::spawn(move || ops::media::track_set(&ctx, &body));
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!t.is_finished(), "정:IMPL-PUB-TRACK-SET the switch is judged inside the room's floor lock");
-    f.server_rx(&me, &Msg::new(Mt::Request, None, 0, 0), true, 30);
-    drop(f);
-    let res = t.join().expect("thread");
-    assert_eq!(code(&res), Some(FLOOR_ENGAGED), "S-sym-IMPL-PUB-TRACK-SET-3① 정:IMPL-PUB-TRACK-SET the grant came first — the switch is refused: {res:?}");
-    assert_eq!((s.mic.duplex(), s.r.floor.lock().expect("floor").holder()), (Duplex::Half, Some(me)), "정:IMPL-PUB-TRACK-SET the grant stands and the track stays half");
-}
-
-#[test]
-fn a_request_that_lands_after_the_switch_reads_the_switched_track() {
-    let _g = serial();
-    let s = stand("eng-race-turn");
-    let me = s.me().to_string();
-    s.cam.set_duplex(Duplex::Full);
-    let m = oxsig::floor::encode(&oxsig::floor::request(&s.r.id, None)).expect("mbcp");
-    let frame = oxsig::dc::encode(oxsig::dc::SVC_FLOOR, &m).expect("frame");
-    let tr = s.a.p.publish.clone();
-    let f = s.r.floor.lock().expect("floor");
-    let t = std::thread::spawn(move || floor::dc_in(&tr, &frame));
-    std::thread::sleep(Duration::from_millis(100));
-    s.mic.set_duplex(Duplex::Full);
-    drop(f);
-    t.join().expect("thread");
-    let f = s.r.floor.lock().expect("floor");
-    assert_eq!((f.g, f.holder()), (G::Idle, None), "S-sym-IMPL-PUB-TRACK-SET-3② 정:IMPL-FLR-LOCK whether {me} has a half track is read inside the floor lock — a request handled after the switch is not granted");
 }

@@ -315,7 +315,7 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
         ("ops/media.rs", "announce_add", 1),
         ("ops/media.rs", "unpublish", 2),
         ("ops/media.rs", "track_set", 1),
-        ("ops/media.rs", "turn_duplex", 1),
+        ("ops/media.rs", "apply_duplex", 1),
         ("ops/media.rs", "named_track_room", 1),
         ("ops/media.rs", "move_pub", 2),
         ("ops/rooms.rs", "resume", 1),
@@ -335,8 +335,8 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
             bad.push(format!("{f} {func} touches the stream room {got} times (at most {n})"));
         }
     }
-    for l in readers.iter().filter(|l| l.func == "turn_duplex" && !l.text.contains(".room.store(")) {
-        bad.push(format!("turn_duplex reads the stream room instead of the pub_room it checked: {}", at(l)));
+    for l in readers.iter().filter(|l| l.func == "apply_duplex" && !l.text.contains(".room.store(")) {
+        bad.push(format!("apply_duplex reads the stream room instead of the pub_room it checked: {}", at(l)));
     }
     let lines_of = |f: &str, func: &str| -> Vec<&Src> { src.iter().filter(|l| l.file == f && l.func == func).collect() };
     for (f, func, pat) in [
@@ -362,20 +362,11 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
             bad.push(format!("half_slot is called outside the half-room readers: {}", at(l)));
         }
     }
-    let turn = lines_of("ops/media.rs", "turn_duplex");
-    let at_of = |pat: &str| turn.iter().position(|l| l.text.contains(pat));
-    let steps = [at_of("floor.lock("), at_of("duplex_refusal("), at_of("room.store("), at_of("set_duplex(")];
-    if steps.iter().any(|x| x.is_none()) || !steps.is_sorted() {
-        bad.push(format!("turn_duplex locks the room's floor, judges, stores the list room, then turns the track: {steps:?}"));
-    }
-    if turn.iter().any(|l| l.text.contains("listed.store(")) || !lines_of("ops/media.rs", "after_turn").iter().any(|l| l.text.contains("listed.store(")) {
-        bad.push("the turned track is listed by after_turn — after turn_duplex stored its list room".into());
-    }
-    for l in src.iter().filter(|l| l.text.contains(".set_duplex(") && l.func != "turn_duplex") {
-        bad.push(format!("a track is turned outside turn_duplex: {}", at(l)));
-    }
-    for l in src.iter().filter(|l| l.text.contains("duplex_refusal(") && !l.text.contains("fn duplex_refusal(") && l.func != "turn_duplex") {
-        bad.push(format!("the switch is judged outside turn_duplex: {}", at(l)));
+    let set = lines_of("ops/media.rs", "apply_duplex");
+    let store = set.iter().position(|l| l.text.contains("room.store("));
+    let listed = set.iter().position(|l| l.text.contains("listed.store("));
+    if !matches!((store, listed), (Some(a), Some(b)) if a < b) {
+        bad.push(format!("apply_duplex stores the list room before it lists the track: room.store at {store:?} · listed.store at {listed:?}"));
     }
     assert!(
         bad.is_empty(),

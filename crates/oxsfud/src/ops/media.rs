@@ -355,8 +355,11 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
                     return Err(crate::trk::mismatch_same_mid(st));
                 }
             }
-            let turns: Vec<(Arc<PubStream>, Duplex)> = tracks.iter().zip(&again).filter_map(|(t, prev)| prev.clone().map(|st| (st, t.duplex.unwrap_or(Duplex::Full)))).collect();
-            let turned = turn_duplex(&peer, &room, &turns)?;
+            for (t, prev) in tracks.iter().zip(&again) {
+                if let Some(st) = prev {
+                    duplex_refusal(&peer, &room, st, t.duplex.unwrap_or(Duplex::Full))?;
+                }
+            }
             let tr = peer.publish.clone();
             let mut ids = *tr.ext_ids.load_full();
             for (slot, v) in [
@@ -377,8 +380,8 @@ pub fn publish(c: &Ctx, body: &Value) -> Result<Value, Failure> {
             for (t, prev) in tracks.iter().zip(&again) {
                 let duplex = t.duplex.unwrap_or(Duplex::Full);
                 if let Some(st) = prev {
-                    if turned.iter().any(|x| Arc::ptr_eq(x, st)) {
-                        after_turn(&room, st, duplex);
+                    if st.duplex() != duplex {
+                        apply_duplex(c, &room, st, duplex);
                     }
                     added.push(AddedTrack { mid: st.mid.clone(), track_id: st.track_id.clone() });
                     continue;
@@ -672,9 +675,12 @@ pub fn track_set(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         return ok(&TrackSetRes { ssrc: st.ssrc, muted: Some(m), duplex: None, noop: None });
     }
     let d = req.duplex.unwrap_or(Duplex::Full);
-    let noop = turn_duplex(&peer, &room, &[(st.clone(), d)])?.is_empty();
+    let noop = duplex_refusal(&peer, &room, &st, d)?;
+    if !noop && d == Duplex::Half && !crate::trk::matches_room(st.kind, st.codec.as_deref(), st.fmtp.as_deref(), &room.media_codecs) {
+        return Err(crate::trk::mismatch(st.kind, &room.media_codecs));
+    }
     if !noop {
-        after_turn(&room, &st, d);
+        apply_duplex(c, &room, &st, d);
     }
     ok(&TrackSetRes { ssrc: st.ssrc, muted: None, duplex: Some(d), noop: noop.then_some(true) })
 }
@@ -685,7 +691,7 @@ pub fn named_track_room(peer: &Peer, st: &PubStream, room_id: &str) -> Result<()
     if at.is_empty() || at.as_str() == room_id || flows { Ok(()) } else { Err(Code::NotInRoom.failure()) }
 }
 
-pub fn duplex_refusal(peer: &Peer, room: &Room, st: &PubStream, d: Duplex, engaged: bool) -> Result<bool, Failure> {
+pub fn duplex_refusal(peer: &Peer, room: &Room, st: &PubStream, d: Duplex) -> Result<bool, Failure> {
     if d == Duplex::Full && crate::aff::pub_room(peer).as_deref() != Some(room.id.as_str()) {
         return Err(Code::NotPubRoom.failure());
     }
@@ -695,34 +701,18 @@ pub fn duplex_refusal(peer: &Peer, room: &Room, st: &PubStream, d: Duplex, engag
     if st.simulcast {
         return Err(Code::TrackOpUnsupported.failure().with_message("simulcast duplex"));
     }
-    if d == Duplex::Full && engaged {
+    if d == Duplex::Full && room.floor.lock().is_ok_and(|f| f.engaged(&peer.user)) {
         return Err(Code::FloorEngaged.failure());
-    }
-    if d == Duplex::Half && !crate::trk::matches_room(st.kind, st.codec.as_deref(), st.fmtp.as_deref(), &room.media_codecs) {
-        return Err(crate::trk::mismatch(st.kind, &room.media_codecs));
     }
     Ok(false)
 }
 
-fn turn_duplex(peer: &Peer, room: &Room, turns: &[(Arc<PubStream>, Duplex)]) -> Result<Vec<Arc<PubStream>>, Failure> {
-    let floor = room.floor.lock().map_err(|_| Code::InternalError.failure().with_message("floor"))?;
-    let engaged = floor.engaged(&peer.user);
-    let mut turned = Vec::new();
-    for (st, d) in turns {
-        if !duplex_refusal(peer, room, st, *d, engaged)? {
-            turned.push((st, *d));
-        }
+fn apply_duplex(c: &Ctx, room: &Arc<Room>, st: &Arc<PubStream>, d: Duplex) {
+    if d == Duplex::Full {
+        half_away_floor(&c.user, &room.id);
+        st.room.store(Arc::new(room.id.clone()));
     }
-    for (st, d) in &turned {
-        if *d == Duplex::Full {
-            st.room.store(Arc::new(room.id.clone()));
-        }
-        st.set_duplex(*d);
-    }
-    Ok(turned.into_iter().map(|(st, _)| st.clone()).collect())
-}
-
-fn after_turn(room: &Arc<Room>, st: &Arc<PubStream>, d: Duplex) {
+    st.set_duplex(d);
     st.muted.store(false, Ordering::Release);
     st.listed.store(true, Ordering::Release);
     track_event(room, TrackAction::Add, vec![crate::trk::entry(st)]);
