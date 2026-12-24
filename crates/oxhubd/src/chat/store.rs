@@ -244,6 +244,11 @@ pub fn relations_sql(joined: bool, refs: usize) -> String {
     format!("SELECT {COLS} FROM messages x WHERE +x.space_id = ?1{seen} AND x.kind IN {RELATION_KINDS} AND x.ref_id IN ({marks})")
 }
 
+pub const LIST_SQL: &str = "SELECT s.space_id, s.total, s.last_t, COALESCE(r.read, 0) FROM spaces s
+         LEFT JOIN reads r ON r.space_id = s.space_id AND r.user_id = ?1
+         WHERE s.space_id IN (SELECT m.space_id FROM members m WHERE m.user_id = ?1 AND m.leave_t IS NULL)
+         ORDER BY s.space_id";
+
 pub fn catchup_since_sql(space: bool) -> String {
     let in_space = if space { "mm.space_id = ?2" } else { "?2 = ?2" };
     format!(
@@ -1277,12 +1282,7 @@ impl Store {
             return p.list(user);
         }
         self.with(|c| {
-            let mut st = db(c.prepare(
-                "SELECT s.space_id, s.total, s.last_t, COALESCE(r.read, 0) FROM spaces s
-                 LEFT JOIN reads r ON r.space_id = s.space_id AND r.user_id = ?1
-                 WHERE EXISTS(SELECT 1 FROM members m WHERE m.space_id = s.space_id AND m.user_id = ?1 AND m.leave_t IS NULL)
-                 ORDER BY s.space_id",
-            ))?;
+            let mut st = db(c.prepare(LIST_SQL))?;
             let it = db(st.query_map(params![user], |r| {
                 Ok(SpaceEntry {
                     space_id: r.get(0)?,

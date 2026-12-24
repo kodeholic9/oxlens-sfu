@@ -225,6 +225,7 @@ fn feed(c: &mut dyn RecConsumer, recs: &[Record], finish: Option<&str>) {
 
 thread_local! {
     static CLOSED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static COVERED: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default)]
@@ -249,11 +250,15 @@ impl<S: tracing::Subscriber> Layer<S> for ClosedLines {
         if get("message") == "rec closed" {
             CLOSED.with(|c| c.borrow_mut().push((get("path"), get("reason"))));
         }
+        if get("message") == "rec coverage" {
+            COVERED.with(|c| c.borrow_mut().push(["room", "rec_kind", "track_id", "user", "media", "listed_ms", "loaded_ms", "reason"].map(get).to_vec()));
+        }
     }
 }
 
 fn closed_lines() -> tracing::subscriber::DefaultGuard {
     CLOSED.with(|c| c.borrow_mut().clear());
+    COVERED.with(|c| c.borrow_mut().clear());
     tracing::subscriber::set_default(tracing_subscriber::registry().with(ClosedLines))
 }
 
@@ -354,6 +359,39 @@ fn track_files_close_under_tracks_with_the_run_in_the_name() {
     assert_eq!(got, vec!["r-u1-200-0000.mkv".to_string()], "정:IMPL-OPS-REC-UNIT 결과물 tracks — tracks/{{room}}/ 아래 · 묶음 키 · 실행 표지 · 차례");
     assert!(reports(&mut rx).is_empty(), "only talk files are reported");
     assert!(oxtapd::files::files_under(&l.closed("rec", "r")).is_empty());
+}
+
+#[test]
+fn closing_track_files_says_when_each_track_was_first_recorded_and_which_never_were() {
+    let l = Layout::new(root("cover"), "n1");
+    let (c, _rx) = ctx(&l, "210");
+    let mut recs = track_stream();
+    let mut late: serde_json::Value = serde_json::from_slice(&recs[0].data).expect("track list");
+    for t in [
+        serde_json::json!({ "track_id": "cam-u2", "kind": "video", "user_id": "u2", "csrc": 11 }),
+        serde_json::json!({ "track_id": "mic-u3", "kind": "audio", "user_id": "u3", "csrc": 12 }),
+        serde_json::json!({ "track_id": "slot-a", "kind": "audio" }),
+    ] {
+        late["tracks"].as_array_mut().expect("tracks").push(t);
+    }
+    late["rows"]["500"] = serde_json::json!({ "track_id": "mic-u3", "kind": "audio", "codec": "opus", "pt": 111 });
+    let base = recs.len() as u32;
+    recs.push(record(base + 1, 3_000, Channel::Track, late.to_string().into_bytes()));
+    for i in 0..150u32 {
+        recs.push(record(base + 2 + i, u64::from(3_400 + i * 20), Channel::Rtp(500), pkt(i as u16, i * 960, 12, &[0x78, i as u8])));
+    }
+    let _g = closed_lines();
+    let mut t = TrackFiles::open(&c).expect("tracks");
+    feed(&mut t, &recs, None);
+    assert!(COVERED.with(|c| c.borrow().is_empty()), "nothing is said before the result is closed");
+    t.finish("end").expect("finish");
+    let row = |id: &str, user: &str, media: &str, listed: &str, loaded: &str| ["r", "tracks", id, user, media, listed, loaded, "end"].map(str::to_string).to_vec();
+    assert_eq!(
+        COVERED.with(|c| c.borrow().clone()),
+        vec![row("cam-u1", "u1", "video", "0", "0"), row("cam-u2", "u2", "video", "3000", "-"), row("mic-u1", "u1", "audio", "0", "0"), row("mic-u3", "u3", "audio", "3000", "3400")],
+        "정:RULE-OPS-REC-MKV 트랙 덮음 요약 — 끝낼 때 받을 트랙마다 처음 실린 때(녹음 시작부터 ms) · 끝내 못 실린 트랙은 - · 무전 슬롯은 밖"
+    );
+    t.finish("end").expect("finish again");
 }
 
 fn ogg_cut(p: &Path, pages: usize) {

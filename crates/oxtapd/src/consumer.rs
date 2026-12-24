@@ -12,7 +12,7 @@ use oxpeer::record::{Frame, Output, Record, Segment, SegmentKind};
 use tokio::sync::mpsc;
 
 use crate::files::{self, LOCK_FILE, Layout};
-use crate::sink::{MkvFile, MkvSink, OggFile, OggSink, Recovered};
+use crate::sink::{Coverage, MkvFile, MkvSink, OggFile, OggSink, Recovered};
 
 pub const SPEC: &str = "SV-IMPL-OPS-REC-UNIT";
 pub const OGG_MIME: &str = "audio/ogg";
@@ -141,6 +141,13 @@ impl Registry {
 
 pub fn closed_line(room: &str, rec_kind: &str, talk: Option<&str>, path: &str, bytes: u64, reason: &str) {
     tracing::info!(kind = "diag", spec = SPEC, room = %room, rec_kind = %rec_kind, talk_id = talk.unwrap_or("-"), path = %path, bytes, reason = %reason, "rec closed");
+}
+
+fn coverage_lines(room: &str, rec_kind: &str, c: &Coverage, reason: &str) {
+    for t in &c.tracks {
+        let loaded = t.loaded_ms.map_or_else(|| "-".to_string(), |ms| ms.to_string());
+        tracing::info!(kind = "diag", spec = SPEC, room = %room, rec_kind = %rec_kind, track_id = %t.track_id, user = %t.user_id, media = %t.kind, listed_ms = t.listed_ms, loaded_ms = %loaded, reason = %reason, "rec coverage");
+    }
 }
 
 fn reason_of(r: Option<&str>) -> String {
@@ -486,6 +493,7 @@ impl RecConsumer for TrackFiles {
     fn finish(&mut self, reason: &str) -> Result<(), String> {
         let r = self.mkv.close(Some(reason)).map_err(|e| e.to_string());
         self.settle();
+        coverage_lines(&self.room, "tracks", &self.mkv.coverage(), reason);
         r
     }
 

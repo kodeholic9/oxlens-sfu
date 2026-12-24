@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use common::extsub::{ExtSubs, Subscribe};
 use common::system::{ChatDb, System, Visibility};
-use oxhubd::chat::store::{Cursor, Dir, Lane, Outgoing, Page, SYS, SYS_HASH, Sent, Store, catchup_since_sql, relations_sql};
+use oxhubd::chat::store::{Cursor, Dir, Lane, Outgoing, Page, SYS, SYS_HASH, Sent, Store, LIST_SQL, catchup_since_sql, relations_sql};
 use oxhubd::chat::acks::{AckLanes, Push};
 use oxhubd::chat::{BODY_MAX, Chat, Limits, msg_id_fault, outgoing, user_hash};
 use oxhubd::ses::conn::QUEUE_MAX;
@@ -874,6 +874,40 @@ lite_forms!(relations_ride_the_ref_index |db| {
         assert!(p.contains("messages_ref"), "정:IMPL-CHAT-READ — 관계는 ref 색인으로 찾는다(공간 전체를 훑지 않는다 · joined={joined}):\n{p}");
         assert!(!p.contains("messages_space_t_id"), "정:IMPL-CHAT-READ — 관계 질의가 공간 색인으로 공간 전체를 훑는다(joined={joined}):\n{p}");
     }
+});
+
+lite_forms!(space_list_starts_from_the_users_member_rows |db| {
+    let s = store(db, Visibility::Shared);
+    let p = s.plan(LIST_SQL).expect("plan");
+    assert!(!p.lines().any(|l| l.trim_start().starts_with("SCAN")), "정:IMPL-CHAT-READ — 목록이 표 하나를 통째로 훑는다(전체 공간 수를 따른다 — 202612/20261224c):\n{p}");
+    assert!(p.contains("USING INDEX members_user (user_id=? AND leave_t=?)"), "정:IMPL-CHAT-READ — 목록은 그 사람이 지금 든 멤버 행에서 출발한다:\n{p}");
+});
+
+all_forms!(space_list_holds_each_open_membership_once_in_id_order |db| {
+    let s = store(db, Visibility::Joined);
+    for sp in ["d-other", "c-back", "b-left", "a-stay", "e-never"] {
+        s.create_space(sp, None).expect("space");
+    }
+    let leave = |sp: &str, at: u64| s.leave(sp, "u", None, Some(at)).map(|_| ()).expect("leave");
+    join(&s, "a-stay", "u", 10);
+    join(&s, "b-left", "u", 10);
+    leave("b-left", 20);
+    for round in 0..3u64 {
+        join(&s, "c-back", "u", 100 + round * 20);
+        leave("c-back", 110 + round * 20);
+    }
+    join(&s, "c-back", "u", 200);
+    join(&s, "d-other", "w", 10);
+    fresh_t(s.send("u", "a-stay", &id(1), "m", Some(300)));
+    join(&s, "c-back", "w", 400);
+    fresh_t(s.send("w", "c-back", &id(2), "m", Some(500)));
+    let got: Vec<_> = s.list("u").expect("list").into_iter().map(|e| (e.space_id, e.total, e.last_t, e.read)).collect();
+    assert_eq!(
+        got,
+        vec![("a-stay".to_string(), 1, Some(300), 1), ("c-back".to_string(), 1, Some(500), 0)],
+        "연:CHAT.op.SPACE_LIST — 지금 든 공간만 · 나갔다 다시 든 공간은 한 줄 · 떠난 공간과 남의 공간은 없다 · space_id 차례"
+    );
+    assert!(s.list("nobody").expect("list").is_empty(), "든 공간이 없으면 빈 목록");
 });
 
 lite_forms!(catchup_since_starts_from_the_members_with_one_floor |db| {

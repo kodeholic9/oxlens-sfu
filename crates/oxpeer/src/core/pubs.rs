@@ -404,6 +404,7 @@ impl Core {
         let Some(t) = self.pubs.get(&id) else { return };
         let prev = t.st.ps;
         let plan = pbd::plan(step);
+        let half_away = left_half(&t.st, &plan);
         let label = plan.label;
         let Some(t) = self.pubs.get_mut(&id) else { return };
         t.st = plan.state.clone();
@@ -432,6 +433,9 @@ impl Core {
                 pbd::PubAction::GateClose => t.io.gate.store(false, Ordering::Release),
                 pbd::PubAction::TransceiverInactive => {}
             }
+        }
+        if half_away {
+            self.floor_half_away(id);
         }
         let mut orphan = false;
         for e in &plan.events {
@@ -646,6 +650,14 @@ impl Core {
             } else {
                 self.pub_enter(id, "floorClose", |s| Some(pc::floor_close(s)), "mic.close");
             }
+        }
+    }
+
+    fn floor_half_away(&mut self, id: u64) {
+        let Some(server) = self.pubs.get(&id).and_then(|t| t.io.server.lock().ok().map(|s| s.clone())) else { return };
+        let rooms: Vec<String> = self.rooms.iter().filter(|(_, r)| r.sfu.as_deref() == Some(server.as_str()) && floor_engaged(r.flr.cs)).map(|(k, _)| k.clone()).collect();
+        for room in rooms {
+            self.floor_enter(&room, "release", fc::release, "half_away");
         }
     }
 
@@ -1015,6 +1027,44 @@ fn bundle_events(body: Value) -> Vec<Event> {
 
 pub(crate) fn move_out_here(track_sfu: Option<&str>, target_sfu: Option<&str>) -> bool {
     matches!((track_sfu, target_sfu), (Some(a), Some(b)) if a != b)
+}
+
+fn left_half(prev: &pc::St, plan: &pbd::Plan) -> bool {
+    prev.half && !plan.state.half && plan.events.contains(&pbd::PubEvent::DuplexApplied)
+}
+
+fn floor_engaged(cs: fc::CState) -> bool {
+    matches!(cs, fc::CState::PREQ | fc::CState::PERM | fc::CState::QUEUED)
+}
+
+#[cfg(test)]
+mod half_away_test {
+    use super::{fc, floor_engaged, left_half, pbd, pc};
+
+    fn sending(half: bool) -> pc::St {
+        pc::St { ps: if half { pc::PubSt::REGISTERED } else { pc::PubSt::SENDING }, half, ..pc::initial() }
+    }
+
+    fn leaves(from: &pc::St, to: pc::Duplex, part: pc::Part) -> bool {
+        let asked = pc::set_duplex(from, to).unwrap_or_else(|| panic!("받는 상태 밖: {:?}", from.ps)).s;
+        let res = pc::set_duplex_res(&asked, &pc::SetDuplexResMsg { code: 0, duplex: Some(to), noop: false, part });
+        left_half(&asked, &pbd::plan(res))
+    }
+
+    #[test]
+    fn only_an_applied_half_to_full_switch_leaves_the_floor() {
+        assert!(leaves(&sending(true), pc::Duplex::full, pc::Part::res), "반이중 → 전이중이 적용되면 서버는 통지 없이 거둔다(연:FLR.S.ws.half_away)");
+        assert!(!leaves(&sending(true), pc::Duplex::full, pc::Part::fail), "거절된 전환은 발언권을 그대로 둔다");
+        assert!(!leaves(&sending(false), pc::Duplex::half, pc::Part::res), "전이중 → 반이중은 발언권과 상관없다");
+        let resumed = pc::resume_check(&sending(true), true, false);
+        assert!(left_half(&sending(true), &pbd::plan(resumed)), "이어받아 보니 서버가 이미 전이중이어도 같다");
+    }
+
+    #[test]
+    fn a_floor_already_idle_or_releasing_is_left_alone() {
+        let engaged: Vec<_> = fc::CState::ALL.iter().copied().filter(|c| floor_engaged(*c)).collect();
+        assert_eq!(engaged, vec![fc::CState::PREQ, fc::CState::PERM, fc::CState::QUEUED]);
+    }
 }
 
 #[cfg(test)]

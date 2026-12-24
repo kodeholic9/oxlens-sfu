@@ -7,7 +7,7 @@
 //!   ★표지 프레임은 코덱 본문이 아니다(서버는 본문을 읽지 않는다) — 2층 시험이 「보낸 것 = 받은 것」을 견주는 재료다.
 //!   `--simulcast` 면 영상 업링크 둘(층 표지 `l` · `h` — 층마다 따로 센다) · 목표 비트레이트 사건(`TargetBitrate`)을 요약에 적는다.
 //! 아래 넷(`duplex` · `move` · `reconnect` · `churn`)은 표지를 내며 정해진 때 한 걸음씩 밟는다(context 202611/20261108d — 짰지만 2층 형상이 없던 길) · 걸음마다 벽시계 ms 를 요약 `steps` 에 적는다.
-//! `duplex` — 전이중으로 내다가 2s 반이중 · 3s 누름 · 5s 놓음 · 6s 전이중(`LocalTrack::set_duplex`).
+//! `duplex` — 전이중으로 내다가 2s 반이중 · 3s 누름 · 5s 놓음 · 6s 전이중 · 7s 반이중 · 8s 누름 · 9s 말하는 중 전이중 · 10s 반이중 · 11s 누름 · 12s 놓음(`LocalTrack::set_duplex`).
 //! `move` — `--room`(발언 방 · 반이중) + `--room2`(듣기)로 들어 2s 발언 방을 room2 로(서버를 건너면 옛 서버 내림 · 새 서버 발행) · 3s 누름 · 5s 놓음 · 6s room 으로 되돌림 · 7s 누름 · 9s 놓음.
 //! `reconnect` — 전이중 표지 · `--reconnect-at N` 초에 `close()` 한 뒤 ★같은 객체로 `connect()` · 다시 들어 다시 발행(SDK:ses.md `close()`).
 //! `churn` — 전이중 표지 오디오만 내다가 3s 영상 발행 · 6s 영상 내림 — 받는 줄이 흐르는 동안 내 발행을 더하고 뺀다(SDK:RULE-PLAT-PC-MODE oxpeer 판정 술어 ④′ · 1pc 는 같은 전송).
@@ -367,7 +367,18 @@ const CYCLE_EVERY: u64 = 400;
 fn plan(a: &Args) -> Vec<(u64, Step)> {
     let (r, r2) = (a.room.clone(), a.room2.clone());
     match a.mode.as_str() {
-        "duplex" => vec![(2_000, Step::Half), (3_000, Step::Press(r.clone())), (5_000, Step::Release(r)), (6_000, Step::Full)],
+        "duplex" => vec![
+            (2_000, Step::Half),
+            (3_000, Step::Press(r.clone())),
+            (5_000, Step::Release(r.clone())),
+            (6_000, Step::Full),
+            (7_000, Step::Half),
+            (8_000, Step::Press(r.clone())),
+            (9_000, Step::Full),
+            (10_000, Step::Half),
+            (11_000, Step::Press(r.clone())),
+            (12_000, Step::Release(r)),
+        ],
         "move" => vec![(2_000, Step::Speak(r2.clone())), (3_000, Step::Press(r2.clone())), (5_000, Step::Release(r2)), (6_000, Step::Speak(r.clone())), (7_000, Step::Press(r.clone())), (9_000, Step::Release(r))],
         "reconnect" => vec![(a.reconnect_at * 1_000, Step::Reconnect)],
         "churn" => vec![(3_000, Step::VideoOn), (6_000, Step::VideoOff)],
