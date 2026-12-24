@@ -116,7 +116,7 @@ fn refused(s: &Stand, when: &str) {
     for (st, what) in [(&s.mic, "the mic"), (&s.cam, "the camera")] {
         let before = s.all();
         let set = s.set(st, "full");
-        assert_eq!(code(&set), Some(FLOOR_ENGAGED), "연:RULE-PUB-SET-PROC TRACK_SET full of {what} while {when} is refused with 3023: {set:?}");
+        assert_eq!(code(&set), Some(FLOOR_ENGAGED), "SV-CODE-3023 연:RULE-PUB-SET-PROC TRACK_SET full of {what} while {when} is refused with 3023: {set:?}");
         assert_eq!(set.as_ref().err().map(|f| (f.name.as_str(), f.permanent)), Some(("FLOOR_ENGAGED", false)), "연:RULE-PUB-SET-FAIL the refusal says it can be done later");
         assert_eq!(s.all(), before, "연:RULE-PUB-SET-PROC the refused TRACK_SET of {what} while {when} changes nothing");
         let again = s.add_again(&[st], "full");
@@ -208,7 +208,7 @@ fn a_grant_that_lands_first_refuses_the_switch_that_was_already_on_its_way() {
     f.server_rx(&me, &Msg::new(Mt::Request, None, 0, 0), true, 30);
     drop(f);
     let res = t.join().expect("thread");
-    assert_eq!(code(&res), Some(FLOOR_ENGAGED), "정:IMPL-PUB-TRACK-SET the grant came first — the switch is refused: {res:?}");
+    assert_eq!(code(&res), Some(FLOOR_ENGAGED), "S-sym-IMPL-PUB-TRACK-SET-3① 정:IMPL-PUB-TRACK-SET the grant came first — the switch is refused: {res:?}");
     assert_eq!((s.mic.duplex(), s.r.floor.lock().expect("floor").holder()), (Duplex::Half, Some(me)), "정:IMPL-PUB-TRACK-SET the grant stands and the track stays half");
 }
 
@@ -228,5 +228,5 @@ fn a_request_that_lands_after_the_switch_reads_the_switched_track() {
     drop(f);
     t.join().expect("thread");
     let f = s.r.floor.lock().expect("floor");
-    assert_eq!((f.g, f.holder()), (G::Idle, None), "정:IMPL-FLR-LOCK whether {me} has a half track is read inside the floor lock — a request handled after the switch is not granted");
+    assert_eq!((f.g, f.holder()), (G::Idle, None), "S-sym-IMPL-PUB-TRACK-SET-3② 정:IMPL-FLR-LOCK whether {me} has a half track is read inside the floor lock — a request handled after the switch is not granted");
 }
