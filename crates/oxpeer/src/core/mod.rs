@@ -559,6 +559,7 @@ impl Core {
                 let mut ended = std::mem::take(&mut self.ended);
                 let n = self.sig.receive(g, f, &mut ended);
                 self.ended = ended;
+                self.link_probe_rx();
                 match n {
                     crate::sig::Got::Notice(op, body) => self.notify(op, body),
                     crate::sig::Got::Unknown(op) => self.log.emit(

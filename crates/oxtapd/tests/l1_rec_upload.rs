@@ -14,6 +14,8 @@ use oxtapd::{Account, Hub, hub_of};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 const TALK: &str = "81330e4c018d2f0a1b2c3d4e5f6a7b8c9d0e";
 const FID: &str = "0123456789abcdef0123456789abcdef";
@@ -182,6 +184,42 @@ async fn a_closed_talk_file_is_uploaded_then_reported_as_files_id_and_the_local_
     assert_eq!(seen.puts.lock().expect("puts").clone(), vec![b"OggS-bytes".to_vec()], "연:RULE-CHAT-FILE-UPLOAD — the bytes went with PUT · the dead base was skipped for the next");
     assert!(!local.exists(), "정:IMPL-OPS-REC-UNIT 올리기 — the local copy goes once the report is settled");
     assert!(!queue_file(&r, "n1", TALK).exists(), "the queue file goes too");
+}
+
+#[derive(Default)]
+struct Fields(Vec<(String, String)>);
+
+impl Visit for Fields {
+    fn record_debug(&mut self, f: &Field, v: &dyn std::fmt::Debug) {
+        self.0.push((f.name().to_string(), format!("{v:?}").trim_matches('"').to_string()));
+    }
+}
+
+#[derive(Clone, Default)]
+struct Uploaded(Arc<Mutex<Vec<(String, String)>>>);
+
+impl<S: tracing::Subscriber> Layer<S> for Uploaded {
+    fn on_event(&self, e: &tracing::Event<'_>, _: Context<'_, S>) {
+        let mut f = Fields::default();
+        e.record(&mut f);
+        let get = |k: &str| f.0.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        if get("message") == "rec uploaded" {
+            self.0.lock().expect("lines").push((get("talk"), get("to")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_uploaded_line_names_the_talk_and_the_place_it_went_to() {
+    let lines = Uploaded::default();
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(lines.clone())).expect("the only subscriber of this binary");
+    tracing::callsite::rebuild_interest_cache();
+    let port = fake_hub(Arc::new(Mutex::new(Mode::Ok)), Arc::new(Seen::default())).await;
+    let r = root("line-to");
+    let rep = closed(&r, b"OggS-bytes");
+    run_line(&uploader(&r, port, &[port]), rep).await;
+    let got = lines.0.lock().expect("lines").clone();
+    assert!(got.contains(&(TALK.to_string(), format!("files/{FID}"))) && got.iter().all(|(talk, to)| talk != to), "정:IMPL-OPS-REC-UNIT 올리기 — `to` is where the file went, not the talk again: {got:?}");
 }
 
 #[tokio::test]

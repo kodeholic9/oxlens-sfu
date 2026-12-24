@@ -547,6 +547,8 @@ fn new_speaker_media_before_its_taken_is_held_and_opens_its_utterance() {
     assert_eq!(closed, vec!["idle", "end"]);
     let opened: Vec<Option<u64>> = out.iter().filter_map(|o| if let Output::Segment(x) = o { (x.event == SegmentKind::Opened).then_some(x.utterance) } else { None }).collect();
     assert_eq!(opened, vec![Some(0), Some(1)], "허가마다 발언 번호");
+    let who: Vec<Option<&str>> = out.iter().filter_map(|o| if let Output::Segment(x) = o { (x.event == SegmentKind::Opened).then_some(x.user_id.as_deref()) } else { None }).collect();
+    assert_eq!(who, vec![Some("A"), Some("B")], "허가보다 먼저 온 프레임으로 연 구간도 그 허가가 알려 준 화자 이름을 단다");
 }
 
 #[test]

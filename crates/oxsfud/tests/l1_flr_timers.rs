@@ -44,6 +44,8 @@ fn t1_runs_while_held_and_its_expiry_enters_idle_without_telling_the_speaker() {
     let r = f.t1();
     assert_eq!(f.g, G::Idle, "CP-TIMER-T1③ expiry enters idle");
     assert_eq!((sent(&r, "b", Mt::Idle).len(), sent(&r, "a", Mt::Idle).len()), (1, 0), "CP-TIMER-T1③ IDLE to the room — none to the speaker");
+    let again = f.t7();
+    assert_eq!((sent(&again, "b", Mt::Idle).len(), sent(&again, "a", Mt::Idle).len()), (1, 1), "CP-TIMER-T7③ RULE-FLR-PROC-TAKEN-IDLE 5 — the T7 repeat goes to every participant, the past speaker included (6.3.4.3.4 · 6.3.5.3.10)");
     let mut f = room(&["a", "b", "c"]);
     request(&mut f, "a", 5);
     request(&mut f, "b", 5);

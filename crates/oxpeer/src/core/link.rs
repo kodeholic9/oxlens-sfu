@@ -752,6 +752,15 @@ impl Core {
         self.timers.start(Tk::LinkProbe(server.to_string()), Duration::from_millis(dflt::WS_PROBE_TIMEOUT_MS as u64));
     }
 
+    pub(super) fn link_probe_rx(&mut self) {
+        let rx = self.sig.last_rx();
+        let answered: Vec<String> = self.links.iter().filter(|(s, l)| self.timers.armed(&Tk::LinkProbe((*s).clone())) && rx >= l.probe_since).map(|(s, _)| s.clone()).collect();
+        for s in answered {
+            self.timers.stop(&Tk::LinkProbe(s.clone()));
+            self.link_probe_due(&s);
+        }
+    }
+
     pub(super) fn link_probe_due(&mut self, server: &str) {
         let Some(l) = self.links.get(server) else { return };
         if l.st.ls != lc::LinkSt::CHECK {

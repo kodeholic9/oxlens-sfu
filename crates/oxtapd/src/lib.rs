@@ -75,7 +75,7 @@ where
             match u.round(&mut job).await {
                 Ok(sent) => {
                     local = upload::local_of(&u.root, &r);
-                    tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), to = %sent.talk_id(), "rec uploaded");
+                    tracing::info!(kind = "diag", spec = "SV-IMPL-OPS-REC-UNIT", talk = %r.talk_id(), to = %sent.path(), "rec uploaded");
                     r = sent;
                 }
                 Err(upload::Fault::Again(why)) => {

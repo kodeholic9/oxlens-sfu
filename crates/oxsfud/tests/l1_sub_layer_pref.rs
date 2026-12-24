@@ -194,6 +194,40 @@ fn t_gate_timeout_confirms_the_turn_so_audio_and_video_flow() {
 }
 
 #[test]
+fn t_gate_stands_in_for_a_lost_ready_of_any_row_and_any_turn() {
+    let _g = serial();
+    let r = room(&tag("tr"));
+    let v = subscriber(&tag("tr-v"));
+    enter(&v.p, &r);
+    let p = subscriber(&tag("tr-p"));
+    enter(&p.p, &r);
+    let (sa, _) = published(&p.p, &r.id, Kind::Audio, Duplex::Full);
+    list(&sa, true);
+    ops::media::resync_peer(&v.p, false);
+    let ra = row_of(&v.t, Kind::Audio, &sa.track_id);
+    assert_eq!(row_gate(&sa, &ra), Some("row_gate"), "stand check — before READY the row is shut");
+    assert!(v.t.gate_timeouts(common::clock::steady_ms() + T_GATE_MS / 2).released.is_empty(), "연:RULE-SUB-TGATE not before T-gate");
+    assert_eq!(row_gate(&sa, &ra), Some("row_gate"), "연:RULE-SUB-EGRESS-ACKED shut until READY or T-gate");
+    let first = v.t.gate_timeouts(common::clock::steady_ms() + T_GATE_MS + 1);
+    assert_eq!(row_gate(&sa, &ra), None, "CP-TIMER-T-GATE④ 연:RULE-SUB-EGRESS-ACKED 「시한은 사라진 READY 를 대신한다」 — 음성만 있는 방에서도 줄이 열린다");
+    assert_eq!(first.released.iter().map(|(x, _)| x.clone()).collect::<Vec<_>>(), vec![r.id.clone()], "정:IMPL-SUB-READY-GATE 시한 해제는 방마다 한 번 관측된다");
+    assert!(v.t.gate_timeouts(common::clock::steady_ms() + 2 * T_GATE_MS).released.is_empty(), "정:IMPL-SUB-READY-GATE 한 번만");
+
+    let (sb, _) = published(&p.p, &r.id, Kind::Video, Duplex::Full);
+    list(&sb, true);
+    ops::media::resync_peer(&v.p, false);
+    v.t.ready(&r.id, v.t.arev(), common::clock::steady_ms());
+    let (sc, _) = published(&p.p, &r.id, Kind::Video, Duplex::Full);
+    list(&sc, true);
+    ops::media::resync_peer(&v.p, false);
+    let rc = row_of(&v.t, Kind::Video, &sc.track_id);
+    assert_eq!(row_gate(&sc, &rc), Some("row_gate"), "stand check — the row added after the first READY waits for its own READY");
+    let later = v.t.gate_timeouts(common::clock::steady_ms() + T_GATE_MS + 1);
+    assert_eq!(row_gate(&sc, &rc), None, "CP-TIMER-T-GATE④ 연:RULE-SUB-EGRESS-ACKED 「시한은 사라진 READY 를 대신한다」 — 첫 READY 뒤에 붙은 트랙의 줄도 열린다");
+    assert!(later.became.iter().any(|(t, _)| *t == sc.track_id), "정:RULE-SUB-STATE 시한이 확인한 줄은 Active 다");
+}
+
+#[test]
 fn one_ready_opens_every_gate_of_that_connection() {
     let _g = serial();
     let (a, b) = (room(&tag("rd-a")), room(&tag("rd-b")));

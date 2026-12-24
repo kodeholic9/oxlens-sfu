@@ -115,6 +115,7 @@ pub struct Row {
     pub track: Option<(String, String)>,
     pub since: u64,
     pub loaded_at: u64,
+    pub shut_at: u64,
     pub state: SubState,
     pub down: Arc<DownRow>,
 }
@@ -527,6 +528,7 @@ impl Table {
             track: None,
             since: 0,
             loaded_at: 0,
+            shut_at: 0,
             state: SubState::Created,
             down,
         });
@@ -546,6 +548,7 @@ impl Table {
         let was = r.state;
         r.since = rev;
         r.loaded_at = now;
+        r.shut_at = now;
         r.state = SubState::Created;
         r.down.since.store(rev, Ordering::Release);
         r.down.room.store(Some(Arc::new(c.room.clone())));
@@ -561,6 +564,7 @@ impl Table {
         let old = r.track.replace((c.track_id.clone(), c.room.clone()));
         let was = r.state;
         r.since = rev;
+        r.shut_at = now;
         r.down.since.store(rev, Ordering::Release);
         r.down.room.store(Some(Arc::new(c.room.clone())));
         r.down.src.store(Some(Arc::new((c.track_id.clone(), c.room.clone()))));
@@ -809,6 +813,14 @@ impl Table {
                     let _ = std::mem::replace(latched, true);
                     out.push((room.clone(), now.saturating_sub(*since)));
                 }
+            }
+        }
+        let acked = self.acked.load(Ordering::Acquire);
+        for r in s.rows.iter().filter(|r| r.since > acked && now.saturating_sub(r.shut_at) >= T_GATE_MS) {
+            let Some((_, room)) = &r.track else { continue };
+            released = true;
+            if !out.iter().any(|(x, _)| x == room) {
+                out.push((room.clone(), now.saturating_sub(r.shut_at)));
             }
         }
         let became = if released {

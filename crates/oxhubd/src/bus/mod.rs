@@ -234,7 +234,7 @@ impl Bus {
             k.push(Forward(qh.abort_handle()));
         }
         let me = Arc::downgrade(self);
-        tokio::spawn(async move {
+        let watch = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let Some(b) = me.upgrade() else { break };
@@ -263,6 +263,9 @@ impl Bus {
                 }
             }
         });
+        if let Ok(mut k) = self.keep.lock() {
+            k.push(Forward(watch.abort_handle()));
+        }
         Ok(())
     }
 
@@ -712,6 +715,9 @@ impl Bus {
     }
 
     pub async fn close(&self) {
+        if let Ok(mut k) = self.keep.lock() {
+            k.clear();
+        }
         if let Ok(mut g) = self.node_token.lock() {
             g.take();
         }

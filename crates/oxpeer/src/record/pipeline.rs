@@ -378,7 +378,10 @@ impl Pipeline {
     fn release_held(&mut self, room: &str, at: u64, out: &mut Vec<Output>) {
         let held = self.held.remove(room).unwrap_or_default();
         let sp = self.speaking.get(room).cloned();
-        for f in held {
+        for mut f in held {
+            if f.user_id.is_none() {
+                f.user_id = f.source.and_then(|c| self.sources.get(&c).cloned());
+            }
             let fresh = at.saturating_sub(f.log_time) <= HOLD_BEFORE_TAKEN_NS;
             match &sp {
                 Some(sp) if fresh && sp.owns(f.source) => self.split(f, out),

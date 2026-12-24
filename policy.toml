@@ -41,7 +41,7 @@ ws_flow_window = 8
 room_default_capacity = 1000
 # 연§5-1 — 브라우저 클라의 origin 허용. 빈 목록이면 같은 origin 배포 전제.
 allowed_origins = ["*"]
-# 정§4-1 — 방 생성 요청이 안 준 때의 기본.
+# 정§4-1 — 방 생성 요청이 안 준 때의 기본. ★이 파일은 시험 형상이라 짧다 — 키가 없을 때의 값은 0 = 영구다.
 room_unused_ttl_secs = 30
 room_departure_ttl_secs = 5
 

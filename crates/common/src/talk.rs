@@ -46,6 +46,13 @@ impl Report {
         }
     }
 
+    pub fn path(&self) -> &str {
+        match self {
+            Report::Rec { path, .. } => path,
+            _ => "",
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Report::Start { .. } => "start",

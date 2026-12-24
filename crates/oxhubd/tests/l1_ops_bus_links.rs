@@ -116,6 +116,30 @@ async fn row_when(h: &Hub, what: &str, f: impl Fn(&Value) -> bool) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_hub_that_closes_its_own_bus_does_not_call_itself_isolated() {
+    let isolated = |h: &Hub| h.bus.view.lock().expect("view").isolated.is_some();
+    let port = free_port();
+    let h = hub(port).await;
+    let p = peer(port, 1).await;
+    row_when(&h, "the peer is linked", |_| true).await;
+    drop(p);
+    let until = Instant::now() + Duration::from_secs(8);
+    while !isolated(&h) {
+        assert!(Instant::now() < until, "stand check — a lost router session is isolation");
+        sleep(Duration::from_millis(20)).await;
+    }
+    let port = free_port();
+    let h = hub(port).await;
+    let _p = peer(port, 1).await;
+    row_when(&h, "the peer is linked", |_| true).await;
+    sleep(Duration::from_millis(250)).await;
+    assert!(h.bus.view.lock().expect("view").seen_other && !isolated(&h), "stand check — another node is seen and linked");
+    h.bus.close().await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(!isolated(&h), "RULE-BUS-PRESENCE 5 — closing the bus ourselves is not isolation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_peer_that_stops_reading_shows_queue_drops_and_refusals_on_its_own_link() {
     let port = free_port();
     let h = hub(port).await;
