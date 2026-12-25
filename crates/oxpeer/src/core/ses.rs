@@ -54,9 +54,7 @@ impl Core {
         self.reason = None;
         self.failure = None;
         let s = sc::disconnect(&self.ses);
-        if s.is_some() {
-            self.ses_step("disconnect", s, "app");
-        }
+        self.ses_step("disconnect", Some(s), "app");
         for (_, tx) in self.parked.drain(..) {
             let _ = tx.send(Err(Error::closed("CLOSED")));
         }

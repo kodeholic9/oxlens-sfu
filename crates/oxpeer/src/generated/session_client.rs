@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/ses/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 bb379d5644db2539 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 f18d347fd3827a94 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -376,6 +376,9 @@ pub fn bind_res(s: &St, m: &BindResMsg, marked: bool) -> Option<Step> {
     if m.code == 2002 {
         return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.RESUMING.bind_2002", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
     }
+    if m.part == Part::fail && m.code < 2000 {
+        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.RESUMING.bind_1xxx", vec![], vec![Fx::app_bug], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
+    }
     if m.part == Part::fail {
         return Some(done(s, St { sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.RESUMING.bind_fail", vec![], vec![], vec![], vec![]));
     }
@@ -418,14 +421,14 @@ pub fn late(s: &St) -> Option<Step> {
     Some(done(s, St { late: true, ..s.clone() }, "SES.C.RESUMING.window_passed", vec![], vec![], vec![], vec![]))
 }
 
-pub fn disconnect(s: &St) -> Option<Step> {
-    if !(s.cs != Conn::DISCONNECTED) {
-        return None;
+pub fn disconnect(s: &St) -> Step {
+    if s.cs == Conn::DISCONNECTED {
+        return done(s, s.clone(), "SES.C.DISCONNECTED.disconnect", vec![], vec![], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }], vec![]);
     }
     if s.cs == Conn::ACTIVE {
-        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.ACTIVE.disconnect", vec![Tx::Leave], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
+        return done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.ACTIVE.disconnect", vec![Tx::Leave], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]);
     }
-    Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.disconnect", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]))
+    done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.disconnect", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![])
 }
 
 pub fn token_aged(s: &St) -> Step {
@@ -474,7 +477,7 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
         "resumeRes" => resume_res(s, &arg::<ResumeResMsg>(a, 0)?, arg::<bool>(a, 1)?),
         "drop" => Some(drop(s, arg::<i64>(a, 0)?, arg::<bool>(a, 1)?)),
         "late" => late(s),
-        "disconnect" => disconnect(s),
+        "disconnect" => Some(disconnect(s)),
         "tokenAged" => Some(token_aged(s)),
         "expire" => expire(s, arg::<TimerName>(a, 0)?),
         _ => return Err(format!("모르는 입구 {entry}")),

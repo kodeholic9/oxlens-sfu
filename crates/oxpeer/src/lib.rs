@@ -31,6 +31,8 @@ pub mod tls;
 mod token;
 mod wire;
 
+#[cfg(test)]
+mod ses_end_test;
 #[cfg(all(test, feature = "serde"))]
 mod vectors_test;
 
