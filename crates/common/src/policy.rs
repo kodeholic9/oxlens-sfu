@@ -334,8 +334,8 @@ impl Policy {
         if !(1..=10).contains(&self.hub.ws_flow_window) {
             return bad(format!("hub.ws_flow_window {} 는 1~10 밖", self.hub.ws_flow_window));
         }
-        if self.hub.room_default_capacity < 1 {
-            return bad(format!("hub.room_default_capacity {} 는 1 미만", self.hub.room_default_capacity));
+        if !(1..=1000).contains(&self.hub.room_default_capacity) {
+            return bad(format!("hub.room_default_capacity {} 는 1~1000 밖", self.hub.room_default_capacity));
         }
         if self.hub.metadata_max_bytes < 256 {
             return bad(format!("hub.metadata_max_bytes {} 는 256 미만", self.hub.metadata_max_bytes));

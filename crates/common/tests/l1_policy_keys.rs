@@ -80,7 +80,7 @@ const RANGED: &[(&str, &str, Option<u64>, Option<u64>)] = &[
     ("hub", "token_ttl_secs", Some(60), None),
     ("hub", "resume_window_ms", Some(52000), None),
     ("hub", "ws_flow_window", Some(1), Some(10)),
-    ("hub", "room_default_capacity", Some(1), None),
+    ("hub", "room_default_capacity", Some(1), Some(1000)),
     ("hub", "metadata_max_bytes", Some(256), None),
     ("hub", "join_retry_after_ms", Some(100), None),
     ("logging", "rotate_max_bytes", Some(1048576), None),
@@ -90,6 +90,8 @@ const RANGED: &[(&str, &str, Option<u64>, Option<u64>)] = &[
     ("logging", "history_max_lines", Some(100), None),
     ("logging", "history_window_secs", Some(60), None),
     ("logging", "stat_interval_ms", Some(200), Some(60000)),
+    ("media", "slot_mid_reserve", Some(0), Some(128)),
+    ("media", "max_bitrate_bps", Some(100000), Some(5000000)),
     ("media", "pli_throttle_high_ms", Some(300), Some(10000)),
     ("media", "pli_throttle_low_ms", Some(300), Some(10000)),
     ("media", "pli_reopen_margin_ms", Some(0), Some(1000)),
@@ -158,6 +160,12 @@ fn the_cited_ranges_fail_one_past_the_book_edge() {
     assert!(!boots("[hub]\nmetadata_max_bytes = 255\n"), "PL-KEY-HUB-METADATA-MAX-BYTES② — below 256 fails the boot");
     assert!(boots("[logging]\nqueue_max_lines = 256\n"), "positive control — 256 boots");
     assert!(!boots("[logging]\nqueue_max_lines = 255\n"), "PL-KEY-LOGGING-QUEUE-MAX-LINES① 255 is out of range — the boot fails");
+    assert!(boots("[hub]\nroom_default_capacity = 1000\n"), "positive control — 1000 boots");
+    assert!(!boots("[hub]\nroom_default_capacity = 1001\n"), "PL-KEY-HUB-ROOM-DEFAULT-CAPACITY② above the room capacity limit (1000) fails the boot");
+    assert!(boots("[media]\nslot_mid_reserve = 128\n"), "positive control — 128 boots");
+    assert!(!boots("[media]\nslot_mid_reserve = 129\n"), "PL-KEY-MEDIA-SLOT-MID-RESERVE③ 129 is out of range — the boot fails");
+    assert!(boots("[media]\ningress_remb_max_bps = 2260000\nmax_bitrate_bps = 2000000\n"), "positive control — the layer total itself boots");
+    assert!(!boots("[media]\ningress_remb_max_bps = 2259999\nmax_bitrate_bps = 2000000\n"), "PL-KEY-MEDIA-INGRESS-REMB-MAX-BPS — below the layer total fails the boot on its own, above the encoder cap");
     for key in ["pli_throttle_high_ms", "pli_throttle_low_ms"] {
         assert!(boots(&format!("[media]\n{key} = 300\n")), "positive control — {key} = 300 boots");
     }

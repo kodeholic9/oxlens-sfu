@@ -67,3 +67,21 @@ fn a_smaller_slot_share_refuses_slot_rooms_with_mid_limit_while_individual_rows_
     assert!(holds(&u.t, &v.track_id, &rooms[0].id), "S-cond-RULE-DOC-COND-INDEX-SERVER-9 an individual track still loads from the remaining share after the slot share is full");
     assert_eq!(slot_rows(&u), 11, "S-cond-RULE-DOC-COND-INDEX-SERVER-9 the individual row is added beside the ten slot rows");
 }
+
+#[test]
+fn a_share_below_one_room_refuses_the_first_room_and_a_larger_share_changes_nothing() {
+    let _g = serial();
+    for share in [0usize, 1] {
+        let u = subscriber_slots(&tag("bud-z"), &tag("sid-bud-z"), share);
+        let f = join(&u, &create(&tag("bdz"))).expect_err("PL-KEY-MEDIA-SLOT-MID-RESERVE① a share below the two rows of one room refuses the first room");
+        assert_eq!((f.code, f.details), (4005, Some(json!({ "limit": share, "current": 0 }))), "PL-KEY-MEDIA-SLOT-MID-RESERVE① share {share}");
+        assert_eq!(slot_rows(&u), 0, "stand check — nothing is loaded for the refused room");
+    }
+    let u = subscriber_slots(&tag("bud-m"), &tag("sid-bud-m"), 128);
+    let rooms: Vec<Arc<Room>> = (0..21).map(|i| create(&tag(&format!("bdm{i}")))).collect();
+    for r in rooms.iter().take(20) {
+        assert!(join(&u, r).is_ok(), "stand check — twenty rooms join under the largest share");
+    }
+    assert_eq!(slot_rows(&u), 40, "PL-KEY-MEDIA-SLOT-MID-RESERVE① the largest share still loads two rows a room");
+    assert_eq!(join(&u, &rooms[20]).expect_err("the twenty-first room").code, 4004, "PL-KEY-MEDIA-SLOT-MID-RESERVE① the room count limit comes first");
+}

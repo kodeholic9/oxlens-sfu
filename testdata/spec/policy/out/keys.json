@@ -93,9 +93,9 @@
    ],
    "ledger": "SES.TWindow",
    "unit": "ms",
-   "doc": "세션 생존 창 — 끊긴 뒤 이 안에 `BIND`(session_id) 가 오면 이어받는다(정:IMPL-SES-DATA) · `server_config.resume_window_ms` 로 클라에(연:ROOM.op.ROOM_JOIN). ★성립 조건: 연:RULE-SES-BACKOFF-LADDER 백오프 합계(44~52초)보다 길다",
+   "doc": "세션 생존 창 — 끊긴 뒤 이 안에 `BIND`(session_id) 가 오면 이어받는다(정:IMPL-SES-DATA) · `BIND` 응답 `resume_window_ms` 로 클라에 알린다(연:SES.op.BIND). ★성립 조건: 연:RULE-SES-BACKOFF-LADDER 백오프 합계(44~52초)보다 길다 — 하한 52,000 은 그 최댓값과 같은 값이라, 지터가 칸마다 최대로 붙은 재접속까지 살리려면 더 크게 둔다",
    "why": "연 원장 `SES.TWindow` 와 같다",
-   "wire": "`server_config.resume_window_ms`"
+   "wire": "`BIND` 응답 `resume_window_ms`"
   },
   {
    "group": "hub",
@@ -165,14 +165,15 @@
    "key": "room_default_capacity",
    "ty": {
     "k": "u32",
-    "min": 1
+    "min": 1,
+    "max": 1000
    },
    "def": 1000,
    "reads": [
     "hub",
     "sfud"
    ],
-   "doc": "`POST /rooms` 가 안 준 때의 기본 정원(정:IMPL-ROOM-JOIN ③ — {{연:err:ROOM_FULL}})",
+   "doc": "`POST /rooms` 가 안 준 때의 기본 정원(정:IMPL-ROOM-JOIN ③ — {{연:err:ROOM_FULL}}). ★상한 1,000 — 요청이 직접 준 `capacity` 의 최대와 같다(연:ROOM.http.CREATE_ROOM). 요청이 못 여는 정원을 기본값으로 열지 않는다(20261225 결재)",
    "why": "1차 값 — 명단 상한(연:RULE-ROOM-METADATA 의 \"정원 1000 의 명단\")과 같은 수",
    "wire": "실패 {{연:err:ROOM_FULL}} 만"
   },
@@ -434,7 +435,7 @@
    ],
    "ledger": "ROOM.SlotBudget",
    "unit": "count",
-   "doc": "구독 m-section 예산의 고정 분할 — 무전 슬롯 몫을 먼저 떼고 전이중 줄은 나머지에서(정:IMPL-SUB-TABLE · 연:RULE-ROOM-BUDGET-SPLIT). 넘으면 {{연:err:MID_LIMIT}} 의 `details.limit`",
+   "doc": "구독 m-section 예산의 고정 분할에서 무전 슬롯 줄의 몫 — 전이중 줄은 이 몫의 나머지가 아니라 따로 정한 상한(audio {{연:cnt:ROOM.FullAudio}} · video {{연:cnt:ROOM.FullVideo}})까지다(정:IMPL-SUB-TABLE · 연:RULE-ROOM-BUDGET-SPLIT). 들어갈 방의 슬롯 줄이 남은 몫에 다 안 들어가면 그 입장은 {{연:err:MID_LIMIT}}(`details.limit` = 이 값). ★방 하나가 슬롯 줄 둘(audio · video)을 쓴다 — 통화만 하는 방도 같다(연:RULE-ROOM-MAX-ROOMS · 받을 수 없는 코덱의 줄은 세지 않는다 — 정:IMPL-SUB-TABLE). 그래서 `0` · `1` 이면 슬롯 줄 둘을 받는 연결은 어느 방에도 못 들어간다(첫 입장부터 {{연:err:MID_LIMIT}} · 기동은 된다). 기본값보다 큰 값은 방 수 한도({{연:cnt:ROOM.MaxRooms}}방 · {{연:err:LISTEN_LIMIT}})가 먼저 닿아 기본값과 똑같이 움직인다",
    "why": "연 원장 `ROOM.SlotBudget`(지령대 {{연:cnt:ROOM.DispatchCh}}채널 × 2)과 같다",
    "wire": "{{연:err:MID_LIMIT}} 의 `details.limit`"
   },
@@ -472,7 +473,7 @@
    "reads": [
     "sfud"
    ],
-   "doc": "sfud 시뮬캐스트 층 전략(정:RULE-SIM-TICK 「층 전략」 · 정:IMPL-SIM-SWITCH 「기다리는 동안의 시간 층」) — 배분 점(공간 × 시간)을 어떻게 짓나 · 공간 전환 키프레임을 기다리는 동안 지금 층의 시간 층을 어떻게 하나. ★기동 때 한 번 — 실행 중 전환 없음. `all_points` = LiveKit 꼴(모든 (공간, 시간) 점 · 새 시간 목표를 지금 층에 곧바로) · `lowest_temporal` = mediasoup 3.32.2 꼴(시간 점은 가장 낮은 쓸 수 있는 층에서만 · 기다리는 동안 지금 층 그대로) · `halve_wait` = 점은 mediasoup 꼴 · 내리는 전환을 기다리는 동안 지금 층 fps 를 반씩(곧바로 TID2 빼기 · 목표 층 PLI 스로틀 창이 지나도 키프레임이 없으면 TID1 도). 자동 판단(auto_layer v2)이 아니면 배분 점은 쓰이지 않고 기다림 규칙만 돈다",
+   "doc": "sfud 시뮬캐스트 층 전략(정:RULE-SIM-TICK 「층 전략」 · 정:IMPL-SIM-SWITCH 「기다리는 동안의 시간 층」) — 배분 점(공간 × 시간)을 어떻게 짓나 · 공간 전환 키프레임을 기다리는 동안 지금 층의 시간 층을 어떻게 하나. ★기동 때 한 번 — 실행 중 전환 없음. `all_points` = LiveKit 꼴(모든 (공간, 시간) 점 · 새 시간 목표를 지금 층에 곧바로) · `lowest_temporal` = mediasoup 3.32.2 꼴(시간 점은 가장 낮은 쓸 수 있는 층에서만 · 기다리는 동안 지금 층 그대로) · `halve_wait` = 점은 mediasoup 꼴 · 내리는 전환을 기다리는 동안 지금 층 fps 를 반씩(곧바로 TID2 빼기 · 목표 층 PLI 스로틀 창의 두 배가 지나도 키프레임이 없으면 TID1 도). 자동 판단(auto_layer v2)이 아니면 배분 점은 쓰이지 않고 기다림 규칙만 돈다",
    "why": "기본 lowest_temporal — 배분기 원천이 mediasoup 3.32.2 BitrateAllocator 라 같은 선례로 맞춘다(202611/20261122a S5). 셋 중 무엇이 나은지는 3사 rig 실측 뒤 정한다",
    "wire": "—"
   },
@@ -488,7 +489,7 @@
    "reads": [
     "sfud"
    ],
-   "doc": "클라 인코더 상한 — `server_config.max_bitrate_bps` 로 클라에 나가 발행 인코딩마다 상한이 된다(연:LINK.type.ServerConfig · 정:IMPL-ROOM-SERVER-CONFIG — 인코딩에 상한이 없거나 이 값보다 크면 이 값). ★Ingress REMB 상한은 이 키가 아니다 — 정책:media.ingress_remb_max_bps(20261123 갈라 놓음 — 같은 키면 REMB 를 올릴 때 시뮬캐스트를 안 쓰는 카메라의 인코더 상한도 같이 오른다)",
+   "doc": "클라 인코더 상한 — `server_config.max_bitrate_bps` 로 클라에 나가 발행 인코딩마다 상한이 된다(연:LINK.type.ServerConfig · 정:IMPL-ROOM-SERVER-CONFIG — 인코딩에 상한이 없거나 이 값보다 크면 이 값). ★Ingress REMB 상한은 이 키가 아니다 — 정책:media.ingress_remb_max_bps(20261123 갈라 놓음 — 같은 키면 REMB 를 올릴 때 시뮬캐스트를 안 쓰는 카메라의 인코더 상한도 같이 오른다). ★정책:media.ingress_remb_max_bps 이하(교차 규칙)",
    "why": "★2,500,000 — 시뮬캐스트를 안 쓰는 720p 카메라는 앱이 상한을 안 주면 이 값이 인코더 상한이다(libwebrtc 가 상한 없을 때 쓰는 720p 기본 2,500 kbps 와 같다 — `video/config/encoder_stream_factory.cc` `GetMaxDefaultVideoBitrateKbps`) · 시뮬캐스트 층(160,000 · 450,000 · 1,650,000)은 각자 이 값보다 작아 그대로(20261028 결재 · 옛 배포값 800,000 · 202611/20261119c 「REMB 상한 · PLI 스로틀 고침」)",
    "wire": "`server_config.max_bitrate_bps`"
   },
@@ -504,7 +505,7 @@
    "reads": [
     "sfud"
    ],
-   "doc": "Ingress REMB 상한 — sfud 가 ★`transport-cc` 를 협상하지 않은 발행 전송로에 1,000ms 마다 짓는 REMB 값 `min(수신측 추정, 이 값)`(정:IMPL-RTCP-TERMINATE · 수신측 추정이 없으면 이 값). ★`transport-cc` 를 협상한 전송로(웹 SDK · 서버사이드 SDK 발행)엔 REMB 를 짓지 않아 이 값이 닿지 않는다 — 그 업링크 상한은 정책:media.max_bitrate_bps(인코딩마다)다(20261205 · libwebrtc 송신 추정이 시작 단계에 REMB 를 목표로 끌어올린다). 이 키가 닿는 발행 Chrome 의 송신 추정 · 페이서 속도가 이 값에 묶인다 — 작으면 업링크 전체가 묶여 h 층이 서지 않고, 층 합에 가까우면 페이서가 큰 프레임(장면 바뀜 · 키프레임)을 몰아 보내지 못하고 흘려 구독자 지터 · 재생 지연이 는다. 미디어 비트레이트는 층 `maxBitrate` 가 따로 묶는다",
+   "doc": "Ingress REMB 상한 — sfud 가 ★`transport-cc` 를 협상하지 않은 발행 전송로에 정책:media.rtcp_remb_ms 마다 짓는 REMB 값 `min(수신측 추정, 이 값)`(정:IMPL-RTCP-TERMINATE · 수신측 추정이 없으면 이 값). ★`transport-cc` 를 협상한 전송로(웹 SDK · 서버사이드 SDK 발행)엔 REMB 를 짓지 않아 이 값이 닿지 않는다 — 그 업링크 상한은 정책:media.max_bitrate_bps(인코딩마다)다(20261205 · libwebrtc 송신 추정이 시작 단계에 REMB 를 목표로 끌어올린다). 이 키가 닿는 발행 Chrome 의 송신 추정 · 페이서 속도가 이 값에 묶인다 — 작으면 업링크 전체가 묶여 h 층이 서지 않고, 층 합에 가까우면 페이서가 큰 프레임(장면 바뀜 · 키프레임)을 몰아 보내지 못하고 흘려 구독자 지터 · 재생 지연이 는다. 미디어 비트레이트는 층 `maxBitrate` 가 따로 묶는다. ★SDK 기본 시뮬캐스트 층 비트레이트의 합 이상 · 정책:media.max_bitrate_bps 이상(교차 규칙 둘) — 범위 안이어도 이보다 작으면 기동 실패",
    "why": "★5,000,000 — 20261123 결재(202611/20261119c 「받는 쪽 지터 원인」 A/B: 2,500,000 이면 발행 페이서가 장면 바뀐 프레임을 33 ~ 44ms 로 흘려 구독자 지터 p95 11 ~ 14ms · 지터 버퍼 평균 지연 19 ~ 21ms → 5,000,000 이면 2ms · 9.3 ~ 9.6ms — 페이서 속도 = 목표 × 1.1 · 몰아 보내기 창 40ms) · 선례 mediasoup 3.32.2 는 REMB 상한(`maxIncomingBitrate`)을 클라 인코딩과 따로 두고 기본은 상한 없음(`worker/src/RTC/BWE/RembGenerator.cpp` `MaySendLimitationRembFeedback` — 값이 없으면 상한 REMB 를 안 보낸다) · 상한 5,000,000 은 이 키 범위의 끝(옛 키와 같은 범위)",
    "wire": "—"
   },
@@ -672,7 +673,7 @@
     "sfud"
    ],
    "unit": "ms",
-   "doc": "클라가 이 서버 연결에 보내는 연결 확인(STUN Binding) 주기 — 직전 주기에 RTP 가 오갔을 때. `server_config.ice.stun_interval_ms` 로 클라에 나간다(연:LINK.type.ServerConfig) · 클라는 ★그 서버와 연결을 새로 세울 때만 쓴다(이미 붙은 서버로 가는 입장 응답의 값은 쓰지 않는다 · 브라우저는 주기를 브라우저가 정해 쓰지 않는다). ★기동 때 한 번 읽는다",
+   "doc": "클라가 이 서버 연결에 보내는 연결 확인(STUN Binding) 주기 — 직전 주기에 RTP 가 오갔을 때. `server_config.ice.stun_interval_ms` 로 클라에 나간다(연:LINK.type.ServerConfig) · 클라는 ★그 서버와 연결을 새로 세울 때만 쓴다(이미 붙은 서버로 가는 입장 응답의 값은 쓰지 않는다 · 브라우저는 주기를 브라우저가 정해 쓰지 않는다). ★정책:media.stun_idle_interval_ms 이하(교차 규칙). ★기동 때 한 번 읽는다",
    "why": "★서버 시한과 짝이라 서버가 내려준다(202612/20261219a P2 ③ · 20261221 부장님 「join 응답 server_config 에 실어」) — 값은 옮기기 전 SDK 기본값 그대로(정책:sdk.stunIntervalMs 2,500 · 브라우저 libwebrtc 와 같다)",
    "wire": "`server_config.ice.stun_interval_ms`"
   },
@@ -689,7 +690,7 @@
     "sfud"
    ],
    "unit": "ms",
-   "doc": "클라가 이 서버 연결에 보내는 대기 연결 확인 주기 — 직전 주기에 RTP 가 없었을 때. `server_config.ice.stun_idle_interval_ms` 로 나간다(쓰는 때는 정책:media.stun_interval_ms 와 같다). ★상한 14,000 — 확인 둘을 잃어도 서버 UDP 쌍 만료(30,000ms · 정:RULE-LINK-PAIR-LIVENESS) 안에 셋째가 닿는다. ★기동 때 한 번 읽는다",
+   "doc": "클라가 이 서버 연결에 보내는 대기 연결 확인 주기 — 직전 주기에 RTP 가 없었을 때. `server_config.ice.stun_idle_interval_ms` 로 나간다(쓰는 때는 정책:media.stun_interval_ms 와 같다). ★상한 14,000 — 확인 하나를 잃어도 둘째(28,000ms 뒤)가 서버 UDP 쌍 만료(마지막 검사 뒤 30,000ms 를 넘으면 · 정:RULE-LINK-PAIR-LIVENESS) 안에 닿는다. 이어서 둘을 잃는 것까지는 견디지 못한다. ★정책:media.stun_interval_ms 이상(교차 규칙). ★기동 때 한 번 읽는다",
    "why": "★서버 시한과 짝이라 서버가 내려준다(202612/20261219a P2 ③) — 값은 옮기기 전 SDK 기본값 그대로(정책:sdk.stunIdleIntervalMs 10,000 · 202612/20261218c S7)",
    "wire": "`server_config.ice.stun_idle_interval_ms`"
   },
@@ -723,7 +724,7 @@
    ],
    "ledger": "FLR.T2",
    "unit": "secs",
-   "doc": "sfud `T2`(발화 상한 — 정:IMPL-FLR-POLICY) · `GRANTED` 의 시간(TLV `1`)이 이 값이다. ★wire 시계 중 정책 손잡이를 갖는 것은 이것 하나 — 원문(3GPP TS 24.380)도 T2 를 그룹 설정으로 둔다",
+   "doc": "sfud `T2`(발화 상한 — 정:IMPL-FLR-POLICY) · `GRANTED` 의 시간(TLV `1`)이 이 값이다. ★발언권 wire 시계 중 정책 손잡이를 갖는 것은 이것 하나 — 원문(3GPP TS 24.380)도 T2 를 그룹 설정으로 둔다",
    "why": "연 원장 `FLR.T2` 와 같다",
    "wire": "`GRANTED` 의 시간(TLV `1`)"
   },
@@ -733,13 +734,14 @@
    "ty": {
     "k": "u16",
     "min": 0,
-    "max": 10000
+    "max": 10000,
+    "zeroMeans": "`short` 를 가르지 않는다"
    },
    "def": 500,
    "reads": [
     "sfud"
    ],
-   "doc": "sfud 발언 기록의 짧음 기준 — 반환으로 끝난 발언의 길이(첫 RTP 부터)가 이 값 미만이면 `short`(정:IMPL-FLR-TALK-REPORT · 연:RULE-CHAT-TALK-STATE)",
+   "doc": "sfud 발언 기록의 짧음 기준 — 반환으로 끝난 발언의 길이(첫 RTP 부터)가 이 값 미만이면 `short`(정:IMPL-FLR-TALK-REPORT · 연:RULE-CHAT-TALK-STATE). ★발화 상한(정책:floor.t2_stop_talking_secs)도 첫 RTP 부터 재므로, 이 값이 그 상한 이상이면 반환으로 끝난 발언이 모두 `short` 가 된다 — 상한을 5 ~ 10초로 줄인 배포에서만 닿고, 기동은 된다",
    "why": "1차(실측 없음 — 잘못 누른 짧은 누름을 가르는 값 · 202611/20261118v)",
    "wire": "발언 기록 갱신의 `talk.state`"
   },

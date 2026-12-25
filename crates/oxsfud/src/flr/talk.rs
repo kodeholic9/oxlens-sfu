@@ -116,6 +116,14 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_splits_only_returned_talks() {
+        let end = |label: &'static str, d: u64, min_ms: u64| end_state(&End { labels: &[label], entry: "server_rx", why: None, rcause: 4, heard: true, duration_ms: d, min_ms }).0;
+        assert_eq!(end("FLR.S.G.TAKEN.rel_speaker", 0, 0), TalkState::Ok, "PL-KEY-FLOOR-TALK-MIN-MS 0 never splits a returned talk as short");
+        assert_eq!(end("FLR.S.G.TAKEN.rel_speaker", 4_999, 5_000), TalkState::Short, "PL-KEY-FLOOR-TALK-MIN-MS a minimum as long as T2 makes the longest returned talk short");
+        assert_eq!(end("FLR.S.G.PREVOKE.T3", 5_000, 6_000), TalkState::Cut, "the T2 cut does not look at the minimum");
+    }
+
+    #[test]
     fn deadline_is_grant_plus_t1_t2_t3() {
         assert_eq!(deadline(1_000, 7_000, 30_000, 2_000), 40_000);
     }

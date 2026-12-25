@@ -243,7 +243,7 @@ impl Policy {
         if self.hub.heartbeat_timeout_ms < 2000 { return bad(format!("hub.heartbeat_timeout_ms {} 는 2000 미만", self.hub.heartbeat_timeout_ms)); }
         if self.hub.resume_window_ms < 52000 { return bad(format!("hub.resume_window_ms {} 는 52000 미만", self.hub.resume_window_ms)); }
         if !(1..=10).contains(&self.hub.ws_flow_window) { return bad(format!("hub.ws_flow_window {} 는 1~10 밖", self.hub.ws_flow_window)); }
-        if self.hub.room_default_capacity < 1 { return bad(format!("hub.room_default_capacity {} 는 1 미만", self.hub.room_default_capacity)); }
+        if !(1..=1000).contains(&self.hub.room_default_capacity) { return bad(format!("hub.room_default_capacity {} 는 1~1000 밖", self.hub.room_default_capacity)); }
         if self.hub.metadata_max_bytes < 256 { return bad(format!("hub.metadata_max_bytes {} 는 256 미만", self.hub.metadata_max_bytes)); }
         if self.hub.join_retry_after_ms < 100 { return bad(format!("hub.join_retry_after_ms {} 는 100 미만", self.hub.join_retry_after_ms)); }
         if self.logging.rotate_max_bytes < 1048576 { return bad(format!("logging.rotate_max_bytes {} 는 1048576 미만", self.logging.rotate_max_bytes)); }

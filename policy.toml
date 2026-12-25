@@ -32,7 +32,7 @@ talk_min_ms = 500
 
 [hub]
 token_ttl_secs = 3600
-# 연§4-4 — 토큰 metadata 직렬화 길이 상한. 0 = 무제한.
+# 연§4-4 — 토큰 metadata 직렬화 길이 상한. 256 이상(그 아래는 기동 실패).
 metadata_max_bytes = 2048
 heartbeat_interval_ms = 10000
 heartbeat_timeout_ms = 30000
