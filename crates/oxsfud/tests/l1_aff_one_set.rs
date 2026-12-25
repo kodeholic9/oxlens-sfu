@@ -41,11 +41,11 @@ fn agree(rooms: &[Arc<Room>], users: &[String], when: &str) {
             let floor = r.floor.lock().map(|f| f.members.contains(u)).unwrap_or(false);
             assert!(
                 entered == listed && listed == floor,
-                "S-sym-RULE-AFF-ONE-SET-1 after {when} {u} in {}: entered {entered} · room roster {listed} · floor roster {floor} — one set, no window left open",
+                "S-sym-RULE-AFF-ONE-SET-1① after {when} {u} in {}: entered {entered} · room roster {listed} · floor roster {floor} — one set, no window left open",
                 r.id
             );
             if let Some(p) = s.peer(u) {
-                assert_eq!(oxsfud::aff::affiliation(&p).sub_rooms, p.rooms(), "S-sym-RULE-AFF-ONE-SET-1 sub_rooms is the entered set itself");
+                assert_eq!(oxsfud::aff::affiliation(&p).sub_rooms, p.rooms(), "S-sym-RULE-AFF-ONE-SET-1① sub_rooms is the entered set itself");
             }
         }
     }
@@ -96,7 +96,7 @@ fn the_entered_set_the_room_roster_and_the_floor_roster_never_part() {
     assert_eq!(
         entered,
         vec!["gc/mod.rs::leave".to_string(), "ops/rooms.rs::back_out".to_string(), "ops/rooms.rs::join".to_string()],
-        "S-sym-RULE-AFF-ONE-SET-1 the entered set is written only on the join and leave paths"
+        "S-sym-RULE-AFF-ONE-SET-1① the entered set is written only on the join and leave paths"
     );
     let mut roster = sites(&|t| t.contains("room.join(") || t.contains("room.remove("));
     roster.sort();
@@ -104,8 +104,8 @@ fn the_entered_set_the_room_roster_and_the_floor_roster_never_part() {
     assert_eq!(
         roster,
         vec!["gc/mod.rs::leave".to_string(), "ops/rooms.rs::join".to_string(), "ops/rooms.rs::send_out".to_string()],
-        "S-sym-RULE-AFF-ONE-SET-1 the room roster is written only on the join and leave paths (and the send-out of a closed room — admin destroy · bot room expiry)"
+        "S-sym-RULE-AFF-ONE-SET-1① the room roster is written only on the join and leave paths (and the send-out of a closed room — admin destroy · bot room expiry)"
     );
     let aff: Vec<&str> = lines.iter().filter(|l| l.file == "aff/mod.rs" && l.func == "affiliation").map(|l| l.text.as_str()).collect();
-    assert!(aff.iter().any(|t| t.contains("sub_rooms: p.rooms()")), "S-sym-RULE-AFF-ONE-SET-1 sub_rooms is answered from the entered set — no separate listen set: {aff:?}");
+    assert!(aff.iter().any(|t| t.contains("sub_rooms: p.rooms()")), "S-sym-RULE-AFF-ONE-SET-1① sub_rooms is answered from the entered set — no separate listen set: {aff:?}");
 }

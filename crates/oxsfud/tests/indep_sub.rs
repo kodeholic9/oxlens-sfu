@@ -109,9 +109,9 @@ fn product_matches_ext_vectors() {
         build(&table, &inp, &mut out);
         let got = parse_block(&out);
         let want = parse_block(&hex(case["hex"].as_str().expect("hex")));
-        assert_eq!(got.two_byte, case["form"].as_str() == Some("two"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 extension form · {name}");
-        assert_eq!(got.words as u64, case["words"].as_u64().expect("words"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 word count · {name}");
-        assert_eq!(got.elems, want.elems, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 elements by subscriber id · {name}");
+        assert_eq!(got.two_byte, case["form"].as_str() == Some("two"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① extension form · {name}");
+        assert_eq!(got.words as u64, case["words"].as_u64().expect("words"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① word count · {name}");
+        assert_eq!(got.elems, want.elems, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① elements by subscriber id · {name}");
         if let Some(id) = table.mid
             && !mid.is_empty()
         {
@@ -125,10 +125,10 @@ fn abs_send_time_formula() {
     let mut rng = Rng(0x0abc_5e4d_0000_0001);
     for _ in 0..20_000 {
         let t = rng.next() >> rng.below(40);
-        assert_eq!(abs_send_time(t), o_abs(t), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 abs-send-time 6.18 of t mod 64s · t {t}");
+        assert_eq!(abs_send_time(t), o_abs(t), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② abs-send-time 6.18 of t mod 64s · t {t}");
     }
-    assert_eq!(abs_send_time(64_000_000), 0, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 abs-send-time wraps at 64s");
-    assert_eq!(abs_send_time(1_000_000), 1 << 18, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 one second is 2^18");
+    assert_eq!(abs_send_time(64_000_000), 0, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② abs-send-time wraps at 64s");
+    assert_eq!(abs_send_time(1_000_000), 1 << 18, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② one second is 2^18");
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn rebuilt_with_subscriber_ids_only() {
             continue;
         }
         let one = present.iter().all(|&i| (1..=14).contains(&i));
-        assert_eq!(table.one_byte(), one, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 one-byte iff every id in 1..14 · {table:?}");
+        assert_eq!(table.one_byte(), one, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① one-byte iff every id in 1..14 · {table:?}");
         let mid_s = format!("{}", rng.below(300));
         let mid = if rng.below(5) == 0 { Vec::new() } else { mid_s.clone().into_bytes() };
         let level = if rng.below(3) == 0 { None } else { Some(rng.next() as u8) };
@@ -167,13 +167,13 @@ fn rebuilt_with_subscriber_ids_only() {
         build(&table, &inp, &mut out);
         if out.is_empty() {
             let any_value = (table.mid.is_some() && !mid.is_empty()) || (table.audio_level.is_some() && level.is_some()) || table.abs_send_time.is_some() || (table.twcc.is_some() && tw.is_some());
-            assert!(!any_value, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 nothing written though a negotiated value exists · round {round} · {table:?}");
+            assert!(!any_value, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① nothing written though a negotiated value exists · round {round} · {table:?}");
             continue;
         }
         let b = parse_block(&out);
-        assert_eq!(b.two_byte, !one, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 form fixed by the subscriber table · round {round} · {table:?}");
+        assert_eq!(b.two_byte, !one, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① form fixed by the subscriber table · round {round} · {table:?}");
         for id in b.elems.keys() {
-            assert!(present.contains(id), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 element id {id} not in subscriber table · round {round} · {table:?}");
+            assert!(present.contains(id), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① element id {id} not in subscriber table · round {round} · {table:?}");
         }
         if let Some(id) = table.mid
             && !mid.is_empty()
@@ -181,17 +181,17 @@ fn rebuilt_with_subscriber_ids_only() {
             assert_eq!(b.elems.get(&id), Some(&mid), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-2 mid element = row mid ASCII · round {round}");
         }
         if let (Some(id), Some(l)) = (table.audio_level, level) {
-            assert_eq!(b.elems.get(&id), Some(&vec![l]), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 audio level copied under subscriber id · round {round}");
+            assert_eq!(b.elems.get(&id), Some(&vec![l]), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② audio level copied under subscriber id · round {round}");
         }
         if table.audio_level.is_some() && level.is_none() {
-            assert!(!b.elems.contains_key(&table.audio_level.unwrap_or(0)), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 no level element without an input level · round {round}");
+            assert!(!b.elems.contains_key(&table.audio_level.unwrap_or(0)), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② no level element without an input level · round {round}");
         }
         if let Some(id) = table.abs_send_time {
             let v = o_abs(t_us).to_be_bytes();
-            assert_eq!(b.elems.get(&id), Some(&v[1..].to_vec()), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 abs-send-time under subscriber id · round {round}");
+            assert_eq!(b.elems.get(&id), Some(&v[1..].to_vec()), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② abs-send-time under subscriber id · round {round}");
         }
         if let (Some(id), Some(s)) = (table.twcc, tw) {
-            assert_eq!(b.elems.get(&id), Some(&s.to_be_bytes().to_vec()), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 twcc seq under subscriber id · round {round}");
+            assert_eq!(b.elems.get(&id), Some(&s.to_be_bytes().to_vec()), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1② twcc seq under subscriber id · round {round}");
         }
     }
 }

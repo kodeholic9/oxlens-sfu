@@ -42,7 +42,7 @@ fn twenty_slot_rooms_fit_the_default_share_and_the_twenty_first_is_listen_limit(
     }
     assert_eq!(slot_rows(&u), 40, "stand check — twenty slot rooms load forty slot rows (audio · video each)");
     let f = join(&u, &rooms[20]).expect_err("S-cond-RULE-DOC-COND-INDEX-SERVER-9 the twenty-first room is refused");
-    assert_eq!(f.code, 4004, "S-cond-RULE-DOC-COND-INDEX-SERVER-9 the room count limit comes first — 4004, not 4005: {f:?}");
+    assert_eq!(f.code, 4004, "PL-KEY-MEDIA-SLOT-MID-RESERVE① C-cond-RULE-DOC-COND-INDEX-6② S-cond-RULE-DOC-COND-INDEX-SERVER-9 the room count limit comes first — 4004, not 4005: {f:?}");
     assert_eq!(f.details, Some(json!({ "limit": 20, "current": 20 })), "S-cond-RULE-DOC-COND-INDEX-SERVER-9 details are counts: {f:?}");
 }
 
@@ -56,7 +56,7 @@ fn a_smaller_slot_share_refuses_slot_rooms_with_mid_limit_while_individual_rows_
     }
     assert_eq!(slot_rows(&u), 10, "stand check — five slot rooms fill the reduced share of ten");
     let f = join(&u, &rooms[5]).expect_err("S-cond-RULE-DOC-COND-INDEX-SERVER-9 a slot room past the reduced share is refused");
-    assert_eq!(f.code, 4005, "S-cond-RULE-DOC-COND-INDEX-SERVER-9 the reduced slot share gives 4005 although the individual share (128 − 10) is left: {f:?}");
+    assert_eq!(f.code, 4005, "PL-KEY-MEDIA-SLOT-MID-RESERVE① S-cond-RULE-DOC-COND-INDEX-SERVER-9 the reduced slot share gives 4005 although the individual share (128 − 10) is left: {f:?}");
     assert_eq!(f.details, Some(json!({ "limit": 10, "current": 10 })), "S-cond-RULE-DOC-COND-INDEX-SERVER-9 details are counts of slot rows: {f:?}");
     assert!(!u.p.in_room(&rooms[5].id), "stand check — the refused room is backed out");
     let pubr = subscriber(&tag("bud-p"));
@@ -64,7 +64,7 @@ fn a_smaller_slot_share_refuses_slot_rooms_with_mid_limit_while_individual_rows_
     let (v, _) = published(&pubr.p, &rooms[0].id, Kind::Video, Duplex::Full);
     list(&v, true);
     ops::media::resync_peer(&u.p, false);
-    assert!(holds(&u.t, &v.track_id, &rooms[0].id), "S-cond-RULE-DOC-COND-INDEX-SERVER-9 an individual track still loads from the remaining share after the slot share is full");
+    assert!(holds(&u.t, &v.track_id, &rooms[0].id), "PL-KEY-MEDIA-SLOT-MID-RESERVE② S-cond-RULE-DOC-COND-INDEX-SERVER-9 an individual track still loads from the remaining share after the slot share is full");
     assert_eq!(slot_rows(&u), 11, "S-cond-RULE-DOC-COND-INDEX-SERVER-9 the individual row is added beside the ten slot rows");
 }
 

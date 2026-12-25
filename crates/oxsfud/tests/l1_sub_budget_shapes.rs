@@ -114,6 +114,6 @@ fn on_1pc_full_duplex_rows_stop_at_the_cap_so_the_total_stays_under_the_connecti
     add_callers(&u, &rooms[0], 60, "bshcb");
     let full = u.t.rows().len();
     assert!(full > small && full <= 40 + FULL_AUDIO + FULL_VIDEO, "C-cond-RULE-DOC-COND-INDEX-16② 1pc: sixty more callers grow rows from {small} only up to the cap: {full} ≤ 40 + {} + {}", FULL_AUDIO, FULL_VIDEO);
-    assert_eq!(full, 40 + FULL_AUDIO + FULL_VIDEO, "C-cond-RULE-DOC-COND-INDEX-16② · PL-KEY-MEDIA-SLOT-MID-RESERVE② 1pc: the full-duplex rows stop exactly at audio 25 + video 25 — 40 + 50 = 90");
+    assert_eq!(full, 40 + FULL_AUDIO + FULL_VIDEO, "C-cond-RULE-DOC-COND-INDEX-16② · PL-KEY-MEDIA-SLOT-MID-RESERVE② · S-cond-RULE-DOC-COND-INDEX-SERVER-9 1pc: the full-duplex rows stop exactly at audio 25 + video 25 — 40 + 50 = 90");
     assert!(full <= SUB_1PC, "C-cond-RULE-DOC-COND-INDEX-16② 1pc: the total {full} stays within the 1pc connection share {SUB_1PC} — no 4005");
 }

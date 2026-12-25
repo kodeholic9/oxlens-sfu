@@ -206,7 +206,7 @@ fn product_matches_vectors() {
     for p in v["pt_byte1"].as_array().expect("pt_byte1") {
         let b1 = p["byte1"].as_u64().expect("byte1") as u8;
         let pt = p["pt"].as_u64().expect("pt") as u8;
-        assert_eq!(pt_byte1(b1, pt) as u64, p["out"].as_u64().expect("out"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3 pt_byte1 {b1} {pt}");
+        assert_eq!(pt_byte1(b1, pt) as u64, p["out"].as_u64().expect("out"), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3① pt_byte1 {b1} {pt}");
     }
     for sr in v["sr"].as_array().expect("sr") {
         let rw = Rewriter { ts_off: sr["ts_off"].as_u64().expect("ts_off") as u32, ..Rewriter::new(90_000) };
@@ -415,8 +415,8 @@ fn pt_byte1_keeps_marker() {
     for byte1 in 0u8..=255 {
         for pt in [0u8, 35, 63, 96, 102, 111, 127] {
             let out = pt_byte1(byte1, pt);
-            assert_eq!(out & 0x7f, pt, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3 egress PT is the subscriber PT · byte1 {byte1} pt {pt}");
-            assert_eq!(out & 0x80, byte1 & 0x80, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3 marker bit untouched · byte1 {byte1} pt {pt}");
+            assert_eq!(out & 0x7f, pt, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3① egress PT is the subscriber PT · byte1 {byte1} pt {pt}");
+            assert_eq!(out & 0x80, byte1 & 0x80, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3① marker bit untouched · byte1 {byte1} pt {pt}");
         }
     }
 }

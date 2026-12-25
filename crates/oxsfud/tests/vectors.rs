@@ -117,7 +117,7 @@ fn fwd_rewrite_vectors() {
     }
     for p in cases(&v, "pt_byte1") {
         let out = pt_byte1(p["byte1"].as_u64().unwrap_or(0) as u8, p["pt"].as_u64().unwrap_or(0) as u8);
-        assert_eq!(out as u64, p["out"].as_u64().unwrap_or(0), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3 — PT 교체 marker 보존");
+        assert_eq!(out as u64, p["out"].as_u64().unwrap_or(0), "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-3① — PT 교체 marker 보존");
     }
     for s in cases(&v, "sr") {
         let mut rw = Rewriter::new(90000);
@@ -145,8 +145,8 @@ fn fwd_rewrite_vectors() {
         let mut out = Vec::new();
         build(&table, &inp, &mut out);
         let want = hex(e["hex"].as_str().unwrap_or(""));
-        assert_eq!(out, want, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 — 확장 다시 짓기 {}", e["name"]);
-        assert_eq!(table.one_byte(), e["form"] == "one", "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1 — 꼴 {}", e["name"]);
+        assert_eq!(out, want, "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① — 확장 다시 짓기 {}", e["name"]);
+        assert_eq!(table.one_byte(), e["form"] == "one", "S-sym-IMPL-SUB-SUBSCRIBER-TABLE-1① — 꼴 {}", e["name"]);
     }
 }
 

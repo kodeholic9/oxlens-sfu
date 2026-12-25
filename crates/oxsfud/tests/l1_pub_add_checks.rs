@@ -158,7 +158,7 @@ fn track_set_refusals_come_in_model_order() {
     list(&st, true);
     let set = |b: Value| ops::media::track_set(&ctx_of(&u.p), &b);
     let both = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": st.track_id, "duplex": "half", "muted": true }));
-    assert_eq!(code(&both), Some(1007), "연:RULE-PUB-SET-EXCLUSIVE muted 와 duplex 둘 다: {both:?}");
+    assert_eq!(code(&both), Some(1007), "CP-OP-TRACK-SET① 연:RULE-PUB-SET-EXCLUSIVE muted 와 duplex 둘 다: {both:?}");
     let none = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": st.track_id }));
     assert_eq!(code(&none), Some(1007), "연:RULE-PUB-SET-EXCLUSIVE 축 없음: {none:?}");
     let noop = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": st.track_id, "duplex": "full" }));
@@ -173,7 +173,7 @@ fn track_set_refusals_come_in_model_order() {
     let sim = add(&u.p, &r.id, json!([{ "kind": "video", "ssrc": 0, "mid": video_mid, "pt": 96, "codec": "H264", "fmtp": H264, "simulcast": true }]));
     let sim_id = sim.as_ref().ok().and_then(|v| v["tracks"][0]["track_id"].as_str().map(str::to_string)).expect("stand check — a simulcast publish");
     let rest = set(json!({ "room_id": r.id, "join_id": jid(&r.id), "track_id": sim_id, "duplex": "half" }));
-    assert_eq!(code(&rest), Some(3006), "연:PUB.op.TRACK_SET 시뮬캐스트 트랙은 무전 전환 불가: {rest:?}");
+    assert_eq!(code(&rest), Some(3006), "CP-OP-TRACK-SET② 연:PUB.op.TRACK_SET 시뮬캐스트 트랙은 무전 전환 불가: {rest:?}");
 }
 
 #[test]

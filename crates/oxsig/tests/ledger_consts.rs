@@ -51,15 +51,15 @@ fn error_codes_match_ledger() {
     let ours: BTreeMap<u16, (String, Option<bool>)> = Code::ALL.iter().map(|c| (c.num(), (c.name().to_string(), c.permanent()))).collect();
     assert_eq!(ours.len(), Code::ALL.len(), "연:ERR.type.Failure — 번호 하나에 코드 하나");
     assert!(live.len() >= 50, "형상 — 원장 행을 읽었다({})", live.len());
-    assert_eq!(ours, live, "연:ERR.type.Failure — oxsig 코드 표(번호 · 이름 · permanent)가 원장 행 전부와 같다 — CP-CODE-UNKNOWN-OP · CP-CODE-VERSION-MISMATCH · CP-CODE-FIELD-CONFLICT · CP-CODE-TOKEN-EXPIRED · CP-CODE-INVALID-API-KEY · CP-CODE-CLAIM-NOT-ALLOWED · CP-CODE-SESSION-REVOKED · CP-CODE-ROOM-NOT-EMPTY · CP-CODE-TRACK-NOT-FOUND · CP-CODE-TRACK-OP-UNSUPPORTED · CP-CODE-SSRC-COLLISION · CP-CODE-PRECONDITION-FAILED · CP-CODE-PEER-NOT-FOUND · CP-CODE-NOT-PUB-ROOM · CP-CODE-ROOM-FULL · CP-CODE-QUOTA-EXCEEDED · CP-CODE-LISTEN-LIMIT · CP-CODE-MID-LIMIT · CP-CODE-FLOW-TIMEOUT · CP-CODE-FLOW-OVERFLOW · CP-CODE-HEARTBEAT-TIMEOUT · CP-CODE-OVERLOADED · CP-CODE-SFU-ERROR · CP-CODE-INTERNAL-ERROR");
+    assert_eq!(ours, live, "연:ERR.type.Failure — oxsig 코드 표(번호 · 이름 · permanent)가 원장 행 전부와 같다 — CP-CODE-UNKNOWN-OP · CP-CODE-VERSION-MISMATCH · CP-CODE-FIELD-CONFLICT · CP-CODE-TOKEN-EXPIRED · CP-CODE-INVALID-API-KEY · CP-CODE-CLAIM-NOT-ALLOWED · CP-CODE-SESSION-REVOKED · CP-CODE-TRACK-NOT-FOUND · CP-CODE-TRACK-OP-UNSUPPORTED · CP-CODE-SSRC-COLLISION · CP-CODE-PRECONDITION-FAILED · CP-CODE-PEER-NOT-FOUND · CP-CODE-NOT-PUB-ROOM · CP-CODE-ROOM-FULL · CP-CODE-QUOTA-EXCEEDED · CP-CODE-LISTEN-LIMIT · CP-CODE-MID-LIMIT · CP-CODE-FLOW-TIMEOUT · CP-CODE-FLOW-OVERFLOW · CP-CODE-HEARTBEAT-TIMEOUT · CP-CODE-OVERLOADED · CP-CODE-INTERNAL-ERROR");
     let retired: BTreeSet<u16> = rows.iter().filter(|r| r["retired"].as_bool().unwrap_or(false)).map(|r| r["code"].as_u64().expect("code") as u16).collect();
-    assert_eq!(RETIRED.iter().copied().collect::<BTreeSet<u16>>(), retired, "연:ERR.type.Failure — 폐기 번호가 원장의 폐기 행과 같다 — CP-CODE-2007 · CP-CODE-3003 · CP-CODE-3007");
+    assert_eq!(RETIRED.iter().copied().collect::<BTreeSet<u16>>(), retired, "연:ERR.type.Failure — 폐기 번호가 원장의 폐기 행과 같다");
 }
 
 #[test]
 fn retired_numbers_stay_empty() {
     for n in RETIRED {
-        assert!(Code::ALL.iter().all(|c| c.num() != *n), "{n} — 폐기 번호는 비워 둔다(CP-CODE-2007 · CP-CODE-3003 · CP-CODE-3007)");
+        assert!(Code::ALL.iter().all(|c| c.num() != *n), "{n} — 폐기 번호는 비워 둔다(CP-CODE-2007① · CP-CODE-3003① · CP-CODE-3007)");
     }
 }
 
@@ -85,7 +85,7 @@ fn ops_match_ledger() {
         .collect();
     let ours: BTreeMap<u16, (String, Dir)> = Op::ALL.iter().map(|o| (o.as_u16(), (o.name().to_string(), o.dir()))).collect();
     assert!(rows.len() >= 20, "형상 — 원장 op 를 읽었다({})", rows.len());
-    assert_eq!(ours, rows, "연:TRN.oplist — oxsig op 표(번호 · 이름 · 방향)가 원장 전량과 같다 — CP-OP-SUBSCRIBE-LAYER · CP-OP-TRACK-SET · CP-OP-ICE-RESTART · CP-OP-TRACK-STATE · CP-OP-PARTICIPANT-STATE");
+    assert_eq!(ours, rows, "연:TRN.oplist — oxsig op 표(번호 · 이름 · 방향)가 원장 전량과 같다 — CP-OP-SUBSCRIBE-LAYER · CP-OP-ICE-RESTART · CP-OP-TRACK-STATE · CP-OP-PARTICIPANT-STATE");
 }
 
 #[test]

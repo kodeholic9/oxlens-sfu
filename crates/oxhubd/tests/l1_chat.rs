@@ -338,6 +338,29 @@ async fn seen_by(chat: &Chat, user: &str, other: &str) -> (serde_json::Value, Ve
     (page, chat.store.pending(other).expect("pending"))
 }
 
+async_forms!(history_refuses_both_ends_and_a_limit_out_of_range [memory = Memory, sqlite = Sqlite, postgres = Postgres] |db| {
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1);
+    for i in 0..70u64 {
+        fresh_t(s.send("a", "S", &id(i as usize), "m", Some(100 + i)));
+    }
+    let chat = Chat::new(s, Limits::default());
+    let ask = |extra: serde_json::Value| {
+        let mut b = serde_json::json!({ "space_id": "S" });
+        if let (Some(o), Some(e)) = (b.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        b
+    };
+    assert_eq!(call(&chat, "a", Op::SpaceHistory, ask(serde_json::json!({ "after": 1, "before": 200 }))).await.err(), Some(Code::FieldConflict.num()), "CP-OP-SPACE-HISTORY③ — after and before together are 1007");
+    for bad in [0, 201] {
+        assert_eq!(call(&chat, "a", Op::SpaceHistory, ask(serde_json::json!({ "limit": bad }))).await.err(), Some(Code::InvalidPayload.num()), "CP-OP-SPACE-HISTORY④ — limit {bad} is refused");
+    }
+    assert!(call(&chat, "a", Op::SpaceHistory, ask(serde_json::json!({ "limit": 200 }))).await.is_ok(), "positive control — limit 200 is taken");
+    let (page, _) = call(&chat, "a", Op::SpaceHistory, ask(serde_json::json!({}))).await.expect("history");
+    assert_eq!(page["messages"].as_array().map(Vec::len), Some(60), "CP-OP-SPACE-HISTORY④ — the default limit is 60");
+});
+
 async_forms!(space_list_and_view_answer_as_the_store_stands [memory = Memory, sqlite = Sqlite, postgres = Postgres] |db| {
     let s = store(db, Visibility::Shared);
     s.create_space("E", None).expect("empty space");
@@ -448,10 +471,10 @@ all_forms!(history_pages_after_before_and_latest |db| {
     assert_eq!(p.messages.iter().map(|m| m.t).collect::<Vec<_>>(), ts[3..].to_vec(), "latest page in t order");
     assert!(p.more);
     let p = s.history("a", "S", Dir::Before(ts[3]), 2).expect("before");
-    assert_eq!(p.messages.iter().map(|m| m.t).collect::<Vec<_>>(), ts[1..3].to_vec(), "before goes back from the nearest");
+    assert_eq!(p.messages.iter().map(|m| m.t).collect::<Vec<_>>(), ts[1..3].to_vec(), "CP-OP-SPACE-HISTORY② — before goes back from the nearest");
     assert!(p.more);
     let p = s.history("a", "S", Dir::After(ts[1]), 10).expect("after");
-    assert_eq!(p.messages.iter().map(|m| m.t).collect::<Vec<_>>(), ts[2..].to_vec(), "after is ascending with no gap");
+    assert_eq!(p.messages.iter().map(|m| m.t).collect::<Vec<_>>(), ts[2..].to_vec(), "CP-OP-SPACE-HISTORY①② — after is ascending with no gap");
     assert!(!p.more);
 });
 
@@ -484,7 +507,7 @@ all_forms!(joined_visibility_hides_what_came_before_the_interval |db| {
     join(&s, "S", "b", 20);
     let t_after = fresh_t(s.send("a", "S", ID_B, "after", Some(30)));
     let p = s.history("b", "S", Dir::Latest, 60).expect("history");
-    assert_eq!(posts(&p).iter().map(|m| m.t).collect::<Vec<_>>(), vec![t_after], "joined — b does not see {t_before} sent before b joined");
+    assert_eq!(posts(&p).iter().map(|m| m.t).collect::<Vec<_>>(), vec![t_after], "CP-OP-SPACE-HISTORY⑥ — joined — b does not see {t_before} sent before b joined");
     s.create_space("P", Some(Visibility::Shared)).expect("shared space");
     join(&s, "P", "a", 1);
     fresh_t(s.send("a", "P", ID_C, "old", Some(40)));
