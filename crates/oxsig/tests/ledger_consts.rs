@@ -101,5 +101,6 @@ fn floor_message_and_timers_match_ledger() {
     assert_eq!((timers::T7_MS, timers::C7), (1000, 10), "CP-TIMER-T7");
     assert_eq!((timers::T8_MS, timers::C8), (1000, 3), "CP-TIMER-T8");
     assert_eq!((timers::T20_MS, timers::C20), (1000, 3), "CP-TIMER-T20");
+    assert_eq!((timers::T21_MS, timers::C21), (1000, 3), "CP-TIMER-T21");
     assert_eq!(timers::T9_MS, 3000, "CP-TIMER-T9");
 }

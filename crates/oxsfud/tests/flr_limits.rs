@@ -35,14 +35,16 @@ fn late_ack_of_old_taken_stops_t21_of_new_taken() {
     let mut f = room(&["a", "b", "c"]);
     let s = request(&mut f, "a");
     let old = taken_seq(&s, "b");
+    assert!(f.armed_participant("b").contains(&"T21"), "stand check — b owes an ACK for the TAKEN");
     release(&mut f, "a");
+    assert!(!f.armed_participant("b").contains(&"T21"), "CP-TIMER-T21② leaving Floor Taken stops it");
     let s = request(&mut f, "c");
     let new = taken_seq(&s, "b");
     assert_ne!(old, new);
     assert!(f.armed_participant("b").contains(&"T21"));
     let late = Msg { t: Mt::Ack, a: None, n: 2, d: 0, q: old };
     f.server_rx("b", &late, true, 0);
-    assert!(!f.armed_participant("b").contains(&"T21"), "RACE-FLR-LATE-ACK: an ACK carries no number, so the late one stops T21");
+    assert!(!f.armed_participant("b").contains(&"T21"), "RACE-FLR-LATE-ACK · CP-TIMER-T21②: an ACK carries no number, so the late one stops T21");
     assert_eq!(f.part_name("b"), "NP_TAKEN");
 }
 

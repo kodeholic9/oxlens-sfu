@@ -82,6 +82,6 @@ fn an_unacknowledged_taken_repeats_every_t21_up_to_c21_sends() {
     assert!(!d.is_empty() && d[0].1 >= t0 + T21_MS && d[0].1 <= t0 + T21_MS + SLACK_MS, "S-sym-IMPL-FLR-RTP-OBSERVE-3 the first TAKEN retransmission is due T21 after the grant: {d:?} from {t0}");
     assert!(gaps(&d).iter().all(|g| *g >= T21_MS && *g <= T21_MS + SLACK_MS), "S-sym-IMPL-FLR-RTP-OBSERVE-3 each next TAKEN is due T21 after the previous one fired — the ledger value, not a tick multiple: {:?}", gaps(&d));
     let sends = d.len();
-    assert_eq!(sends, timers::C21 as usize, "S-sym-IMPL-FLR-RTP-OBSERVE-3 T21 fires C21 times — C21-1 retransmissions then the give-up — so TAKEN goes out C21 times in all: {d:?}");
+    assert_eq!(sends, timers::C21 as usize, "S-sym-IMPL-FLR-RTP-OBSERVE-3 · CP-TIMER-T21① T21 fires C21 times — C21-1 retransmissions then the give-up — so TAKEN goes out C21 times in all: {d:?}");
     assert!(r.floor.lock().map(|f| !f.armed_participant(&b).contains(&"T21")).unwrap_or(false), "S-sym-IMPL-FLR-RTP-OBSERVE-3 after the give-up T21 is no longer armed");
 }
