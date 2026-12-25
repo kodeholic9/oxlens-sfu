@@ -93,6 +93,17 @@ fn judge_request_vectors() {
 }
 
 #[test]
+fn a_room_name_with_a_forbidden_letter_gets_an_answer() {
+    use oxhubd::hook::zgate::judge::{Ask, judge_request};
+    let p = "ox/c/pub/v1/";
+    for name in ["a#b", "a?b"] {
+        assert_eq!(judge_request(&format!("{p}q/room/{name}"), p), Ask::Detail(name.into()), "정:RULE-HOOK-DIRECT — the key names one room, so it is asked · {name}");
+        assert_eq!(judge_request(&format!("{p}ctl/room/{name}/permission"), p), Ask::Ctl(name.into()), "정:RULE-HOOK-DIRECT — {name}");
+        assert_eq!(oxhubd::room::room_id(name).err().map(|f| f.code), Some(oxsig::Code::InvalidPayload.num()), "정:RULE-BUS-KEYSPACE — the hub's one room name check answers 1002 · {name}");
+    }
+}
+
+#[test]
 fn judge_declare_vectors() {
     use oxhubd::hook::zgate::judge::{DeclareVerdict, Lane, judge_declare};
     let v = load();

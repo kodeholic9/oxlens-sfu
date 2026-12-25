@@ -20,7 +20,7 @@ use tokio_postgres::{Config, NoTls, Row};
 use common::talk::Report;
 
 use super::{
-    Ack, COLS, ExtRow, Lane, ext_keys, Cursor, Dir, Interval, Outgoing, Page, RELATION_KINDS, Roster, Sent, VISIBLE, again, fold_relations, fresh, member_msg, n, now_or, probe_of, ref_ok, since_floor, talk_merged, rec_file_id, talk_missing, talk_msg, Binder, FileRow, FileState, Origin, FILE_COLS, bind_refused, access_of, Access, Sweep, UNBOUND_MS,
+    Ack, COLS, ExtRow, Lane, ext_keys, Cursor, Dir, Interval, Outgoing, Page, RELATION_KINDS, Roster, Sent, VISIBLE, again, fold_relations, fresh, member_msg, n, now_or, probe_of, ref_ok, ref_target, since_floor, talk_merged, rec_file_id, talk_missing, talk_msg, Binder, FileRow, FileState, Origin, FILE_COLS, bind_refused, access_of, Access, Sweep, UNBOUND_MS,
     talk_started, talk_update_ok, u, within,
 };
 
@@ -890,7 +890,7 @@ impl Pg {
             if order == "DESC" {
                 messages.reverse();
             }
-            let ids: Vec<String> = messages.iter().filter(|m| m.kind.is_none() || m.kind == Some(ChatKind::Talk)).map(|m| m.msg_id.clone()).collect();
+            let ids: Vec<String> = messages.iter().filter(|m| ref_target(m.kind)).map(|m| m.msg_id.clone()).collect();
             let relations = if ids.is_empty() {
                 Vec::new()
             } else {

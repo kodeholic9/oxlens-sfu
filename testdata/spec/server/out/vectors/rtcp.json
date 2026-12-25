@@ -422,6 +422,146 @@
      }
     }
    ]
+  },
+  {
+   "name": "ts 감김 — 도착 간격이 흔들리는 중에 ts 가 2³² 를 넘는다(48k)",
+   "clock": 48000,
+   "events": [
+    {
+     "seq": 1,
+     "ts": 4294965376,
+     "arrival_ms": 0,
+     "valid": 0
+    },
+    {
+     "seq": 2,
+     "ts": 4294966336,
+     "arrival_ms": 21,
+     "valid": 1
+    },
+    {
+     "seq": 3,
+     "ts": 0,
+     "arrival_ms": 39,
+     "valid": 1
+    },
+    {
+     "seq": 4,
+     "ts": 960,
+     "arrival_ms": 62,
+     "valid": 1
+    },
+    {
+     "report": {
+      "fraction": 0,
+      "lost": 0,
+      "extended_max": 4,
+      "jitter": 17
+     }
+    },
+    {
+     "seq": 5,
+     "ts": 1920,
+     "arrival_ms": 80,
+     "valid": 1
+    },
+    {
+     "report": {
+      "fraction": 0,
+      "lost": 0,
+      "extended_max": 5,
+      "jitter": 22
+     }
+    }
+   ]
+  },
+  {
+   "name": "ts 감김 — 90k 영상 · 감김 앞뒤 지터가 같은 흐름",
+   "clock": 90000,
+   "events": [
+    {
+     "seq": 1,
+     "ts": 4294961296,
+     "arrival_ms": 0,
+     "valid": 0
+    },
+    {
+     "seq": 2,
+     "ts": 4294964296,
+     "arrival_ms": 33,
+     "valid": 1
+    },
+    {
+     "seq": 3,
+     "ts": 0,
+     "arrival_ms": 70,
+     "valid": 1
+    },
+    {
+     "seq": 4,
+     "ts": 3000,
+     "arrival_ms": 99,
+     "valid": 1
+    },
+    {
+     "seq": 5,
+     "ts": 6000,
+     "arrival_ms": 140,
+     "valid": 1
+    },
+    {
+     "report": {
+      "fraction": 0,
+      "lost": 0,
+      "extended_max": 5,
+      "jitter": 85
+     }
+    }
+   ]
+  },
+  {
+   "name": "도착 시각 감김 — 90k 영상 · 서버 시계를 RTP 클럭으로 바꾼 값이 2³² 를 넘는다(기동 뒤 약 13.3시간)",
+   "clock": 90000,
+   "events": [
+    {
+     "seq": 1,
+     "ts": 0,
+     "arrival_ms": 47721800,
+     "valid": 0
+    },
+    {
+     "seq": 2,
+     "ts": 3000,
+     "arrival_ms": 47721833,
+     "valid": 1
+    },
+    {
+     "seq": 3,
+     "ts": 6000,
+     "arrival_ms": 47721870,
+     "valid": 1
+    },
+    {
+     "seq": 4,
+     "ts": 9000,
+     "arrival_ms": 47721899,
+     "valid": 1
+    },
+    {
+     "seq": 5,
+     "ts": 12000,
+     "arrival_ms": 47721940,
+     "valid": 1
+    },
+    {
+     "report": {
+      "fraction": 0,
+      "lost": 0,
+      "extended_max": 5,
+      "jitter": 85
+     }
+    }
+   ]
   }
  ],
  "twcc": [

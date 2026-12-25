@@ -1912,6 +1912,54 @@ all_forms!(attachments_are_answered_relations_and_deletion_drops_the_file |db| {
     assert_eq!(s.file_access("a", &f), Err(Code::FileNotFound), "CP-CODE-FILE-NOT-FOUND③ — a deleted file answers like no file");
 });
 
+all_forms!(a_page_carries_the_relations_of_an_attachment |db| {
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1);
+    join(&s, "S", "b", 1);
+    let f = made(&s, "S", "a");
+    fresh_t(s.post("a", "S", &id(1), &attach(&f, "pic"), Some(1_000)));
+    fresh_t(s.post("b", "S", &id(2), &react(&id(1), &["+1"]), Some(1_100)));
+    fresh_t(s.post("a", "S", &id(3), &edit(&id(1), "caption"), Some(1_200)));
+    let on_attachment = |kind: ChatKind| {
+        let page = s.history("b", "S", Dir::Latest, 60).expect("history");
+        page.relations.into_iter().filter(|m| m.kind == Some(kind) && m.r#ref.as_deref() == Some(id(1).as_str())).collect::<Vec<_>>()
+    };
+    let re = on_attachment(ChatKind::React);
+    assert_eq!(re.iter().map(|m| (m.msg_id.clone(), m.keys.clone())).collect::<Vec<_>>(), vec![(id(2), Some(vec!["+1".to_string()]))], "연:RULE-CHAT-HISTORY-PAGE — a reaction to an attachment rides with its page");
+    let ed = on_attachment(ChatKind::Edit);
+    assert_eq!(ed.iter().map(|m| (m.msg_id.as_str(), m.content.as_str())).collect::<Vec<_>>(), vec![(id(3).as_str(), "caption")], "연:RULE-CHAT-HISTORY-PAGE — so does the edited caption");
+    fresh_t(s.post("a", "S", &id(4), &rel(ChatKind::Delete, &id(1)), Some(1_300)));
+    assert_eq!(on_attachment(ChatKind::Delete).iter().map(|m| m.msg_id.clone()).collect::<Vec<_>>(), vec![id(4)], "연:RULE-CHAT-HISTORY-PAGE — and the delete");
+});
+
+all_forms!(an_attachment_may_reply_to_a_deleted_message |db| {
+    let s = store(db, Visibility::Shared);
+    join(&s, "S", "a", 1);
+    join(&s, "S", "b", 1);
+    let gone = made(&s, "S", "a");
+    fresh_t(s.send("a", "S", &id(1), "secret", Some(1_000)));
+    fresh_t(s.post("a", "S", &id(2), &attach(&gone, "pic"), Some(1_100)));
+    fresh_t(s.post("a", "S", &id(3), &rel(ChatKind::Delete, &id(1)), Some(1_200)));
+    fresh_t(s.post("a", "S", &id(4), &rel(ChatKind::Delete, &id(2)), Some(1_300)));
+    for (i, orig) in [(10, 1), (20, 2)] {
+        let f = made(&s, "S", "b");
+        let sent = s.post("b", "S", &id(i), &Outgoing { r#ref: Some(id(orig)), ..attach(&f, "reply") }, Some(2_000 + i as u64));
+        assert!(matches!(sent, Ok(Sent::Fresh { .. })), "연:RULE-CHAT-REF-CHECK — an attachment replies to a deleted message like a post does: {sent:?}");
+        assert_eq!(s.file_row(&f).expect("row").expect("there").msg_id, Some(id(i)), "the reply's file is bound");
+        fresh_t(s.post("b", "S", &id(i + 1), &Outgoing { r#ref: Some(id(orig)), ..Outgoing::text("reply") }, Some(2_100 + i as u64)));
+        assert_eq!(s.post("a", "S", &id(i + 2), &edit(&id(orig), "again"), None), Err(Code::RefDeleted), "연:RULE-CHAT-DELETE — no edit after delete");
+        assert_eq!(s.post("b", "S", &id(i + 2), &react(&id(orig), &["x"]), None), Err(Code::RefDeleted), "no reaction after delete");
+        assert_eq!(s.post("a", "S", &id(i + 2), &rel(ChatKind::Delete, &id(orig)), None), Err(Code::RefDeleted), "no second delete");
+    }
+    let talk = talk_id(1);
+    sent_msg(s.talk(&talk_start(&talk, "S", "a"), Some(3_000)));
+    assert_eq!(s.post("a", "S", &id(30), &edit(&talk, "x"), None), Err(Code::RefNotFound), "연:RULE-CHAT-REF-CHECK — a talk is not edited");
+    assert_eq!(s.post("a", "S", &id(30), &rel(ChatKind::Delete, &talk), None), Err(Code::RefNotFound), "nor deleted");
+    assert!(matches!(s.post("b", "S", &id(31), &react(&talk, &["+1"]), None), Ok(Sent::Fresh { .. })), "a talk takes a reaction");
+    let f = made(&s, "S", "b");
+    assert!(matches!(s.post("b", "S", &id(32), &Outgoing { r#ref: Some(talk.clone()), ..attach(&f, "x") }, None), Ok(Sent::Fresh { .. })), "a talk takes an attachment as a reply");
+});
+
 all_forms!(the_name_of_the_file_store_is_kept_once |db| {
     let s = store(db, Visibility::Shared);
     assert_eq!(s.file_store(None), Ok(None), "정:IMPL-CHAT-FILE-DRIVER — no store yet");

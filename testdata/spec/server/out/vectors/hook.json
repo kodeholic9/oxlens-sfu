@@ -1280,6 +1280,20 @@
    }
   },
   {
+   "tail": "q/room/a#b",
+   "ask": {
+    "kind": "detail",
+    "room": "a#b"
+   }
+  },
+  {
+   "tail": "ctl/room/a?b/permission",
+   "ask": {
+    "kind": "ctl",
+    "room": "a?b"
+   }
+  },
+  {
    "tail": "q",
    "ask": {
     "kind": "outside"

@@ -324,14 +324,18 @@ impl Outgoing {
     }
 }
 
+pub(crate) fn ref_target(kind: Option<ChatKind>) -> bool {
+    matches!(kind, None | Some(ChatKind::File) | Some(ChatKind::Talk))
+}
+
 pub(crate) fn ref_ok(orig: Option<(String, Option<String>, String, bool)>, space: &str, user: &str, out: &Outgoing) -> Result<(), Code> {
     let Some((sp, kind, owner, deleted)) = orig else { return Err(Code::RefNotFound) };
     let talk = kind.as_deref() == Some(ChatKind::Talk.as_str());
-    let file = kind.as_deref() == Some(ChatKind::File.as_str());
-    if sp != space || (kind.is_some() && !talk && !file) {
+    let target = kind.as_deref().is_none_or(|k| ChatKind::parse(k).is_some_and(|k| ref_target(Some(k))));
+    if sp != space || !target {
         return Err(Code::RefNotFound);
     }
-    let Some(k) = out.kind else { return Ok(()) };
+    let Some(k) = out.kind.filter(|k| k.is_relation()) else { return Ok(()) };
     if talk && matches!(k, ChatKind::Edit | ChatKind::Delete) {
         return Err(Code::RefNotFound);
     }
@@ -1263,7 +1267,7 @@ impl Store {
             if order == "DESC" {
                 messages.reverse();
             }
-            let ids: Vec<&String> = messages.iter().filter(|m| m.kind.is_none() || m.kind == Some(ChatKind::Talk)).map(|m| &m.msg_id).collect();
+            let ids: Vec<&String> = messages.iter().filter(|m| ref_target(m.kind)).map(|m| &m.msg_id).collect();
             let relations = if ids.is_empty() {
                 Vec::new()
             } else {
