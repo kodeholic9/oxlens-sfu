@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · SDK:RULE-PLAT-REC-API · model: claude-opus-5-5
-//! 방 작업 — 방마다 하나가 파이프라인 · 결과물 소비자 · 원시 기록기 · 세션(Client)의 주인(수명 = 그 방 버스 토큰의 한 차례 — 차례 번호가 바뀌면 새 작업) · 방 세션 신원 `rec-{node}-{room}`(방 상세 · BIND 마다 녹음 계정으로 `/auth/token` 에서 그 방의 토큰을 받는다 · 토큰 받기는 레코드 소비를 막지 않는다) · 다시 붙기는 같은 세션 손잡이로 사다리 · 소비자 하나의 실패는 그 소비자만(같은 backoff · intensity 로 다시 짓고 넘으면 그 종류만 멈춤) · 방 작업의 패닉 · 되돌릴 수 없는 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림) · 작업이 끝날 때마다 그 실행 폴더를 회수 · 같은 방의 새 방 작업은 옛 작업이 끝난 뒤 · 쓰는 중 폴더 오류는 프로세스 전체의 실패.
+// spec: v1.14 · 정:IMPL-OPS-REC-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · 연:DEV-SES-TOKEN-PROVIDER · 연:DEV-LINK-GIVE-UP · SDK:RULE-PLAT-REC-API · model: claude-opus-5-6
+//! 방 작업 — 방마다 하나가 파이프라인 · 결과물 소비자 · 원시 기록기 · 세션(Client)의 주인(수명 = 그 방 버스 토큰의 한 차례 — 차례 번호가 바뀌면 새 작업) · 방 세션 신원 `rec-{node}-{room}`(방 상세 때 녹음 계정으로 `/auth/token` 에서 그 방의 토큰을 받고 · 세션에는 그 일을 하는 함수를 맡긴다) · 다시 붙기는 같은 세션 손잡이로 사다리(`attach` — 접속 → 입장 · 세션이 닫혔을 때) · 그 서버의 미디어만 포기했으면 방을 나갔다 다시 든다(`reenter`) · 소비자 하나의 실패는 그 소비자만(같은 backoff · intensity 로 다시 짓고 넘으면 그 종류만 멈춤) · 방 작업의 패닉 · 되돌릴 수 없는 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림) · 작업이 끝날 때마다 그 실행 폴더를 회수 · 같은 방의 새 방 작업은 옛 작업이 끝난 뒤 · 쓰는 중 폴더 오류는 프로세스 전체의 실패.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::talk::Report;
 use oxpeer::record::{Output, Pipeline, Policy, RecordConfig, Recorder};
-use oxpeer::{Client, Config, Event};
+use oxpeer::{Client, Config, Event, LinkState};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
@@ -120,18 +120,60 @@ pub async fn park(want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
     true
 }
 
-async fn session_token(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<String> {
-    let mut attempt = 0u32;
-    loop {
-        match crate::room_token(&env.hub, &env.account, &env.node, room).await {
-            Ok(t) => return Some(t),
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}"),
+fn session_config(env: &Env, room: &str) -> Config {
+    let (hub, account, node, room) = (env.hub.clone(), env.account.clone(), env.node.clone(), room.to_string());
+    let mut cfg = Config::new(&env.hub_base, move || {
+        let (hub, account, node, room) = (hub.clone(), account.clone(), node.clone(), room.clone());
+        async move {
+            let r = crate::room_token(&hub, &account, &node, &room).await;
+            if let Err(e) = &r {
+                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}");
+            }
+            r.map(Some)
         }
-        if wait_or_gone(rung(attempt.max(1)), want, turn).await {
-            return None;
+    });
+    cfg.tls_pin_pem.clone_from(&env.ca);
+    cfg
+}
+
+pub async fn attach<F, Fut>(client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64, from: u32, join: F) -> bool
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), oxpeer::Error>>,
+{
+    let mut attempt = from;
+    loop {
+        if wait_or_gone(rung(attempt), want, turn).await {
+            return false;
         }
         attempt += 1;
+        let enter = async {
+            client.connect().await?;
+            join().await
+        };
+        let r = tokio::select! {
+            r = enter => r,
+            _ = park(want, turn) => return false,
+        };
+        match r {
+            Ok(()) => return true,
+            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session not attached: {e}"),
+        }
     }
+}
+
+pub async fn reenter<F, Fut>(client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64, join: F) -> bool
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), oxpeer::Error>>,
+{
+    tokio::select! {
+        r = client.leave(room) => if let Err(e) = r {
+            tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room not left before entering again: {e}");
+        },
+        _ = park(want, turn) => return false,
+    }
+    attach(client, room, want, turn, 0, join).await
 }
 
 async fn room_detail(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<Vec<String>> {
@@ -310,37 +352,16 @@ pub async fn run_job(env: Arc<Env>, room: String, run: String, mut want: watch::
         Ok(r) => r,
         Err(e) => return End::Failed(format!("recorder: {e}")),
     };
-    let gone = |cs: &mut Consumers, recorder: &Recorder| {
-        cs.finish("end");
-        recorder.close();
-        End::Gone
-    };
-    let Some(token) = session_token(&env, &room, &mut want, turn).await else { return gone(&mut cs, &recorder) };
-    let mut cfg = Config::new(&env.hub_base, &token);
-    cfg.tls_pin_pem.clone_from(&env.ca);
+    let mut cfg = session_config(&env, &room);
     cfg.record = Some(recorder.clone());
-    let mut attempt = 0u32;
-    let (client, mut events, mut media, _frames) = loop {
-        match Client::open(cfg.clone()).await {
-            Ok(x) => break x,
-            Err(e) => {
-                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "rec room session not opened: {e}");
-                if wait_or_gone(rung(attempt.max(1)), &mut want, turn).await {
-                    return gone(&mut cs, &recorder);
-                }
-                attempt += 1;
-                match session_token(&env, &room, &mut want, turn).await {
-                    Some(t) => cfg.token = t,
-                    None => return gone(&mut cs, &recorder),
-                }
-            }
-        }
+    let (client, mut events, mut media, _frames) = match Client::create(cfg) {
+        Ok(x) => x,
+        Err(e) => return End::Failed(format!("rec room session: {e}")),
     };
     let mut records = recorder.records(1 << 16);
     let mut pipe = Pipeline::new(Policy::Utterance);
-    let (fresh_tx, mut fresh_rx) = mpsc::unbounded_channel::<String>();
-    let mut asking: Option<tokio::task::JoinHandle<()>> = None;
-    let mut joined = join(&client, &room, &mut want, turn).await;
+    let join = || client.join(&room);
+    let mut joined = attach(&client, &room, &mut want, turn, 0, join).await;
     let end = loop {
         if !joined {
             break End::Gone;
@@ -356,30 +377,18 @@ pub async fn run_job(env: Arc<Env>, room: String, run: String, mut want: watch::
                     let _ = client.request_keyframe(t);
                 }
             }
-            Some(t) = fresh_rx.recv() => {
-                asking = None;
-                if let Err(e) = client.set_token(t) {
-                    tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token not given to the session: {e}");
-                }
-            }
             e = events.next() => match e {
                 None => break End::Failed("session events closed".into()),
-                Some(Event::TokenRequired) => {
-                    if asking.is_none() {
-                        let (env2, room2, mut want2, tx) = (env.clone(), room.clone(), want.clone(), fresh_tx.clone());
-                        asking = Some(tokio::spawn(async move {
-                            if let Some(t) = session_token(&env2, &room2, &mut want2, turn).await {
-                                let _ = tx.send(t);
-                            }
-                        }));
-                    }
-                }
                 Some(Event::Closed { code, name, .. }) => {
                     tracing::warn!(kind = "diag", spec = SPEC, room = %room, code, name = %name, "rec room session closed — reattaching");
-                    joined = reattach(&env, &client, &room, &mut want, turn).await;
+                    joined = attach(&client, &room, &mut want, turn, 0, join).await;
+                }
+                Some(Event::Link(l)) if l.state == LinkState::Lost => {
+                    tracing::warn!(kind = "diag", spec = SPEC, room = %room, "in.server" = %l.server, "in.cause" = ?l.cause, "rec room media given up — entering the room again");
+                    joined = reenter(&client, &room, &mut want, turn, join).await;
                 }
                 Some(Event::Left { room: r }) | Some(Event::Forced { room: r, .. }) | Some(Event::JoinFailed { room: r, .. }) if r == room => {
-                    joined = rejoin(&client, &room, &mut want, turn).await;
+                    joined = attach(&client, &room, &mut want, turn, 1, join).await;
                 }
                 Some(Event::RecordStopped { reason }) => {
                     let dir = raw.as_ref().map(|d| crate::consumer::rel(&env.layout, d)).unwrap_or_default();
@@ -395,9 +404,6 @@ pub async fn run_job(env: Arc<Env>, room: String, run: String, mut want: watch::
             p = media.next() => if p.is_none() { break End::Failed("session media closed".into()) },
         }
     };
-    if let Some(h) = asking {
-        h.abort();
-    }
     if end == End::Gone {
         dispatch(&mut cs, pipe.finish());
         cs.finish("end");
@@ -405,45 +411,6 @@ pub async fn run_job(env: Arc<Env>, room: String, run: String, mut want: watch::
         client.close().await;
     }
     end
-}
-
-async fn join(client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
-    let mut attempt = 0u32;
-    loop {
-        match client.join(room).await {
-            Ok(()) => return true,
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "rec join failed: {e}"),
-        }
-        if wait_or_gone(rung(attempt.max(1)), want, turn).await {
-            return false;
-        }
-        attempt += 1;
-    }
-}
-
-async fn rejoin(client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
-    if wait_or_gone(rung(1), want, turn).await {
-        return false;
-    }
-    join(client, room, want, turn).await
-}
-
-async fn reattach(env: &Env, client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
-    let mut attempt = 0u32;
-    loop {
-        if wait_or_gone(rung(attempt), want, turn).await {
-            return false;
-        }
-        attempt += 1;
-        let Some(t) = session_token(env, room, want, turn).await else { return false };
-        if let Err(e) = client.set_token(t) {
-            tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token not given to the session: {e}");
-        }
-        match client.connect().await {
-            Ok(()) => return join(client, room, want, turn).await,
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "rec room session reconnect failed: {e}"),
-        }
-    }
 }
 
 pub fn recover_run(env: &Env, run: &str, reason: &'static str) {

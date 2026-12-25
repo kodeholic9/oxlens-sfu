@@ -20,7 +20,7 @@ impl LinkAction {
     }
 }
 
-pub const FED: &[&str] = &["iceDisc", "iceBack", "waitOver", "linkEvent", "online", "hbRes", "restartRes", "applyTimeout", "applied", "assocLost", "dcClosed", "reopened", "rebuilt", "negoRes", "mlineEvent", "closeAll", "roomLeft", "repair", "epochChanged", "pubLost", "renego", "tableCarried", "serverIce"];
+pub const FED: &[&str] = &["iceDisc", "iceBack", "waitOver", "linkEvent", "online", "hbRes", "restartRes", "applyTimeout", "applied", "assocLost", "dcClosed", "reopened", "rebuilt", "negoRes", "mlineEvent", "stable", "revive", "closeAll", "roomLeft", "repair", "epochChanged", "pubLost", "renego", "tableCarried", "serverIce"];
 pub const NOT_FED: &[&str] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub fn effect(f: F::Fx) -> Effect {
         F::Fx::app_link_reviving => Effect { event: Some(LinkEvent::Link), action: None, seam: None },
         F::Fx::app_link_rebuilding => Effect { event: Some(LinkEvent::Link), action: None, seam: None },
         F::Fx::app_link_blocked => Effect { event: Some(LinkEvent::Link), action: None, seam: None },
+        F::Fx::app_link_failed => Effect { event: Some(LinkEvent::Link), action: None, seam: None },
         F::Fx::conn_close => Effect { event: None, action: Some(LinkAction::PeerClose), seam: None },
         F::Fx::dc_reopen => Effect { event: None, action: Some(LinkAction::DcReopen), seam: None },
         F::Fx::sdp_restart => Effect { event: None, action: Some(LinkAction::SdpRestart), seam: None },

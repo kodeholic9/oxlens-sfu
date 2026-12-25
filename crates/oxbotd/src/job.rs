@@ -1,13 +1,13 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-ROOM-BOT-ROOM · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · model: claude-opus-5-5
-//! 방 작업 — 방마다 하나가 그 방의 oxpeer 세션과 종류의 방 일의 주인(수명 = `bot` 이 있는 방의 버스 토큰 한 차례) · 방 상세의 `bot` 이 등록된 종류면 든다(없으면 · 모르는 이름이면 들지 않는다) · 신원 `bot-{종류}-{node}-{room}`(방 상세 · BIND 마다 봇 계정으로 `/auth/token`) · `select:true` 로 든다 · 다시 붙기는 같은 세션 손잡이로 사다리 · `room_closed` 면 끝내고 그 차례를 기다린다(스스로 나가는 시한은 없다) · 방 작업마다 진단 하나(명단 · 화자를 넘기고 끝에 닫는 줄) · 방 일의 패닉 · 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림).
+// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 정:IMPL-SES-TOKEN-ISSUE · 연:RULE-ROOM-BOT-ROOM · 연:RULE-SES-BACKOFF-LADDER · 연:RULE-SES-EVICT-OLD · 연:DEV-SES-TOKEN-PROVIDER · 연:DEV-LINK-GIVE-UP · model: claude-opus-5-6
+//! 방 작업 — 방마다 하나가 그 방의 oxpeer 세션과 종류의 방 일의 주인(수명 = `bot` 이 있는 방의 버스 토큰 한 차례) · 방 상세의 `bot` 이 등록된 종류면 든다(없으면 · 모르는 이름이면 들지 않는다) · 신원 `bot-{종류}-{node}-{room}`(방 상세 때 봇 계정으로 `/auth/token` · 세션에는 그 일을 하는 함수를 맡긴다) · `select:true` 로 든다 · 다시 붙기는 녹음 유닛과 같은 것(`oxtapd::job::attach` · 미디어만 포기했으면 `reenter`) · `room_closed` 면 끝내고 그 차례를 기다린다(스스로 나가는 시한은 없다) · 방 작업마다 진단 하나(명단 · 화자를 넘기고 끝에 닫는 줄) · 방 일의 패닉 · 실패는 그 방만(창 안 상한을 넘으면 격리 — 방 토큰이 다시 설 때 풀림).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oxpeer::{Client, Config, Event};
-use oxtapd::job::{Presence, panic_text, park, restart_after, rung, wait_or_gone};
+use oxpeer::{Client, Config, Event, LinkState};
+use oxtapd::job::{Presence, attach, panic_text, park, reenter, restart_after, rung, wait_or_gone};
 use oxtapd::{Hub, Restart};
 use tokio::sync::{mpsc, watch};
 
@@ -44,7 +44,7 @@ pub enum Leave {
     Closed,
     Rejoin,
     Reattach,
-    Token,
+    Reenter,
 }
 
 pub fn on_event(room: &str, e: &Event) -> Leave {
@@ -52,7 +52,7 @@ pub fn on_event(room: &str, e: &Event) -> Leave {
         Event::Forced { room: r, cause } if r == room && cause == "room_closed" => Leave::Closed,
         Event::Forced { room: r, .. } | Event::Left { room: r } | Event::JoinFailed { room: r, .. } if r == room => Leave::Rejoin,
         Event::Closed { .. } => Leave::Reattach,
-        Event::TokenRequired => Leave::Token,
+        Event::Link(l) if l.state == LinkState::Lost => Leave::Reenter,
         _ => Leave::Stay,
     }
 }
@@ -61,18 +61,20 @@ pub fn bot_of(detail: &oxsig::msg::GetRoomRes) -> Option<String> {
     detail.bot.clone().filter(|k| !k.is_empty())
 }
 
-async fn session_token(env: &Env, kind: &str, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<String> {
-    let mut attempt = 0u32;
-    loop {
-        match crate::room_token(&env.hub, &env.account, &crate::bot_room_user(kind, &env.node, room)).await {
-            Ok(t) => return Some(t),
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}"),
+fn session_config(env: &Env, kind: &str, room: &str) -> Config {
+    let (hub, account, user, room) = (env.hub.clone(), env.account.clone(), crate::bot_room_user(kind, &env.node, room), room.to_string());
+    let mut cfg = Config::new(&env.hub_base, move || {
+        let (hub, account, user, room) = (hub.clone(), account.clone(), user.clone(), room.clone());
+        async move {
+            let r = crate::room_token(&hub, &account, &user).await;
+            if let Err(e) = &r {
+                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room token not issued by the local gateway — {e}");
+            }
+            r.map(Some)
         }
-        if wait_or_gone(rung(attempt.max(1)), want, turn).await {
-            return None;
-        }
-        attempt += 1;
-    }
+    });
+    cfg.tls_pin_pem.clone_from(&env.ca);
+    cfg
 }
 
 async fn room_kind(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> Option<Option<String>> {
@@ -98,38 +100,6 @@ async fn room_kind(env: &Env, room: &str, want: &mut watch::Receiver<Presence>, 
     }
 }
 
-async fn join(client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
-    let mut attempt = 0u32;
-    loop {
-        match client.join_speaking(room).await {
-            Ok(()) => return true,
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "bot join failed: {e}"),
-        }
-        if wait_or_gone(rung(attempt.max(1)), want, turn).await {
-            return false;
-        }
-        attempt += 1;
-    }
-}
-
-async fn reattach(env: &Env, kind: &str, client: &Client, room: &str, want: &mut watch::Receiver<Presence>, turn: u64) -> bool {
-    let mut attempt = 0u32;
-    loop {
-        if wait_or_gone(rung(attempt), want, turn).await {
-            return false;
-        }
-        attempt += 1;
-        let Some(t) = session_token(env, kind, room, want, turn).await else { return false };
-        if let Err(e) = client.set_token(t) {
-            tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token not given to the session: {e}");
-        }
-        match client.connect().await {
-            Ok(()) => return join(client, room, want, turn).await,
-            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, "bot room session reconnect failed: {e}"),
-        }
-    }
-}
-
 pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Presence>, turn: u64) -> End {
     let Some(asked) = room_kind(&env, &room, &mut want, turn).await else { return End::Gone };
     let Some(kind_name) = asked else { return End::NotBot };
@@ -137,27 +107,12 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
         tracing::warn!(kind = "diag", spec = SPEC, room = %room, bot_kind = %kind_name, "bot kind not registered in this unit — the room is not joined");
         return End::NotBot;
     };
-    let Some(token) = session_token(&env, &kind_name, &room, &mut want, turn).await else { return End::Gone };
-    let mut cfg = Config::new(&env.hub_base, &token);
-    cfg.tls_pin_pem.clone_from(&env.ca);
-    let mut attempt = 0u32;
-    let (client, mut events, media, frames) = loop {
-        match Client::open(cfg.clone()).await {
-            Ok(x) => break x,
-            Err(e) => {
-                tracing::warn!(kind = "diag", spec = SPEC, room = %room, "bot room session not opened: {e}");
-                if wait_or_gone(rung(attempt.max(1)), &mut want, turn).await {
-                    return End::Gone;
-                }
-                attempt += 1;
-                match session_token(&env, &kind_name, &room, &mut want, turn).await {
-                    Some(t) => cfg.token = t,
-                    None => return End::Gone,
-                }
-            }
-        }
+    let (client, mut events, media, frames) = match Client::create(session_config(&env, &kind_name, &room)) {
+        Ok(x) => x,
+        Err(e) => return End::Failed(format!("bot room session: {e}")),
     };
-    if !join(&client, &room, &mut want, turn).await {
+    let join = || client.join_speaking(&room);
+    if !attach(&client, &room, &mut want, turn, 0, join).await {
         client.close().await;
         return End::Gone;
     }
@@ -178,8 +133,6 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<crate::Command>();
     env.rooms.open(&room, kind.clone(), cmd_tx.clone());
     let mut task = tokio::spawn(kind.run(RoomSession { room: room.clone(), me, client: client.clone(), events: rx, media, frames, commands: cmd_rx, diag: diag.clone() }));
-    let (fresh_tx, mut fresh_rx) = mpsc::unbounded_channel::<String>();
-    let mut asking: Option<tokio::task::JoinHandle<()>> = None;
     let end = loop {
         tokio::select! {
             r = want.changed() => if r.is_err() || !want.borrow().live(turn) { break End::Gone },
@@ -191,12 +144,6 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
                     Err(e) => End::Failed(e.to_string()),
                 },
             },
-            Some(t) = fresh_rx.recv() => {
-                asking = None;
-                if let Err(e) = client.set_token(t) {
-                    tracing::warn!(kind = "diag", spec = SPEC, room = %room, "room session token not given to the session: {e}");
-                }
-            }
             e = events.next() => {
                 let Some(e) = e else { break End::Failed("session events closed".into()) };
                 match on_event(&room, &e) {
@@ -205,24 +152,20 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
                         break End::Closed;
                     }
                     Leave::Rejoin => {
-                        if wait_or_gone(rung(1), &mut want, turn).await || !join(&client, &room, &mut want, turn).await {
+                        if !attach(&client, &room, &mut want, turn, 1, join).await {
                             break End::Gone;
                         }
                     }
                     Leave::Reattach => {
                         tracing::warn!(kind = "diag", spec = SPEC, room = %room, "bot room session closed — reattaching");
-                        if !reattach(&env, &kind_name, &client, &room, &mut want, turn).await {
+                        if !attach(&client, &room, &mut want, turn, 0, join).await {
                             break End::Gone;
                         }
                     }
-                    Leave::Token => {
-                        if asking.is_none() {
-                            let (env2, room2, kind2, mut want2, ftx) = (env.clone(), room.clone(), kind_name.clone(), want.clone(), fresh_tx.clone());
-                            asking = Some(tokio::spawn(async move {
-                                if let Some(t) = session_token(&env2, &kind2, &room2, &mut want2, turn).await {
-                                    let _ = ftx.send(t);
-                                }
-                            }));
+                    Leave::Reenter => {
+                        tracing::warn!(kind = "diag", spec = SPEC, room = %room, "bot room media given up — entering the room again");
+                        if !reenter(&client, &room, &mut want, turn, join).await {
+                            break End::Gone;
                         }
                     }
                     Leave::Stay => {}
@@ -242,9 +185,6 @@ pub async fn run_job(env: Arc<Env>, room: String, mut want: watch::Receiver<Pres
     };
     env.rooms.close(&room, &cmd_tx);
     drop(cmd_tx);
-    if let Some(h) = asking {
-        h.abort();
-    }
     drop(tx);
     if !task.is_finished() && tokio::time::timeout(KIND_STOP_GRACE, &mut task).await.is_err() {
         task.abort();

@@ -1,8 +1,26 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/link/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 f18d347fd3827a94 · 영역 LINK 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 89a445a4dbfa3691 · 영역 LINK 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Conn {
+    DISCONNECTED,
+    CONNECTING,
+    ACTIVE,
+    RESUMING,
+}
+impl Conn {
+    pub const ALL: &'static [Conn] = &[Conn::DISCONNECTED, Conn::CONNECTING, Conn::ACTIVE, Conn::RESUMING];
+    pub fn as_str(self) -> &'static str {
+        match self { Conn::DISCONNECTED => "DISCONNECTED", Conn::CONNECTING => "CONNECTING", Conn::ACTIVE => "ACTIVE", Conn::RESUMING => "RESUMING", }
+    }
+    pub fn parse(s: &str) -> Option<Conn> {
+        match s { "DISCONNECTED" => Some(Conn::DISCONNECTED), "CONNECTING" => Some(Conn::CONNECTING), "ACTIVE" => Some(Conn::ACTIVE), "RESUMING" => Some(Conn::RESUMING), _ => None }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -32,14 +50,15 @@ pub enum LinkSt {
     REOPEN,
     REBUILD,
     NONE,
+    LOST,
 }
 impl LinkSt {
-    pub const ALL: &'static [LinkSt] = &[LinkSt::OK, LinkSt::WAIT, LinkSt::CHECK, LinkSt::RESTART, LinkSt::APPLY, LinkSt::REOPEN, LinkSt::REBUILD, LinkSt::NONE];
+    pub const ALL: &'static [LinkSt] = &[LinkSt::OK, LinkSt::WAIT, LinkSt::CHECK, LinkSt::RESTART, LinkSt::APPLY, LinkSt::REOPEN, LinkSt::REBUILD, LinkSt::NONE, LinkSt::LOST];
     pub fn as_str(self) -> &'static str {
-        match self { LinkSt::OK => "OK", LinkSt::WAIT => "WAIT", LinkSt::CHECK => "CHECK", LinkSt::RESTART => "RESTART", LinkSt::APPLY => "APPLY", LinkSt::REOPEN => "REOPEN", LinkSt::REBUILD => "REBUILD", LinkSt::NONE => "NONE", }
+        match self { LinkSt::OK => "OK", LinkSt::WAIT => "WAIT", LinkSt::CHECK => "CHECK", LinkSt::RESTART => "RESTART", LinkSt::APPLY => "APPLY", LinkSt::REOPEN => "REOPEN", LinkSt::REBUILD => "REBUILD", LinkSt::NONE => "NONE", LinkSt::LOST => "LOST", }
     }
     pub fn parse(s: &str) -> Option<LinkSt> {
-        match s { "OK" => Some(LinkSt::OK), "WAIT" => Some(LinkSt::WAIT), "CHECK" => Some(LinkSt::CHECK), "RESTART" => Some(LinkSt::RESTART), "APPLY" => Some(LinkSt::APPLY), "REOPEN" => Some(LinkSt::REOPEN), "REBUILD" => Some(LinkSt::REBUILD), "NONE" => Some(LinkSt::NONE), _ => None }
+        match s { "OK" => Some(LinkSt::OK), "WAIT" => Some(LinkSt::WAIT), "CHECK" => Some(LinkSt::CHECK), "RESTART" => Some(LinkSt::RESTART), "APPLY" => Some(LinkSt::APPLY), "REOPEN" => Some(LinkSt::REOPEN), "REBUILD" => Some(LinkSt::REBUILD), "NONE" => Some(LinkSt::NONE), "LOST" => Some(LinkSt::LOST), _ => None }
     }
 }
 
@@ -70,14 +89,15 @@ pub enum RebuildCause {
     DC_EXHAUST,
     EPOCH,
     PUB_LOST,
+    REVIVE,
 }
 impl RebuildCause {
-    pub const ALL: &'static [RebuildCause] = &[RebuildCause::NONE, RebuildCause::RESTART_3XXX, RebuildCause::ASSOC, RebuildCause::DC_EXHAUST, RebuildCause::EPOCH, RebuildCause::PUB_LOST];
+    pub const ALL: &'static [RebuildCause] = &[RebuildCause::NONE, RebuildCause::RESTART_3XXX, RebuildCause::ASSOC, RebuildCause::DC_EXHAUST, RebuildCause::EPOCH, RebuildCause::PUB_LOST, RebuildCause::REVIVE];
     pub fn as_str(self) -> &'static str {
-        match self { RebuildCause::NONE => "NONE", RebuildCause::RESTART_3XXX => "RESTART_3XXX", RebuildCause::ASSOC => "ASSOC", RebuildCause::DC_EXHAUST => "DC_EXHAUST", RebuildCause::EPOCH => "EPOCH", RebuildCause::PUB_LOST => "PUB_LOST", }
+        match self { RebuildCause::NONE => "NONE", RebuildCause::RESTART_3XXX => "RESTART_3XXX", RebuildCause::ASSOC => "ASSOC", RebuildCause::DC_EXHAUST => "DC_EXHAUST", RebuildCause::EPOCH => "EPOCH", RebuildCause::PUB_LOST => "PUB_LOST", RebuildCause::REVIVE => "REVIVE", }
     }
     pub fn parse(s: &str) -> Option<RebuildCause> {
-        match s { "NONE" => Some(RebuildCause::NONE), "RESTART_3XXX" => Some(RebuildCause::RESTART_3XXX), "ASSOC" => Some(RebuildCause::ASSOC), "DC_EXHAUST" => Some(RebuildCause::DC_EXHAUST), "EPOCH" => Some(RebuildCause::EPOCH), "PUB_LOST" => Some(RebuildCause::PUB_LOST), _ => None }
+        match s { "NONE" => Some(RebuildCause::NONE), "RESTART_3XXX" => Some(RebuildCause::RESTART_3XXX), "ASSOC" => Some(RebuildCause::ASSOC), "DC_EXHAUST" => Some(RebuildCause::DC_EXHAUST), "EPOCH" => Some(RebuildCause::EPOCH), "PUB_LOST" => Some(RebuildCause::PUB_LOST), "REVIVE" => Some(RebuildCause::REVIVE), _ => None }
     }
 }
 
@@ -120,6 +140,7 @@ impl RoomSt {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fx {
     #[cfg_attr(feature = "serde", serde(rename = "app.link_blocked"))] app_link_blocked,
+    #[cfg_attr(feature = "serde", serde(rename = "app.link_failed"))] app_link_failed,
     #[cfg_attr(feature = "serde", serde(rename = "app.link_ok"))] app_link_ok,
     #[cfg_attr(feature = "serde", serde(rename = "app.link_rebuilding"))] app_link_rebuilding,
     #[cfg_attr(feature = "serde", serde(rename = "app.link_reviving"))] app_link_reviving,
@@ -129,12 +150,12 @@ pub enum Fx {
     #[cfg_attr(feature = "serde", serde(rename = "sdp.restart"))] sdp_restart,
 }
 impl Fx {
-    pub const ALL: &'static [Fx] = &[Fx::app_link_blocked, Fx::app_link_ok, Fx::app_link_rebuilding, Fx::app_link_reviving, Fx::app_link_shaky, Fx::conn_close, Fx::dc_reopen, Fx::sdp_restart];
+    pub const ALL: &'static [Fx] = &[Fx::app_link_blocked, Fx::app_link_failed, Fx::app_link_ok, Fx::app_link_rebuilding, Fx::app_link_reviving, Fx::app_link_shaky, Fx::conn_close, Fx::dc_reopen, Fx::sdp_restart];
     pub fn as_str(self) -> &'static str {
-        match self { Fx::app_link_blocked => "app.link_blocked", Fx::app_link_ok => "app.link_ok", Fx::app_link_rebuilding => "app.link_rebuilding", Fx::app_link_reviving => "app.link_reviving", Fx::app_link_shaky => "app.link_shaky", Fx::conn_close => "conn.close", Fx::dc_reopen => "dc.reopen", Fx::sdp_restart => "sdp.restart", }
+        match self { Fx::app_link_blocked => "app.link_blocked", Fx::app_link_failed => "app.link_failed", Fx::app_link_ok => "app.link_ok", Fx::app_link_rebuilding => "app.link_rebuilding", Fx::app_link_reviving => "app.link_reviving", Fx::app_link_shaky => "app.link_shaky", Fx::conn_close => "conn.close", Fx::dc_reopen => "dc.reopen", Fx::sdp_restart => "sdp.restart", }
     }
     pub fn parse(s: &str) -> Option<Fx> {
-        match s { "app.link_blocked" => Some(Fx::app_link_blocked), "app.link_ok" => Some(Fx::app_link_ok), "app.link_rebuilding" => Some(Fx::app_link_rebuilding), "app.link_reviving" => Some(Fx::app_link_reviving), "app.link_shaky" => Some(Fx::app_link_shaky), "conn.close" => Some(Fx::conn_close), "dc.reopen" => Some(Fx::dc_reopen), "sdp.restart" => Some(Fx::sdp_restart), _ => None }
+        match s { "app.link_blocked" => Some(Fx::app_link_blocked), "app.link_failed" => Some(Fx::app_link_failed), "app.link_ok" => Some(Fx::app_link_ok), "app.link_rebuilding" => Some(Fx::app_link_rebuilding), "app.link_reviving" => Some(Fx::app_link_reviving), "app.link_shaky" => Some(Fx::app_link_shaky), "conn.close" => Some(Fx::conn_close), "dc.reopen" => Some(Fx::dc_reopen), "sdp.restart" => Some(Fx::sdp_restart), _ => None }
     }
 }
 
@@ -145,6 +166,7 @@ pub enum SeamFx {
     #[cfg_attr(feature = "serde", serde(rename = "floor.dc_up"))] floor_dc_up,
     #[cfg_attr(feature = "serde", serde(rename = "floor.down_server"))] floor_down_server,
     #[cfg_attr(feature = "serde", serde(rename = "pub.drop_server"))] pub_drop_server,
+    #[cfg_attr(feature = "serde", serde(rename = "pub.link_lost"))] pub_link_lost,
     #[cfg_attr(feature = "serde", serde(rename = "pub.nego_fail"))] pub_nego_fail,
     #[cfg_attr(feature = "serde", serde(rename = "pub.nego_ok"))] pub_nego_ok,
     #[cfg_attr(feature = "serde", serde(rename = "pub.reregister_server"))] pub_reregister_server,
@@ -156,12 +178,12 @@ pub enum SeamFx {
     #[cfg_attr(feature = "serde", serde(rename = "sub.table_rebound"))] sub_table_rebound,
 }
 impl SeamFx {
-    pub const ALL: &'static [SeamFx] = &[SeamFx::floor_dc_down, SeamFx::floor_dc_up, SeamFx::floor_down_server, SeamFx::pub_drop_server, SeamFx::pub_nego_fail, SeamFx::pub_nego_ok, SeamFx::pub_reregister_server, SeamFx::rooms_rejoin_server, SeamFx::store_drop_server, SeamFx::sub_nego_fail, SeamFx::sub_nego_ok, SeamFx::sub_table_changed, SeamFx::sub_table_rebound];
+    pub const ALL: &'static [SeamFx] = &[SeamFx::floor_dc_down, SeamFx::floor_dc_up, SeamFx::floor_down_server, SeamFx::pub_drop_server, SeamFx::pub_link_lost, SeamFx::pub_nego_fail, SeamFx::pub_nego_ok, SeamFx::pub_reregister_server, SeamFx::rooms_rejoin_server, SeamFx::store_drop_server, SeamFx::sub_nego_fail, SeamFx::sub_nego_ok, SeamFx::sub_table_changed, SeamFx::sub_table_rebound];
     pub fn as_str(self) -> &'static str {
-        match self { SeamFx::floor_dc_down => "floor.dc_down", SeamFx::floor_dc_up => "floor.dc_up", SeamFx::floor_down_server => "floor.down_server", SeamFx::pub_drop_server => "pub.drop_server", SeamFx::pub_nego_fail => "pub.nego_fail", SeamFx::pub_nego_ok => "pub.nego_ok", SeamFx::pub_reregister_server => "pub.reregister_server", SeamFx::rooms_rejoin_server => "rooms.rejoin_server", SeamFx::store_drop_server => "store.drop_server", SeamFx::sub_nego_fail => "sub.nego_fail", SeamFx::sub_nego_ok => "sub.nego_ok", SeamFx::sub_table_changed => "sub.table_changed", SeamFx::sub_table_rebound => "sub.table_rebound", }
+        match self { SeamFx::floor_dc_down => "floor.dc_down", SeamFx::floor_dc_up => "floor.dc_up", SeamFx::floor_down_server => "floor.down_server", SeamFx::pub_drop_server => "pub.drop_server", SeamFx::pub_link_lost => "pub.link_lost", SeamFx::pub_nego_fail => "pub.nego_fail", SeamFx::pub_nego_ok => "pub.nego_ok", SeamFx::pub_reregister_server => "pub.reregister_server", SeamFx::rooms_rejoin_server => "rooms.rejoin_server", SeamFx::store_drop_server => "store.drop_server", SeamFx::sub_nego_fail => "sub.nego_fail", SeamFx::sub_nego_ok => "sub.nego_ok", SeamFx::sub_table_changed => "sub.table_changed", SeamFx::sub_table_rebound => "sub.table_rebound", }
     }
     pub fn parse(s: &str) -> Option<SeamFx> {
-        match s { "floor.dc_down" => Some(SeamFx::floor_dc_down), "floor.dc_up" => Some(SeamFx::floor_dc_up), "floor.down_server" => Some(SeamFx::floor_down_server), "pub.drop_server" => Some(SeamFx::pub_drop_server), "pub.nego_fail" => Some(SeamFx::pub_nego_fail), "pub.nego_ok" => Some(SeamFx::pub_nego_ok), "pub.reregister_server" => Some(SeamFx::pub_reregister_server), "rooms.rejoin_server" => Some(SeamFx::rooms_rejoin_server), "store.drop_server" => Some(SeamFx::store_drop_server), "sub.nego_fail" => Some(SeamFx::sub_nego_fail), "sub.nego_ok" => Some(SeamFx::sub_nego_ok), "sub.table_changed" => Some(SeamFx::sub_table_changed), "sub.table_rebound" => Some(SeamFx::sub_table_rebound), _ => None }
+        match s { "floor.dc_down" => Some(SeamFx::floor_dc_down), "floor.dc_up" => Some(SeamFx::floor_dc_up), "floor.down_server" => Some(SeamFx::floor_down_server), "pub.drop_server" => Some(SeamFx::pub_drop_server), "pub.link_lost" => Some(SeamFx::pub_link_lost), "pub.nego_fail" => Some(SeamFx::pub_nego_fail), "pub.nego_ok" => Some(SeamFx::pub_nego_ok), "pub.reregister_server" => Some(SeamFx::pub_reregister_server), "rooms.rejoin_server" => Some(SeamFx::rooms_rejoin_server), "store.drop_server" => Some(SeamFx::store_drop_server), "sub.nego_fail" => Some(SeamFx::sub_nego_fail), "sub.nego_ok" => Some(SeamFx::sub_nego_ok), "sub.table_changed" => Some(SeamFx::sub_table_changed), "sub.table_rebound" => Some(SeamFx::sub_table_rebound), _ => None }
     }
 }
 
@@ -240,13 +262,14 @@ pub struct St {
     pub dirty: bool,
     #[cfg_attr(feature = "serde", serde(rename = "everUp"))]
     pub ever_up: bool,
+    pub tries: i64,
     pub cause: RebuildCause,
     pub mid: Rec<i64>,
     pub rows: i64,
     pub arev: i64,
 }
 pub fn initial() -> St {
-    St { ls: LinkSt::OK, ice: Ice::OK, assoc: true, dc: true, r#gen: 1, pgen: 0, req: 0, rid: 0, sync: true, nego: false, dirty: false, ever_up: true, cause: RebuildCause::NONE, mid: rec(&[("A", 0), ("B", 0), ("Sa", 1), ("Sb", 2)]), rows: 2, arev: 0 }
+    St { ls: LinkSt::OK, ice: Ice::OK, assoc: true, dc: true, r#gen: 1, pgen: 0, req: 0, rid: 0, sync: true, nego: false, dirty: false, ever_up: true, tries: 0, cause: RebuildCause::NONE, mid: rec(&[("A", 0), ("B", 0), ("Sa", 1), ("Sb", 2)]), rows: 2, arev: 0 }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -298,15 +321,16 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_dc_down, "FLR", &["CDcDown"]), (SeamFx::floor_dc_up, "FLR", &["CDcUp"]), (SeamFx::floor_down_server, "FLR", &["CDown"]), (SeamFx::pub_drop_server, "PUB", &["CDropServer"]), (SeamFx::pub_nego_fail, "PUB", &["CNego"]), (SeamFx::pub_nego_ok, "PUB", &["CNego"]), (SeamFx::pub_reregister_server, "PUB", &["CReregister"]), (SeamFx::rooms_rejoin_server, "ROOM", &["CRejoin"]), (SeamFx::store_drop_server, "ROOM", &["CDownAll"]), (SeamFx::sub_nego_fail, "SUB", &["CNegoFail"]), (SeamFx::sub_nego_ok, "SUB", &["CNegoOk"]), (SeamFx::sub_table_changed, "SUB", &["CTableChanged"]), (SeamFx::sub_table_rebound, "SUB", &["CTableRebound"])];
-pub const REACTS: &[(&str, &[&str])] = &[("server_ice", &["ROOM:link.server_ice"]), ("close_all", &["SES:media.close_all"]), ("room_left", &["ROOM:link.room_left"]), ("repair", &["SES:media.repair"]), ("epoch_changed", &["ROOM:link.epoch_changed"]), ("pub_lost", &["PUB:link.pub_lost"]), ("renego", &["ROOM:sdp.rebuild", "PUB:sdp.rebuild", "SUB:sdp.rebuild"]), ("table_carried", &["ROOM:link.table"])];
-pub const READS: &[(&str, &[&str])] = &[("ice_disc.leaving", &["ROOM.rs"]), ("wait_over.leaving", &["ROOM.rs"]), ("assoc_lost.leaving", &["ROOM.rs"]), ("dc_closed.leaving", &["ROOM.rs"])];
+pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_dc_down, "FLR", &["CDcDown"]), (SeamFx::floor_dc_up, "FLR", &["CDcUp"]), (SeamFx::floor_down_server, "FLR", &["CDown"]), (SeamFx::pub_drop_server, "PUB", &["CDropServer"]), (SeamFx::pub_link_lost, "PUB", &["CLinkLost"]), (SeamFx::pub_nego_fail, "PUB", &["CNego"]), (SeamFx::pub_nego_ok, "PUB", &["CNego"]), (SeamFx::pub_reregister_server, "PUB", &["CReregister"]), (SeamFx::rooms_rejoin_server, "ROOM", &["CRejoin"]), (SeamFx::store_drop_server, "ROOM", &["CDownAll"]), (SeamFx::sub_nego_fail, "SUB", &["CNegoFail"]), (SeamFx::sub_nego_ok, "SUB", &["CNegoOk"]), (SeamFx::sub_table_changed, "SUB", &["CTableChanged"]), (SeamFx::sub_table_rebound, "SUB", &["CTableRebound"])];
+pub const REACTS: &[(&str, &[&str])] = &[("server_ice", &["ROOM:link.server_ice"]), ("close_all", &["SES:media.close_all"]), ("room_left", &["ROOM:link.room_left"]), ("repair", &["SES:media.repair"]), ("revive", &["ROOM:link.revive"]), ("epoch_changed", &["ROOM:link.epoch_changed"]), ("pub_lost", &["PUB:link.pub_lost"]), ("renego", &["ROOM:sdp.rebuild", "PUB:sdp.rebuild", "SUB:sdp.rebuild"]), ("table_carried", &["ROOM:link.table"])];
+pub const READS: &[(&str, &[&str])] = &[("ice_disc.leaving", &["ROOM.rs"]), ("wait_over.leaving", &["ROOM.rs"]), ("assoc_lost.leaving", &["ROOM.rs"]), ("dc_closed.leaving", &["ROOM.rs"]), ("close_all.over", &["SES.cs"])];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
     match t {}
 }
 #[allow(non_upper_case_globals)]
 pub mod counts {
+    pub const CRecover: i64 = 10;
 }
 
 fn done(prev: &St, s: St, label: &'static str, out: Vec<Tx>, fx: Vec<Fx>, seams: Vec<Seam>, mut start: Vec<TimerName>) -> Step {
@@ -378,8 +402,11 @@ pub fn online(s: &St) -> Step {
 }
 
 pub fn hb_res(s: &St, m: &HbResMsg) -> Step {
+    if s.ls == LinkSt::CHECK && s.tries >= counts::CRecover {
+        return done(s, St { ls: LinkSt::LOST, cause: RebuildCause::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.CHECK.exhaust", vec![], vec![Fx::conn_close, Fx::app_link_failed], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_link_lost, to: "PUB", at: "sameServer" }], vec![]);
+    }
     if s.ls == LinkSt::CHECK {
-        return done(s, St { ls: LinkSt::RESTART, rid: s.rid + 1, req: s.rid + 1, ..s.clone() }, "LINK.C.CHECK.ws_alive", vec![Tx::IceRestart], vec![Fx::app_link_reviving], vec![], vec![]);
+        return done(s, St { ls: LinkSt::RESTART, tries: s.tries + 1, rid: s.rid + 1, req: s.rid + 1, ..s.clone() }, "LINK.C.CHECK.ws_alive", vec![Tx::IceRestart], vec![Fx::app_link_reviving], vec![], vec![]);
     }
     done(s, s.clone(), "LINK.C.any.hb_res", vec![], vec![], vec![], vec![])
 }
@@ -424,10 +451,16 @@ pub fn assoc_lost(s: &St, leaving: bool) -> Step {
     if leaving && s.ls != LinkSt::REBUILD {
         return done(s, s.clone(), "LINK.C.any.assoc_lost_leaving", vec![], vec![], vec![], vec![]);
     }
+    if s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.LOST.assoc_lost", vec![], vec![], vec![], vec![]);
+    }
     if s.ls == LinkSt::REBUILD {
         return done(s, St { assoc: false, dc: false, ..s.clone() }, "LINK.C.REBUILD.assoc_lost_absorbed", vec![], vec![], vec![], vec![]);
     }
-    done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::ASSOC, assoc: false, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.assoc_lost", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![])
+    if s.tries >= counts::CRecover {
+        return done(s, St { ls: LinkSt::LOST, cause: RebuildCause::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, assoc: false, ..s.clone() }, "LINK.C.any.assoc_exhaust", vec![], vec![Fx::conn_close, Fx::app_link_failed], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_link_lost, to: "PUB", at: "sameServer" }], vec![]);
+    }
+    done(s, St { ls: LinkSt::REBUILD, tries: s.tries + 1, cause: RebuildCause::ASSOC, assoc: false, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.assoc_lost", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![])
 }
 
 pub fn dc_closed(s: &St, leaving: bool) -> Step {
@@ -450,7 +483,10 @@ pub fn reopened(s: &St, r: Reopen) -> Option<Step> {
     if r == Reopen::fail {
         return Some(done(s, s.clone(), "LINK.C.REOPEN.reopen_retry", vec![], vec![Fx::dc_reopen], vec![], vec![]));
     }
-    Some(done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::DC_EXHAUST, ..s.clone() }, "LINK.C.REOPEN.reopen_exhaust", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![]))
+    if s.tries >= counts::CRecover {
+        return Some(done(s, St { ls: LinkSt::LOST, cause: RebuildCause::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.REOPEN.reopen_give_up", vec![], vec![Fx::conn_close, Fx::app_link_failed], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_link_lost, to: "PUB", at: "sameServer" }], vec![]));
+    }
+    Some(done(s, St { ls: LinkSt::REBUILD, tries: s.tries + 1, cause: RebuildCause::DC_EXHAUST, ..s.clone() }, "LINK.C.REOPEN.reopen_exhaust", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![]))
 }
 
 pub fn rebuilt(s: &St, g: i64, stood: bool) -> Option<Step> {
@@ -473,23 +509,38 @@ pub fn server_ice(s: &St, fresh: bool, g: i64) -> Step {
     if s.ls == LinkSt::NONE {
         return done(s, s.clone(), "LINK.C.NONE.server_ice_closed", vec![], vec![], vec![], vec![]);
     }
-    done(s, St { ls: LinkSt::OK, ice: Ice::OK, assoc: true, dc: true, r#gen: g, pgen: 0, req: 0, sync: true, cause: RebuildCause::NONE, nego: false, dirty: false, ever_up: true, ..s.clone() }, "LINK.C.any.peer_replaced", vec![], vec![Fx::app_link_ok], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }, Seam { fx: SeamFx::floor_dc_up, to: "FLR", at: "sameServer" }], vec![])
+    if s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.LOST.server_ice_lost", vec![], vec![], vec![], vec![]);
+    }
+    done(s, St { ls: LinkSt::OK, ice: Ice::OK, assoc: true, dc: true, r#gen: g, tries: 0, pgen: 0, req: 0, sync: true, cause: RebuildCause::NONE, nego: false, dirty: false, ever_up: true, ..s.clone() }, "LINK.C.any.peer_replaced", vec![], vec![Fx::app_link_ok], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }, Seam { fx: SeamFx::floor_dc_up, to: "FLR", at: "sameServer" }], vec![])
 }
 
-pub fn close_all(s: &St) -> Step {
-    done(s, St { ls: LinkSt::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.close_all", vec![], vec![Fx::conn_close], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![])
+pub fn close_all(s: &St, over: bool) -> Step {
+    if s.ls == LinkSt::LOST && !over {
+        return done(s, s.clone(), "LINK.C.LOST.close_all_lost", vec![], vec![], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![]);
+    }
+    done(s, St { ls: LinkSt::NONE, tries: 0, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.close_all", vec![], vec![Fx::conn_close], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![])
 }
 
 pub fn room_left(s: &St, last: bool) -> Step {
     if last {
-        return done(s, St { ls: LinkSt::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.last_room_left", vec![], vec![Fx::conn_close], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![]);
+        return done(s, St { ls: LinkSt::NONE, tries: 0, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.last_room_left", vec![], vec![Fx::conn_close], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![]);
     }
     done(s, s.clone(), "LINK.C.any.room_left", vec![], vec![], vec![], vec![])
 }
 
 pub fn repair(s: &St) -> Step {
+    if s.ls == LinkSt::NONE || s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.any.repair_closed", vec![], vec![], vec![], vec![]);
+    }
+    if s.ls == LinkSt::REBUILD {
+        return done(s, s.clone(), "LINK.C.REBUILD.repair_absorbed", vec![], vec![], vec![], vec![]);
+    }
+    if !s.assoc && s.tries >= counts::CRecover {
+        return done(s, St { ls: LinkSt::LOST, cause: RebuildCause::NONE, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.repair_give_up", vec![], vec![Fx::conn_close, Fx::app_link_failed], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::pub_link_lost, to: "PUB", at: "sameServer" }], vec![]);
+    }
     if !s.assoc {
-        return done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::ASSOC, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.repair_rebuild", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![]);
+        return done(s, St { ls: LinkSt::REBUILD, tries: s.tries + 1, cause: RebuildCause::ASSOC, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.repair_rebuild", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![]);
     }
     if s.ice != Ice::OK {
         return done(s, St { ls: LinkSt::RESTART, rid: s.rid + 1, req: s.rid + 1, ..s.clone() }, "LINK.C.any.repair_restart", vec![Tx::IceRestart], vec![Fx::app_link_reviving], vec![], vec![]);
@@ -500,9 +551,26 @@ pub fn repair(s: &St) -> Step {
     done(s, s.clone(), "LINK.C.any.repair_ok", vec![], vec![], vec![], vec![])
 }
 
+pub fn stable(s: &St) -> Option<Step> {
+    if !(s.ls == LinkSt::OK && s.tries > 0) {
+        return None;
+    }
+    Some(done(s, St { tries: 0, ..s.clone() }, "LINK.C.OK.stable", vec![], vec![], vec![], vec![]))
+}
+
+pub fn revive(s: &St) -> Step {
+    if s.ls == LinkSt::LOST {
+        return done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::REVIVE, tries: 0, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.LOST.revive", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![]);
+    }
+    done(s, s.clone(), "LINK.C.any.revive_other", vec![], vec![], vec![], vec![])
+}
+
 pub fn epoch_changed(s: &St) -> Step {
     if s.ls == LinkSt::REBUILD {
         return done(s, s.clone(), "LINK.C.REBUILD.epoch_absorbed", vec![], vec![], vec![], vec![]);
+    }
+    if s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.LOST.epoch_rejoin", vec![], vec![], vec![Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![]);
     }
     done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::EPOCH, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.epoch_rebuild", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![])
 }
@@ -511,10 +579,16 @@ pub fn pub_lost(s: &St) -> Step {
     if s.ls == LinkSt::REBUILD {
         return done(s, s.clone(), "LINK.C.REBUILD.publost_absorbed", vec![], vec![], vec![], vec![]);
     }
+    if s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.LOST.publost_lost", vec![], vec![], vec![Seam { fx: SeamFx::pub_drop_server, to: "PUB", at: "sameServer" }], vec![]);
+    }
     done(s, St { ls: LinkSt::REBUILD, cause: RebuildCause::PUB_LOST, dc: false, sync: false, pgen: 0, req: 0, ..s.clone() }, "LINK.C.any.publost_rebuild", vec![], vec![Fx::conn_close, Fx::app_link_rebuilding], vec![Seam { fx: SeamFx::floor_dc_down, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::floor_down_server, to: "FLR", at: "sameServer" }, Seam { fx: SeamFx::store_drop_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::rooms_rejoin_server, to: "ROOM", at: "sameServer" }, Seam { fx: SeamFx::pub_reregister_server, to: "PUB", at: "sameServer" }], vec![])
 }
 
 pub fn renego(s: &St) -> Step {
+    if s.ls == LinkSt::LOST {
+        return done(s, s.clone(), "LINK.C.LOST.renego_closed", vec![], vec![], vec![], vec![]);
+    }
     if s.ls == LinkSt::NONE {
         return done(s, s.clone(), "LINK.C.NONE.renego_closed", vec![], vec![], vec![], vec![]);
     }
@@ -583,9 +657,11 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
         "reopened" => reopened(s, arg::<Reopen>(a, 0)?),
         "rebuilt" => rebuilt(s, arg::<i64>(a, 0)?, arg::<bool>(a, 1)?),
         "serverIce" => Some(server_ice(s, arg::<bool>(a, 0)?, arg::<i64>(a, 1)?)),
-        "closeAll" => Some(close_all(s)),
+        "closeAll" => Some(close_all(s, arg::<bool>(a, 0)?)),
         "roomLeft" => Some(room_left(s, arg::<bool>(a, 0)?)),
         "repair" => Some(repair(s)),
+        "stable" => stable(s),
+        "revive" => Some(revive(s)),
         "epochChanged" => Some(epoch_changed(s)),
         "pubLost" => Some(pub_lost(s)),
         "renego" => Some(renego(s)),

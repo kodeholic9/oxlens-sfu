@@ -2,6 +2,7 @@
 // spec: v1.14 · 연:RULE-SES-RES-BIND-RES · 연:DEV-SES-RESUMING-BIND-FAIL · 연:DEV-SES-FRESH-REJOIN · model: claude-opus-5-6
 //! 재접속이 끝나는 길 — 가짜 hub(진짜 WebSocket) 위의 진짜 클라이언트가 다시 붙지 않고 옛 방에 들어가지 않는가.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -79,7 +80,7 @@ fn joining(c: &Client) {
 #[tokio::test]
 async fn resuming_bind_1xxx_ends_the_session_without_backoff() {
     let (base, seen) = hub(vec![bound("S-1"), refused(1004, "VERSION_MISMATCH"), refused(1004, "VERSION_MISMATCH")]).await;
-    let (c, mut ev, _media, _frames) = Client::open(Config::new(base, "tok")).await.expect("접속");
+    let (c, mut ev, _media, _frames) = Client::open(Config::new(base, || std::future::ready(Ok::<_, std::io::Error>(Some("tok".to_string()))))).await.expect("접속");
     joining(&c);
     until(&mut ev, "C-proc-RULE-SES-RES-BIND-RES⑤ 1xxx 는 앱에 버그로 알린다(closed · retryable 거짓)", |e| matches!(e, Event::Closed { code: 1004, retryable: false, .. })).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -90,13 +91,29 @@ async fn resuming_bind_1xxx_ends_the_session_without_backoff() {
 #[tokio::test]
 async fn app_close_while_waiting_for_a_token_forgets_the_rooms() {
     let (base, seen) = hub(vec![bound("S-1"), refused(2003, "TOKEN_EXPIRED"), bound("S-2")]).await;
-    let (c, mut ev, _media, _frames) = Client::open(Config::new(base, "tok")).await.expect("접속");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let n = asked.clone();
+    let (c, _ev, _media, _frames) = Client::open(Config::new(base, move || {
+        let k = n.fetch_add(1, Ordering::SeqCst) + 1;
+        async move {
+            if k == 2 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok::<_, std::io::Error>(Some(format!("tok-{k}")))
+        }
+    }))
+    .await
+    .expect("접속");
     joining(&c);
-    until(&mut ev, "토큰을 기다린다", |e| matches!(e, Event::TokenRequired)).await;
+    let waiting = async {
+        while asked.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("2003 이라 토큰을 다시 구한다");
     c.close().await;
-    c.set_token("tok-2").expect("새 토큰");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(seen.lock().expect("기록").len(), 2, "C-proc-RULE-SES-RES-BIND-RES⑥ 앱이 끊은 뒤에는 새 토큰만으로 붙지 않는다");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(seen.lock().expect("기록").len(), 2, "C-proc-RULE-SES-RES-BIND-RES⑥ 앱이 끊은 뒤에 온 토큰으로는 붙지 않는다");
     c.connect().await.expect("다시 접속");
     tokio::time::sleep(Duration::from_millis(700)).await;
     let joins = seen.lock().expect("기록")[2].iter().filter(|o| **o == Op::RoomJoin.as_u16()).count();

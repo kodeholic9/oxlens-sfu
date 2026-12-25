@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · model: claude-opus-5-5
-//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다 · RTP 시각은 받은 프레임의 원본 시각 차로 잇는다 — oxpeer `RtpTime`) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
+// spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · 연:DEV-LINK-GIVE-UP · model: claude-opus-5-6
+//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다 · RTP 시각은 받은 프레임의 원본 시각 차로 잇는다 — oxpeer `RtpTime`) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 세션이 닫혔거나 미디어를 포기해 끝난 트랙은 방에 다시 든 뒤 새로 낸다(음성은 입장 때 · 영상은 카메라 목록이 설 때) · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -228,13 +228,18 @@ fn detail(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_
     pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
 }
 
+async fn publish_voice(client: &Client, room: &str) -> Result<Arc<LocalTrack>, String> {
+    let spec = TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false, codec: None };
+    client.publish(room, spec).await.map(Arc::new).map_err(|e| format!("voice publish: {e}"))
+}
+
 async fn echo_room(s: RoomSession) -> Result<(), String> {
     let RoomSession { room, me, client, mut events, mut media, mut frames, mut commands, diag } = s;
     let mut returns = 0u64;
     let mut last: Option<Spoken> = None;
     let mut cap: Option<u8> = None;
     let mut cameras: BTreeMap<String, TrackEntry> = BTreeMap::new();
-    let voice_track = Arc::new(client.publish(&room, TrackSpec { kind: Kind::Audio, duplex: Duplex::Half, simulcast: false, codec: None }).await.map_err(|e| format!("voice publish: {e}"))?);
+    let mut voice_track = Some(publish_voice(&client, &room).await?);
     let mut speaker: Option<String> = None;
     let mut take = Take::default();
     let mut voice = Voice::Listening;
@@ -246,6 +251,19 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
             e = events.recv() => {
                 let Some(e) = e else { break };
                 match e {
+                    Event::Closed { .. } => {
+                        voice_track = None;
+                        mirrors.clear();
+                        origin.clear();
+                        cameras.clear();
+                    }
+                    Event::TrackEnded { room: r, track_id, .. } if r == room => {
+                        voice_track = voice_track.filter(|t| t.track_id != track_id);
+                        if let Some(src) = origin.remove(&track_id) {
+                            mirrors.remove(&src);
+                        }
+                    }
+                    Event::Joined { room: r } if r == room && voice_track.is_none() => voice_track = Some(publish_voice(&client, &room).await?),
                     Event::Speaker { room: r, user_id } if r == room => {
                         let was = speaker.take();
                         speaker = user_id.filter(|u| *u != me);
@@ -261,13 +279,13 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                         }
                     }
                     Event::Ptt { room: r, event, .. } if r == room => {
-                        if let Voice::Pressing { heard, .. } = &mut voice {
+                        if let (Voice::Pressing { heard, .. }, Some(track)) = (&mut voice, &voice_track) {
                             match event.as_str() {
                                 "granted" => {
                                     let heard = std::mem::take(heard);
                                     let (bytes, max_bytes) = heard_bytes(&heard);
                                     diag.note("echo_start", detail(&[("heard", serde_json::json!(heard.len())), ("bytes", serde_json::json!(bytes)), ("max_bytes", serde_json::json!(max_bytes))]));
-                                    voice = Voice::Speaking(tokio::spawn(speak(client.clone(), voice_track.clone(), room.clone(), heard)));
+                                    voice = Voice::Speaking(tokio::spawn(speak(client.clone(), track.clone(), room.clone(), heard)));
                                 }
                                 "denied" | "revoked" => {
                                     tracing::info!(kind = "diag", spec = SPEC, room = %room, "in.event" = %event, "echo floor not granted — the take is dropped");

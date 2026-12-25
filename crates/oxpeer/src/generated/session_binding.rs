@@ -5,22 +5,22 @@
 use super::session_client as F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SessionEvent { Closed, Rebuilt, Session, TokenRequired, }
+pub enum SessionEvent { Closed, Rebuilt, Session, }
 impl SessionEvent {
     pub fn as_str(self) -> &'static str {
-        match self { SessionEvent::Closed => "closed", SessionEvent::Rebuilt => "rebuilt", SessionEvent::Session => "session", SessionEvent::TokenRequired => "tokenRequired", }
+        match self { SessionEvent::Closed => "closed", SessionEvent::Rebuilt => "rebuilt", SessionEvent::Session => "session", }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SessionAction {}
+pub enum SessionAction { TokenProvider, }
 impl SessionAction {
     pub fn as_str(self) -> &'static str {
-        match self { }
+        match self { SessionAction::TokenProvider => "tokenProvider", }
     }
 }
 
-pub const FED: &[&str] = &["connect", "newToken", "sockOpen", "bindRes", "resumeRes", "drop", "late", "disconnect", "expire"];
+pub const FED: &[&str] = &["connect", "tokenRes", "sockOpen", "bindRes", "resumeRes", "drop", "late", "disconnect", "expire"];
 pub const NOT_FED: &[&str] = &["tokenAged"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct Effect {
 pub fn effect(f: F::Fx) -> Effect {
     match f {
         F::Fx::app_connected => Effect { event: Some(SessionEvent::Session), action: None, seam: None },
-        F::Fx::app_need_token => Effect { event: Some(SessionEvent::TokenRequired), action: None, seam: None },
+        F::Fx::token_fetch => Effect { event: None, action: Some(SessionAction::TokenProvider), seam: None },
         F::Fx::app_bug => Effect { event: Some(SessionEvent::Closed), action: None, seam: None },
         F::Fx::app_disconnected => Effect { event: Some(SessionEvent::Session), action: None, seam: None },
         F::Fx::app_resumed => Effect { event: Some(SessionEvent::Session), action: None, seam: None },

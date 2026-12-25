@@ -170,10 +170,6 @@ impl Sig {
         Sig { url, auth, tls, sock: None, sgen: 0, pid: 0, window: 1, req_timeout, waiting: VecDeque::new(), inflight: HashMap::new(), held: Vec::new(), up: false, ended: false, open: false, leave: None, last_rx: None }
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.sgen
-    }
-
     pub(crate) fn last_rx(&self) -> Option<Instant> {
         self.last_rx
     }

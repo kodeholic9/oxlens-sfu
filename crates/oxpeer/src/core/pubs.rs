@@ -31,6 +31,7 @@ use super::pcmode::{URI_AUDIO_LEVEL, URI_MID, URI_REPAIR_RID, URI_RID, URI_TWCC,
 
 const SSRC_COLLISION: i64 = 3008;
 const MID_EXHAUSTED: &str = "MID_EXHAUSTED";
+const LINK_LOST: &str = "LINK_LOST";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SsrcTry {
@@ -313,7 +314,16 @@ impl Core {
             tried: SsrcTry::First,
         };
         self.pubs.insert(id, t);
-        self.pub_enter(id, "on", pc::on, "publish");
+        let gone = self.pub_link_gone(id);
+        self.pub_enter(id, "on", |s| pc::on(s, gone), "publish");
+    }
+
+    fn pub_link_gone(&mut self, id: u64) -> bool {
+        let gone = self.pubs.get(&id).and_then(|t| t.io.server.lock().ok().and_then(|s| self.links.get(s.as_str()))).is_some_and(super::Link::lost);
+        if gone && let Some(t) = self.pubs.get_mut(&id) {
+            t.fault = Some(Error::closed(LINK_LOST));
+        }
+        gone
     }
 
     pub(super) fn unpublish(&mut self, id: u64) {
@@ -380,6 +390,13 @@ impl Core {
         self.log.emit(crate::log::Line::new(crate::log::Kind::Diag).spec("SD-RULE-PLAT-SERVER").key("in.publish", id).key("in.code", SSRC_COLLISION).msg("publish ssrc collision - reissued with new ssrc"));
         self.send_publish(id);
         true
+    }
+
+    pub(super) fn pub_forget_all(&mut self) {
+        let ids: Vec<u64> = self.pubs.keys().copied().collect();
+        for id in ids {
+            self.pub_forget(id);
+        }
     }
 
     fn pub_forget(&mut self, id: u64) {
@@ -454,13 +471,18 @@ impl Core {
                 }
                 pbd::PubEvent::PublishFailed => {
                     let err = t.fault.clone().map(|f| publish_fault(f, t.tried)).unwrap_or_else(|| Error::sdk("PUBLISH_FAILED", Category::State));
-                    orphan = !t.waiters.is_empty();
+                    let waited = !t.waiters.is_empty();
+                    orphan = waited && t.st.ps == pc::PubSt::IDLE;
                     for w in t.waiters.drain(..) {
                         let _ = w.send(Err(err.clone()));
                     }
-                    self.emit(Event::PublishFailed { room });
+                    if !waited && err.name == LINK_LOST {
+                        self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: "link_lost".into() });
+                    } else {
+                        self.emit(Event::PublishFailed { room, error: err });
+                    }
                 }
-                pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default() }),
+                pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: "revoked".into() }),
                 pbd::PubEvent::DuplexApplied => {
                     for w in t.dup_waiters.drain(..) {
                         let _ = w.send(Ok(()));
@@ -752,6 +774,16 @@ impl Core {
         }
     }
 
+    pub(super) fn pub_link_lost(&mut self, server: &str) {
+        let ids: Vec<u64> = self.pubs.values().filter(|t| t.io.server.lock().is_ok_and(|s| *s == server)).map(|t| t.id).collect();
+        for id in ids {
+            if let Some(t) = self.pubs.get_mut(&id) {
+                t.fault = Some(Error::closed(LINK_LOST));
+            }
+            self.pub_enter(id, "linkLost", |s| Some(pc::link_lost(s)), "link_lost");
+        }
+    }
+
     pub(super) fn pub_resume_check(&mut self, body: &Value) {
         let list: Vec<crate::generated::ws_wire::Publication> = body.get("publications").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
         let ids: Vec<(u64, bool, bool)> = self
@@ -783,8 +815,15 @@ impl Core {
 
 
     pub(super) fn ptt_press(&mut self, room: &str, priority: u8) -> Result<(), Error> {
-        if !self.rooms.contains_key(room) {
+        let Some(r) = self.rooms.get(room) else {
             return Err(Error::sdk("NOT_JOINED", Category::State));
+        };
+        let link = r.sfu.as_ref().and_then(|s| self.links.get(s));
+        if link.is_some_and(super::Link::lost) {
+            return Err(Error::closed(LINK_LOST));
+        }
+        if r.rebuilding || link.is_some_and(super::Link::recovering) {
+            return Err(Error::sdk("STATE_RECOVERING", Category::State));
         }
         self.floor_enter(room, "press", |s| Some(fc::press(s, i64::from(priority))), "app");
         Ok(())
@@ -849,7 +888,8 @@ impl Core {
                             t.room = to.clone();
                         }
                         self.pub_seat(id);
-                        self.pub_enter(id, "moveIn", |s| Some(pc::move_in(s)), "affiliation");
+                        let gone = self.pub_link_gone(id);
+                        self.pub_enter(id, "moveIn", |s| Some(pc::move_in(s, gone)), "affiliation");
                     }
                 }
             }
@@ -1216,7 +1256,7 @@ mod slot_life_test {
     }
 
     fn sending() -> pc::St {
-        let s = step(&pc::initial(), pc::on).s;
+        let s = step(&pc::initial(), |s| pc::on(s, false)).s;
         let s = step(&s, |s| pc::nego(s, true)).s;
         step(&s, |s| Some(pc::pub_res(s, &pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid: s.req }))).s
     }
@@ -1233,7 +1273,7 @@ mod slot_life_test {
 
     #[test]
     fn off_while_the_add_is_in_flight_holds_the_slot_until_the_reply_sends_remove() {
-        let s = step(&pc::initial(), pc::on).s;
+        let s = step(&pc::initial(), |s| pc::on(s, false)).s;
         let s = step(&s, |s| pc::nego(s, true)).s;
         assert_eq!((s.ps, s.nego), (pc::PubSt::STAGED, false), "add 가 나갔다");
         let off = step(&s, |s| Some(pc::off(s)));
@@ -1266,7 +1306,7 @@ mod slot_life_test {
     fn running_out_of_slots_is_an_app_bug_refused_before_the_wire() {
         let e = mid_exhausted();
         assert_eq!((e.code, e.name.as_str(), e.category, e.permanent), (0, "MID_EXHAUSTED", Category::Bug, true), "SDK:IMPL-ERR-TYPE bug — 서버 상한(활성 16)이 맞으면 정상 사용으로는 32 칸이 차지 않는다");
-        let s = step(&pc::initial(), pc::on).s;
+        let s = step(&pc::initial(), |s| pc::on(s, false)).s;
         let failed = step(&s, |s| pc::nego(s, false));
         assert_eq!(failed.label, "PUB.C.STAGED.nego_fail", "옮겨 간 서버에 자리가 없으면 add 를 보내지 않고 앱에");
         assert!(failed.out.is_empty(), "요청이 나가지 않는다");

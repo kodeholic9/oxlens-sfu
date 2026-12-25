@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · SDK:IMPL-MOD-TABLE · SDK:IMPL-LINK-PROJECTION · SDK:RULE-LINK-LAYERS · SDK:RULE-LINK-REBUILD · SDK:RULE-PLAT-SERVER · model: claude-opus-5-5
+// spec: v1.14 · SDK:IMPL-MOD-TABLE · SDK:IMPL-LINK-PROJECTION · SDK:RULE-LINK-LAYERS · SDK:RULE-LINK-REBUILD · SDK:RULE-PLAT-SERVER · 연:DEV-LINK-GIVE-UP · model: claude-opus-5-6
 //! 서버마다 연결 하나 — 복구 러너(SDK:IMPL-MOD-TABLE PeerLink · SDK:IMPL-LINK-PROJECTION · SDK:RULE-LINK-LAYERS · SDK:RULE-LINK-REBUILD).
 //! 절차는 위 연결 클라 상태기(generated/link_client)가 정한다 — 여기는 층별 사실 → 입구 · 효과 · 이음매 · 위가 값을 두지 않은 손잡이(기다림 · 적용 시한 · 안정 관찰 · DC 다시 열기 · WS 점검 사다리).
 //! 서버마다 전송 하나다(oxpeer 는 늘 1pc — SDK:RULE-PLAT-SERVER `pc_mode`) · 발행 자격으로 서고 · ICE 는 그 전송의 값 · DC 도 그 전송에.
@@ -75,7 +75,8 @@ pub(crate) struct Link {
     rebuild_owed: bool,
     renego_gate: RenegoGate,
     replaced: Option<i64>,
-    probe_since: Option<Instant>,
+    probing: bool,
+    stood: bool,
     check_before: (u32, u32),
     last_info: Option<LinkInfo>,
 }
@@ -96,6 +97,7 @@ impl Link {
     pub(crate) fn state(&self) -> LinkState {
         match self.st.ls {
             lc::LinkSt::NONE => LinkState::Closed,
+            lc::LinkSt::LOST => LinkState::Lost,
             lc::LinkSt::REBUILD => LinkState::Rebuilding,
             lc::LinkSt::WAIT | lc::LinkSt::REOPEN => LinkState::Wobbly,
             lc::LinkSt::CHECK | lc::LinkSt::RESTART | lc::LinkSt::APPLY => LinkState::Restarting,
@@ -108,8 +110,29 @@ impl Link {
         self.main().is_some_and(|t| t.send_dc(b))
     }
 
+    pub(crate) fn lost(&self) -> bool {
+        self.st.ls == lc::LinkSt::LOST
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.stood && !matches!(self.state(), LinkState::Up | LinkState::Lost)
+    }
+
+    fn lost_cause(&self) -> Option<String> {
+        let p = self.last_info.as_ref()?;
+        p.cause.clone().or_else(|| (p.state != LinkState::Lost).then(|| format!("{:?}", p.state).to_lowercase()))
+    }
+
     fn info(&self) -> LinkInfo {
-        let cause = if self.blocked { Some("path_unreachable".to_string()) } else if self.st.cause == lc::RebuildCause::NONE { None } else { Some(self.st.cause.as_str().to_lowercase()) };
+        let cause = if self.lost() {
+            self.lost_cause()
+        } else if self.blocked {
+            Some("path_unreachable".to_string())
+        } else if self.st.cause == lc::RebuildCause::NONE {
+            None
+        } else {
+            Some(self.st.cause.as_str().to_lowercase())
+        };
         LinkInfo { server: self.server.clone(), state: self.state(), rung: self.rung, attempt: self.attempt, cause }
     }
 
@@ -151,6 +174,9 @@ impl Core {
 
     pub(super) fn link_adopt(&mut self, sc_: ServerConfig) {
         let server = sc_.sfu_id.clone();
+        if self.links.get(&server).is_some_and(Link::lost) {
+            return;
+        }
         let live = |l: &Link| l.wire.is_some();
         let stale = self.links.get(&server).is_some_and(|l| live(l) && l.sc.ice.publish_ufrag != sc_.ice.publish_ufrag);
         if self.links.get(&server).is_some_and(live) && !stale {
@@ -202,7 +228,8 @@ impl Core {
             rebuild_owed: false,
             renego_gate: RenegoGate::default(),
             replaced: None,
-            probe_since: None,
+            probing: false,
+            stood: false,
             check_before: (0, 0),
             last_info: None,
         };
@@ -322,6 +349,7 @@ impl Core {
             return;
         }
         l.st = lc::St { ever_up: true, ..l.st.clone() };
+        l.stood = true;
         l.blocked_seen = 0;
         l.blocked = false;
         let ls = l.st.ls.as_str();
@@ -361,8 +389,20 @@ impl Core {
 
     pub(super) fn link_close_all(&mut self, server: &str) {
         let Some(l) = self.links.get(server) else { return };
-        let s = lc::close_all(&l.st);
+        let s = lc::close_all(&l.st, self.ses.cs == sc::Conn::DISCONNECTED);
         self.link_step(server, "closeAll", Some(s), "session");
+    }
+
+    pub(super) fn link_revive(&mut self, server: &str) {
+        let Some(l) = self.links.get(server) else { return };
+        let s = lc::revive(&l.st);
+        self.link_step(server, "revive", Some(s), "app.join");
+    }
+
+    pub(super) fn link_drop_lost(&mut self, server: &str) {
+        if self.links.get(server).is_some_and(Link::lost) && self.rooms_on(server).is_empty() {
+            self.link_room_left(server, true);
+        }
     }
 
     pub(super) fn link_repair(&mut self, server: &str) {
@@ -447,8 +487,12 @@ impl Core {
 
     pub(super) fn link_session_back(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
-        if l.pending_check {
-            l.pending_check = false;
+        if !l.pending_check && !l.probing {
+            return;
+        }
+        l.pending_check = false;
+        l.probing = false;
+        if l.st.ls == lc::LinkSt::CHECK {
             self.ws_check(server);
         }
     }
@@ -553,6 +597,7 @@ impl Core {
             lc::SeamFx::sub_table_rebound => rooms.iter().for_each(|r| self.sub_enter(r, "tableRebound", |s| Some(uc::table_rebound(s)), "table")),
             lc::SeamFx::pub_drop_server => self.pub_server(server, false),
             lc::SeamFx::pub_reregister_server => self.pub_server(server, true),
+            lc::SeamFx::pub_link_lost => self.pub_link_lost(server),
             lc::SeamFx::pub_nego_ok | lc::SeamFx::pub_nego_fail => {}
         }
     }
@@ -591,12 +636,20 @@ impl Core {
         }
         if ls != lc::LinkSt::CHECK {
             self.timers.stop(&Tk::LinkCheck(s.clone()));
-            self.timers.stop(&Tk::LinkProbe(s.clone()));
         }
         let Some(l) = self.links.get_mut(server) else { return };
-        if ls == lc::LinkSt::OK && l.st.ever_up && l.blocked {
+        if ls != lc::LinkSt::CHECK {
+            l.probing = false;
+            l.pending_check = false;
+        }
+        let up = ls == lc::LinkSt::OK && l.st.ever_up;
+        l.stood |= up;
+        if up || ls == lc::LinkSt::LOST {
             l.blocked = false;
             l.blocked_seen = 0;
+        }
+        if ls == lc::LinkSt::LOST {
+            l.rebuild_owed = false;
         }
         if prev.ls == lc::LinkSt::REBUILD && ls == lc::LinkSt::OK && prev.dirty {
             l.rebuild_owed = true;
@@ -621,10 +674,10 @@ impl Core {
         if ls == lc::LinkSt::NONE && prev.ls != lc::LinkSt::NONE {
             self.record("LINK", server, ls.as_str(), "-", "SDK.link_drop", "close");
             self.links.remove(server);
-            self.timers.stop_where(|t| matches!(t, Tk::LinkGrace(x) | Tk::LinkApply(x) | Tk::LinkReopenTry(x) | Tk::LinkReopenJudge(x) | Tk::LinkStable(x) | Tk::LinkCheck(x) | Tk::LinkProbe(x) if *x == s));
+            self.timers.stop_where(|t| matches!(t, Tk::LinkGrace(x) | Tk::LinkApply(x) | Tk::LinkReopenTry(x) | Tk::LinkReopenJudge(x) | Tk::LinkStable(x) | Tk::LinkCheck(x) if *x == s));
             self.rebuild_routes();
             self.emit(Event::Link(LinkInfo { server: s, state: LinkState::Closed, rung: 0, attempt: 0, cause: None }));
-            self.surface(false);
+            self.surface();
             return;
         }
         self.link_surface(server);
@@ -632,7 +685,9 @@ impl Core {
 
     pub(super) fn negotiate(&mut self, server: &str) {
         let Some(l) = self.links.get_mut(server) else { return };
-        l.negotiating = false;
+        if !std::mem::take(&mut l.negotiating) {
+            return;
+        }
         if let Some(t) = &l.table {
             l.sdp_arev = t.arev;
         }
@@ -716,9 +771,12 @@ impl Core {
     }
 
     pub(super) fn link_stable(&mut self, server: &str) {
-        if let Some(l) = self.links.get_mut(server) {
-            l.rung = 0;
-            l.attempt = 0;
+        let Some(l) = self.links.get_mut(server) else { return };
+        l.rung = 0;
+        l.attempt = 0;
+        if l.st.tries > 0 {
+            let s = lc::stable(&l.st);
+            self.link_step(server, "stable", s, "timer");
         }
     }
 
@@ -730,52 +788,33 @@ impl Core {
             return;
         }
         l.check_before = (l.attempt, l.rung);
-        let (rung, wait) = check_rung(l.attempt, sc::LADDER.waits);
+        let tries = l.st.tries.max(0) as u32;
+        let (rung, wait) = check_rung(tries, sc::LADDER.waits);
         l.rung = rung;
-        l.attempt += 1;
+        l.attempt = tries + 1;
         self.timers.start(Tk::LinkCheck(server.to_string()), Duration::from_millis(wait));
     }
 
     pub(super) fn link_check_send(&mut self, server: &str) {
-        let active = self.ses.cs == sc::Conn::ACTIVE;
-        let Some(l) = self.links.get_mut(server) else { return };
-        if l.st.ls != lc::LinkSt::CHECK {
+        if self.links.get(server).is_none_or(|l| l.st.ls != lc::LinkSt::CHECK) {
             return;
         }
-        if !active {
+        let sent = self.ws_probe();
+        let Some(l) = self.links.get_mut(server) else { return };
+        l.probing = sent;
+        if !sent {
             (l.attempt, l.rung) = l.check_before;
             l.pending_check = true;
-            return;
-        }
-        l.probe_since = Some(Instant::now());
-        self.request(Op::Heartbeat, Value::Null, Purpose::Heartbeat);
-        self.timers.start(Tk::LinkProbe(server.to_string()), Duration::from_millis(dflt::WS_PROBE_TIMEOUT_MS as u64));
-    }
-
-    pub(super) fn link_probe_rx(&mut self) {
-        let rx = self.sig.last_rx();
-        let answered: Vec<String> = self.links.iter().filter(|(s, l)| self.timers.armed(&Tk::LinkProbe((*s).clone())) && rx >= l.probe_since).map(|(s, _)| s.clone()).collect();
-        for s in answered {
-            self.timers.stop(&Tk::LinkProbe(s.clone()));
-            self.link_probe_due(&s);
         }
     }
 
-    pub(super) fn link_probe_due(&mut self, server: &str) {
-        let Some(l) = self.links.get(server) else { return };
-        if l.st.ls != lc::LinkSt::CHECK {
-            return;
-        }
-        let alive = matches!((self.sig.last_rx(), l.probe_since), (Some(rx), Some(since)) if rx >= since);
-        if alive {
+    pub(super) fn links_ws_alive(&mut self) {
+        let waiting: Vec<String> = self.links.iter().filter(|(_, l)| l.probing).map(|(s, _)| s.clone()).collect();
+        for server in waiting {
+            let Some(l) = self.links.get_mut(&server) else { continue };
+            l.probing = false;
             let s = lc::hb_res(&l.st, &lc::HbResMsg {});
-            self.link_step(server, "hbRes", Some(s), "HEARTBEAT");
-        } else {
-            let mut ended = std::mem::take(&mut self.ended);
-            self.sig.close(&mut ended);
-            self.ended = ended;
-            let g = self.sig.generation();
-            self.sock_closed_now(g);
+            self.link_step(&server, "hbRes", Some(s), "HEARTBEAT");
         }
     }
 
@@ -788,7 +827,7 @@ impl Core {
         }
         l.last_info = Some(i.clone());
         self.emit(Event::Link(i));
-        self.surface(false);
+        self.surface();
     }
 
     pub(super) fn rebuild_routes(&mut self) {
@@ -862,7 +901,7 @@ impl Core {
                     _ if r.closed => crate::record::RoomPhase::Gone,
                     RoomSt::JOINED => crate::record::RoomPhase::Joined,
                     RoomSt::JOINING => crate::record::RoomPhase::Rejoining,
-                    RoomSt::NONE if r.st.rejoin => crate::record::RoomPhase::Rejoining,
+                    RoomSt::NONE if r.st.want =>crate::record::RoomPhase::Rejoining,
                     _ => crate::record::RoomPhase::Gone,
                 };
                 if crate::record::track_fact(phase, tracks.len(), rows.len()) {

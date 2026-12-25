@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · SDK:RULE-API-ASYNC · model: claude-opus-5-5
+// spec: v1.14 · SDK:RULE-API-ASYNC · 연:DEV-SES-TOKEN-PROVIDER · model: claude-opus-5-6
 //! SDK 루프 — 세션 · 방 · 연결 · 구독 · 트랙 · 발언권의 상태를 한 태스크가 쥔다(SDK:RULE-API-ASYNC 스레드 — 서버사이드 = SDK 루프 하나).
 //! ★절차는 위(연동규격서)가 지은 영역 상태기(generated/*_client)가 정한다 — 이 루프는 입구 표(어느 사건이 어느 입구를) · 효과 표(위 효과를 어느 사건으로 —
 //!   generated/*_binding) · 이음매(위가 받는 곳까지 정했다) 집행 · 위가 값을 두지 않은 손잡이(시계 · 사다리)만 한다.
@@ -40,7 +40,8 @@ pub(crate) type PublishReply = oneshot::Sender<Result<(u64, String, String), Err
 
 pub(crate) enum Cmd {
     Connect(oneshot::Sender<Result<(), Error>>),
-    SetToken(String),
+    TokenAnswer(u64, Result<Option<String>, String>),
+    FreshToken(String, oneshot::Sender<Result<String, Error>>),
     Join(String, oneshot::Sender<Result<(), Error>>),
     Leave(String, oneshot::Sender<Result<(), Error>>),
     Close(oneshot::Sender<()>),
@@ -88,7 +89,8 @@ pub(crate) enum Tk {
     LinkReopenJudge(String),
     LinkStable(String),
     LinkCheck(String),
-    LinkProbe(String),
+    WsProbe,
+    TokenLimit,
     LogStat,
 }
 
@@ -167,14 +169,17 @@ pub(crate) enum Job {
 pub(crate) struct Core {
     pub(crate) base: String,
     pub(crate) tls: Option<Arc<tokio_rustls::rustls::ClientConfig>>,
+    pub(crate) provider: crate::api::TokenProvider,
     pub(crate) token: String,
+    pub(crate) token_seq: u64,
+    pub(crate) fetching: Option<ses::TokenCall>,
+    pub(crate) probe_since: Option<Instant>,
+    pub(crate) handle_gen: u64,
     pub(crate) ses: sc::St,
     pub(crate) user_id: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) reason: Option<(u16, String)>,
     pub(crate) failure: Option<Error>,
-    pub(crate) app_closed: bool,
-    pub(crate) resume_on_token: bool,
     pub(crate) resume_body: Option<Value>,
     pub(crate) dropped_at: Option<Instant>,
     pub(crate) last_info: Option<crate::api::SessionInfo>,
@@ -257,14 +262,17 @@ pub(crate) fn spawn(cfg: Config, ev: mpsc::UnboundedSender<Event>, media: mpsc::
     let req = Duration::from_millis(sc::timer_ms(sc::TimerName::TReq).unwrap_or(30_000) as u64);
     let core = Core {
         base: cfg.base.clone(),
-        token: cfg.token,
-        ses: sc::initial(),
+        provider: cfg.token,
+        token: String::new(),
+        token_seq: 0,
+        fetching: None,
+        probe_since: None,
+        handle_gen: 0,
+        ses: sc::St { pc_ask: sc::PcMode::V1pc, ..sc::initial() },
         user_id: None,
         session_id: None,
         reason: None,
         failure: None,
-        app_closed: false,
-        resume_on_token: false,
         resume_body: None,
         dropped_at: None,
         last_info: None,
@@ -477,7 +485,8 @@ impl Core {
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::Connect(tx) => self.connect(tx),
-            Cmd::SetToken(t) => self.set_token(t),
+            Cmd::TokenAnswer(seq, answer) => self.token_answer(seq, answer),
+            Cmd::FreshToken(used, tx) => self.fresh_token_ask(&used, tx),
             Cmd::Join(room, tx) => self.join(room, tx),
             Cmd::Leave(room, tx) => self.leave(room, tx),
             Cmd::Close(tx) => {
@@ -559,7 +568,7 @@ impl Core {
                 let mut ended = std::mem::take(&mut self.ended);
                 let n = self.sig.receive(g, f, &mut ended);
                 self.ended = ended;
-                self.link_probe_rx();
+                self.ws_heard();
                 match n {
                     crate::sig::Got::Notice(op, body) => self.notify(op, body),
                     crate::sig::Got::Unknown(op) => self.log.emit(
@@ -616,11 +625,7 @@ impl Core {
                 let cut = self.sig.check_timeouts(&mut ended);
                 self.ended = ended;
                 if cut {
-                    let mut ended = std::mem::take(&mut self.ended);
-                    self.sig.close(&mut ended);
-                    self.ended = ended;
-                    let g = self.sig.generation();
-                    self.sock_closed_now(g);
+                    self.sock_cut();
                 }
                 self.watch_requests();
             }
@@ -635,7 +640,8 @@ impl Core {
             Tk::LinkReopenJudge(s) => self.link_reopen_judge(&s),
             Tk::LinkStable(s) => self.link_stable(&s),
             Tk::LinkCheck(s) => self.link_check_send(&s),
-            Tk::LinkProbe(s) => self.link_probe_due(&s),
+            Tk::WsProbe => self.ws_probe_due(),
+            Tk::TokenLimit => self.token_limit_due(),
             Tk::LogStat => self.log_stat(),
         }
     }
@@ -665,14 +671,24 @@ impl Core {
     }
 
     pub(crate) fn spawn_resync(&self, room: &str, epoch: u64) {
-        let (base, tls, sid, token, tx, r) = (self.base.clone(), self.tls.clone(), self.session_id.clone(), self.token.clone(), self.http_tx.clone(), room.to_string());
+        let (base, tls, sid, used, tx, cmd, r) = (self.base.clone(), self.tls.clone(), self.session_id.clone(), self.token.clone(), self.http_tx.clone(), self.cmd_tx.clone(), room.to_string());
         tokio::spawn(async move {
             let path = format!("/rooms/{}?tracks=1", url_escape(&r));
+            let bearer = |t: &str| ("Authorization", format!("Bearer {t}"));
             let header = match &sid {
                 Some(s) => ("X-OxLens-Session", s.clone()),
-                None => ("Authorization", format!("Bearer {token}")),
+                None => bearer(&used),
             };
-            let result = http::call(&base, tls.as_ref(), "GET", &path, &[(header.0, header.1.as_str())], None).await;
+            let mut result = http::call(&base, tls.as_ref(), "GET", &path, &[(header.0, header.1.as_str())], None).await;
+            if result.as_ref().is_ok_and(|rep| rep.status == 401) {
+                result = match ses::fresh_token(&cmd, used).await {
+                    Ok(t) => {
+                        let header = bearer(&t);
+                        http::call(&base, tls.as_ref(), "GET", &path, &[(header.0, header.1.as_str())], None).await
+                    }
+                    Err(e) => Err(e),
+                };
+            }
             let _ = tx.send(HttpDone { room: r, epoch, result });
         });
     }

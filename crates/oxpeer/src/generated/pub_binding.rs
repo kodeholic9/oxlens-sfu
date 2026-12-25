@@ -20,7 +20,7 @@ impl PubAction {
     }
 }
 
-pub const FED: &[&str] = &["on", "nego", "pubRes", "attach", "off", "revoked", "reregister", "floorOpen", "floorClose", "resumeCheck", "dropServer", "roomGone", "moveOut", "moveIn", "setDuplex", "reqExpired", "setDuplexRes"];
+pub const FED: &[&str] = &["on", "nego", "pubRes", "attach", "off", "revoked", "reregister", "floorOpen", "floorClose", "resumeCheck", "dropServer", "linkLost", "roomGone", "moveOut", "moveIn", "setDuplex", "reqExpired", "setDuplexRes"];
 pub const NOT_FED: &[&str] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

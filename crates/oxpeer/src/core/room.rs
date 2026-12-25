@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · SDK:IMPL-ROOM-API · SDK:IMPL-TRK-RECEIVE · SDK:IMPL-FLR-EXPOSE · model: claude-opus-5-5
+// spec: v1.14 · SDK:IMPL-ROOM-API · SDK:IMPL-TRK-RECEIVE · SDK:IMPL-FLR-EXPOSE · 연:DEV-ROOM-LEAVE-OFFLINE · model: claude-opus-5-6
 //! 방 하나 — 방(ROOM) · 받는 트랙(TRK) · 구독(SUB) · 발언권 듣기(FLR) 상태기를 방마다 하나씩 쥔다(SDK:IMPL-ROOM-API · SDK:IMPL-TRK-RECEIVE · SDK:IMPL-FLR-EXPOSE).
 //! 절차는 위 상태기 · 이벤트는 결합이 정한다 — 여기는 입구 표 · 효과 표 · 이음매 · 보낼 것 집행만.
 //! ★발행 · 소속 영역은 첫 단계에 짓지 않았다(20261106c A3 — 녹음은 받기만 · 듣기로 들어간다) — 그 영역으로 가는 이음매는 받을 상태가 없어 할 일이 없다.
@@ -150,6 +150,8 @@ impl Core {
             return;
         }
         let mut r = Room::new(&room);
+        r.req_epoch = self.next_gen();
+        r.sync_epoch = r.req_epoch;
         r.join_waiters.push(tx);
         if let Some((m, sel)) = self.join_mode.take().filter(|(m, _)| *m == room) {
             let _ = m;
@@ -164,12 +166,35 @@ impl Core {
         self.room_step(&room, "join", s, "app");
     }
 
+    fn next_gen(&mut self) -> u64 {
+        self.handle_gen += 1;
+        self.handle_gen
+    }
+
+    fn unpark(&mut self, room: &str) {
+        let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.parked).into_iter().partition(|(r, _)| r == room);
+        self.parked = keep;
+        if gone.is_empty() {
+            return;
+        }
+        for (_, tx) in gone {
+            let _ = tx.send(Err(Error::closed("LEFT")));
+        }
+        if let Some((_, select)) = self.join_mode.take_if(|(r, _)| r == room)
+            && select
+        {
+            self.aff_enter("joinFailed", |s| Some(crate::generated::aff_client::join_failed(s, &room.to_string())), "app.leave");
+        }
+    }
+
     pub(super) fn leave(&mut self, room: String, tx: oneshot::Sender<Result<(), Error>>) {
+        self.unpark(&room);
+        let off = self.offline();
         let Some(r) = self.rooms.get_mut(&room) else {
             let _ = tx.send(Ok(()));
             return;
         };
-        if r.st.rs == rc::RoomSt::NONE && !r.st.rejoin {
+        if r.st.rs == rc::RoomSt::NONE && !r.st.want {
             r.closed = true;
             let _ = tx.send(Ok(()));
             self.finish_rooms();
@@ -177,7 +202,7 @@ impl Core {
         }
         r.leave_waiters.push(tx);
         r.join_pending = false;
-        let s = rc::leave(&r.st);
+        let s = rc::leave(&r.st, off);
         self.room_step(&room, "leave", s, "app");
     }
 
@@ -199,13 +224,15 @@ impl Core {
         for a in &plan.actions {
             match a {
                 rb::RoomAction::ResyncAbandon => {
+                    let g = self.next_gen();
                     if let Some(r) = self.rooms.get_mut(id) {
-                        r.sync_epoch += 1;
+                        r.sync_epoch = g;
                     }
                 }
                 rb::RoomAction::RequestAbandon => {
+                    let g = self.next_gen();
                     if let Some(r) = self.rooms.get_mut(id) {
-                        r.req_epoch += 1;
+                        r.req_epoch = g;
                     }
                     let rid = id.to_string();
                     self.sig.forget(|p| matches!(p, Purpose::RoomJoin { room, .. } | Purpose::RoomLeave { room, .. } | Purpose::Ready { room, .. } | Purpose::Layer { room, .. } if *room == rid));
@@ -239,7 +266,7 @@ impl Core {
             }
         }
         self.finish_rooms();
-        self.surface(false);
+        self.surface();
         true
     }
 
@@ -348,9 +375,12 @@ impl Core {
                     }
                 let joins = rc::join_res(&self.rooms[id].st, &m, pcm).is_some_and(|s| s.s.rs == rc::RoomSt::JOINED);
                 if joins {
-                    if let Some(r) = self.rooms.get_mut(id) {
-                        r.sfu = Some(sc_.sfu_id.clone());
+                    let was = self.rooms.get_mut(id).and_then(|r| {
                         r.retries = 0;
+                        r.sfu.replace(sc_.sfu_id.clone())
+                    });
+                    if let Some(was) = was.filter(|s| *s != sc_.sfu_id) {
+                        self.link_drop_lost(&was);
                     }
                     self.link_adopt(sc_.clone());
                 }
@@ -457,7 +487,7 @@ impl Core {
         let s = rc::down_all(&r.st);
         self.room_step(id, "downAll", Some(s), "rebuild");
         if let Some(r) = self.rooms.get_mut(id) {
-            r.rebuilding = r.st.rejoin;
+            r.rebuilding = r.st.want;
         }
     }
 
@@ -472,7 +502,7 @@ impl Core {
     }
 
     pub(super) fn rejoin_all(&mut self, rooms: Vec<String>) {
-        let marked: Vec<String> = rooms.into_iter().filter(|r| self.rooms.get(r).is_some_and(|x| x.st.rejoin)).collect();
+        let marked: Vec<String> = rooms.into_iter().filter(|r| self.to_rejoin(r)).collect();
         if marked.is_empty() {
             return;
         }
@@ -489,6 +519,9 @@ impl Core {
 
     pub(super) fn jitter_due(&mut self) {
         for id in std::mem::take(&mut self.jitter_rooms) {
+            if !self.to_rejoin(&id) {
+                continue;
+            }
             let Some(r) = self.rooms.get_mut(&id) else { continue };
             r.rebuilding = true;
             let s = rc::rejoin(&r.st);
@@ -516,6 +549,17 @@ impl Core {
         }
     }
 
+    pub(super) fn room_orphan(&mut self, id: &str) {
+        let Some(step) = rc::resume_snap(&rc::initial(), true, 0, 0) else { return };
+        self.record("ROOM", id, step.s.rs.as_str(), step.s.rs.as_str(), step.label, "RESUME.snapshot");
+        for tx in &step.out {
+            if let rc::Tx::RoomLeave { .. } = tx {
+                let epoch = self.next_gen();
+                self.request(Op::RoomLeave, super::to_body(&RoomLeaveReq { room_id: id.to_string(), join_id: None }), Purpose::RoomLeave { room: id.to_string(), epoch });
+            }
+        }
+    }
+
 
     pub(super) fn resync(&mut self, id: &str) {
         let Some(r) = self.rooms.get(id) else { return };
@@ -529,9 +573,6 @@ impl Core {
             return;
         }
         let res = result.and_then(|rep| {
-            if rep.status == 401 {
-                return Err(Error::coded(2003, "TOKEN_EXPIRED", Category::Auth, false));
-            }
             if rep.status >= 400 {
                 return Err(Error::from_failure(&rep.body));
             }
@@ -551,7 +592,6 @@ impl Core {
                     self.emit(Event::Resync { room: id });
                 }
             }
-            Err(e) if e.category == Category::Auth => self.emit(Event::TokenRequired),
             Err(e) => {
                 let n = r.resync_tries;
                 r.resync_tries += 1;
@@ -621,6 +661,11 @@ impl Core {
                     self.link_room_left(&s, last);
                 }
             }
+            rc::SeamFx::link_revive => {
+                if let Some(s) = server {
+                    self.link_revive(&s);
+                }
+            }
             rc::SeamFx::room_sub_rooms => {
                 let listed = self.rooms.get(id).and_then(|r| r.carried.as_ref()).and_then(|c| c.sub_rooms.clone());
                 if let (Some(s), Some(listed)) = (server, listed) {
@@ -657,6 +702,9 @@ impl Core {
         let e = rb::effect(f).event;
         match e {
             Some(rb::RoomEvent::Joined) => {
+                if self.rooms.get(id).is_none_or(|r| r.st.rs != rc::RoomSt::JOINED) {
+                    return;
+                }
                 if let Some(r) = self.rooms.get_mut(id) {
                     r.rebuilding = false;
                     r.join_pending = true;
@@ -677,7 +725,7 @@ impl Core {
                 for tx in r.join_waiters.drain(..) {
                     let _ = tx.send(Err(err.clone()));
                 }
-                if r.st.rs == rc::RoomSt::NONE && !r.st.rejoin {
+                if r.st.rs == rc::RoomSt::NONE && !r.st.want {
                     r.closed = true;
                 }
                 self.emit(Event::JoinFailed { room: id.to_string(), error: err });

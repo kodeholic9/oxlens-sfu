@@ -162,14 +162,11 @@ async fn main() {
     let a = args();
     let req = TokenReq { api_key: a.api_key.clone(), api_secret: a.api_secret.clone(), user_id: a.user.clone(), participant_type: Some(2), hidden: Some(false), metadata: None, permission: None };
     let root = a.tls_root.as_ref().map(|p| std::fs::read(p).expect("tls 뿌리 PEM"));
-    let token = match oxpeer::issue_token_with_root(&a.base, &req, root.as_deref()).await {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("토큰 발급 실패: {e}");
-            std::process::exit(1);
-        }
-    };
-    let mut cfg = Config::new(&a.base, token);
+    let (base, pem) = (a.base.clone(), root.clone());
+    let mut cfg = Config::new(&a.base, move || {
+        let (base, req, pem) = (base.clone(), req.clone(), pem.clone());
+        async move { oxpeer::issue_token_with_root(&base, &req, pem.as_deref()).await.map(Some) }
+    });
     cfg.tls_root_pem = root;
     raw_config(&mut cfg, &a);
     let (client, mut events, mut media, _frames) = match Client::create(cfg) {

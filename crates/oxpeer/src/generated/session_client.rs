@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/ses/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 f18d347fd3827a94 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 89a445a4dbfa3691 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -95,16 +95,17 @@ impl Token {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Wait {
     NONE,
+    TOKEN,
     BIND,
     RESUME,
 }
 impl Wait {
-    pub const ALL: &'static [Wait] = &[Wait::NONE, Wait::BIND, Wait::RESUME];
+    pub const ALL: &'static [Wait] = &[Wait::NONE, Wait::TOKEN, Wait::BIND, Wait::RESUME];
     pub fn as_str(self) -> &'static str {
-        match self { Wait::NONE => "NONE", Wait::BIND => "BIND", Wait::RESUME => "RESUME", }
+        match self { Wait::NONE => "NONE", Wait::TOKEN => "TOKEN", Wait::BIND => "BIND", Wait::RESUME => "RESUME", }
     }
     pub fn parse(s: &str) -> Option<Wait> {
-        match s { "NONE" => Some(Wait::NONE), "BIND" => Some(Wait::BIND), "RESUME" => Some(Wait::RESUME), _ => None }
+        match s { "NONE" => Some(Wait::NONE), "TOKEN" => Some(Wait::TOKEN), "BIND" => Some(Wait::BIND), "RESUME" => Some(Wait::RESUME), _ => None }
     }
 }
 
@@ -114,17 +115,17 @@ pub enum Fx {
     #[cfg_attr(feature = "serde", serde(rename = "app.bug"))] app_bug,
     #[cfg_attr(feature = "serde", serde(rename = "app.connected"))] app_connected,
     #[cfg_attr(feature = "serde", serde(rename = "app.disconnected"))] app_disconnected,
-    #[cfg_attr(feature = "serde", serde(rename = "app.need_token"))] app_need_token,
     #[cfg_attr(feature = "serde", serde(rename = "app.rebuilt"))] app_rebuilt,
     #[cfg_attr(feature = "serde", serde(rename = "app.resumed"))] app_resumed,
+    #[cfg_attr(feature = "serde", serde(rename = "token.fetch"))] token_fetch,
 }
 impl Fx {
-    pub const ALL: &'static [Fx] = &[Fx::app_bug, Fx::app_connected, Fx::app_disconnected, Fx::app_need_token, Fx::app_rebuilt, Fx::app_resumed];
+    pub const ALL: &'static [Fx] = &[Fx::app_bug, Fx::app_connected, Fx::app_disconnected, Fx::app_rebuilt, Fx::app_resumed, Fx::token_fetch];
     pub fn as_str(self) -> &'static str {
-        match self { Fx::app_bug => "app.bug", Fx::app_connected => "app.connected", Fx::app_disconnected => "app.disconnected", Fx::app_need_token => "app.need_token", Fx::app_rebuilt => "app.rebuilt", Fx::app_resumed => "app.resumed", }
+        match self { Fx::app_bug => "app.bug", Fx::app_connected => "app.connected", Fx::app_disconnected => "app.disconnected", Fx::app_rebuilt => "app.rebuilt", Fx::app_resumed => "app.resumed", Fx::token_fetch => "token.fetch", }
     }
     pub fn parse(s: &str) -> Option<Fx> {
-        match s { "app.bug" => Some(Fx::app_bug), "app.connected" => Some(Fx::app_connected), "app.disconnected" => Some(Fx::app_disconnected), "app.need_token" => Some(Fx::app_need_token), "app.rebuilt" => Some(Fx::app_rebuilt), "app.resumed" => Some(Fx::app_resumed), _ => None }
+        match s { "app.bug" => Some(Fx::app_bug), "app.connected" => Some(Fx::app_connected), "app.disconnected" => Some(Fx::app_disconnected), "app.rebuilt" => Some(Fx::app_rebuilt), "app.resumed" => Some(Fx::app_resumed), "token.fetch" => Some(Fx::token_fetch), _ => None }
     }
 }
 
@@ -155,18 +156,19 @@ impl SeamFx {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TimerName {
     TBind,
+    TToken,
     TReq,
     THb,
     Backoff,
     TStable,
 }
 impl TimerName {
-    pub const ALL: &'static [TimerName] = &[TimerName::TBind, TimerName::TReq, TimerName::THb, TimerName::Backoff, TimerName::TStable];
+    pub const ALL: &'static [TimerName] = &[TimerName::TBind, TimerName::TToken, TimerName::TReq, TimerName::THb, TimerName::Backoff, TimerName::TStable];
     pub fn as_str(self) -> &'static str {
-        match self { TimerName::TBind => "TBind", TimerName::TReq => "TReq", TimerName::THb => "THb", TimerName::Backoff => "Backoff", TimerName::TStable => "TStable", }
+        match self { TimerName::TBind => "TBind", TimerName::TToken => "TToken", TimerName::TReq => "TReq", TimerName::THb => "THb", TimerName::Backoff => "Backoff", TimerName::TStable => "TStable", }
     }
     pub fn parse(s: &str) -> Option<TimerName> {
-        match s { "TBind" => Some(TimerName::TBind), "TReq" => Some(TimerName::TReq), "THb" => Some(TimerName::THb), "Backoff" => Some(TimerName::Backoff), "TStable" => Some(TimerName::TStable), _ => None }
+        match s { "TBind" => Some(TimerName::TBind), "TToken" => Some(TimerName::TToken), "TReq" => Some(TimerName::TReq), "THb" => Some(TimerName::THb), "Backoff" => Some(TimerName::Backoff), "TStable" => Some(TimerName::TStable), _ => None }
     }
 }
 
@@ -208,12 +210,14 @@ pub struct St {
     #[cfg_attr(feature = "serde", serde(rename = "winMs"))]
     pub win_ms: i64,
     pub token: Token,
+    pub asked: bool,
+    pub est: bool,
     #[cfg_attr(feature = "serde", serde(rename = "pcAsk"))]
     pub pc_ask: PcMode,
     pub pcm: PcMode,
 }
 pub fn initial() -> St {
-    St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, sid: 0, sent: 0, late: false, tries: 0, hb: false, hb_ms: 0, win_ms: 0, token: Token::VALID, pc_ask: PcMode::V2pc, pcm: PcMode::V2pc }
+    St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, sid: 0, sent: 0, late: false, tries: 0, hb: false, hb_ms: 0, win_ms: 0, token: Token::NONE, asked: false, est: false, pc_ask: PcMode::V2pc, pcm: PcMode::V2pc }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,10 +275,10 @@ pub struct Step {
 
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_down_all, "FLR", &["CDown"]), (SeamFx::media_close_all, "LINK", &["CCloseAll"]), (SeamFx::media_repair, "LINK", &["CRepair"]), (SeamFx::pub_reregister_all, "PUB", &["CReregister"]), (SeamFx::pub_resume_check, "PUB", &["CResumeCheck"]), (SeamFx::rooms_close_all, "ROOM", &["CCloseAll"]), (SeamFx::rooms_down_all, "ROOM", &["CDownAll"]), (SeamFx::rooms_rejoin, "ROOM", &["CRejoin"]), (SeamFx::rooms_snapshot, "ROOM", &["CResumeSnap"])];
 pub const REACTS: &[(&str, &[&str])] = &[];
-pub const READS: &[(&str, &[&str])] = &[("bind_res.marked", &["ROOM.rejoin"]), ("resume_res.dead", &["LINK.assoc", "LINK.ice"]), ("drop.carry", &["ROOM.rs", "PUB.ps"])];
+pub const READS: &[(&str, &[&str])] = &[];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
-    match t { TimerName::TBind => Some(10000), TimerName::TReq => Some(30000), TimerName::THb => Some(10000), TimerName::Backoff => None, TimerName::TStable => Some(10000), }
+    match t { TimerName::TBind => Some(10000), TimerName::TToken => Some(10000), TimerName::TReq => Some(30000), TimerName::THb => Some(10000), TimerName::Backoff => None, TimerName::TStable => Some(10000), }
 }
 #[allow(non_upper_case_globals)]
 pub mod counts {
@@ -300,8 +304,11 @@ fn done(prev: &St, s: St, label: &'static str, out: Vec<Tx>, fx: Vec<Fx>, seams:
 
 pub fn armed(s: &St) -> Vec<TimerName> {
     let mut on = Vec::new();
-    if s.wait == Wait::BIND {
+    if s.sock == Sock::OPENING || s.wait == Wait::BIND {
         on.push(TimerName::TBind);
+    }
+    if s.cs == Conn::CONNECTING && s.wait == Wait::TOKEN {
+        on.push(TimerName::TToken);
     }
     if s.wait == Wait::RESUME {
         on.push(TimerName::TReq);
@@ -309,7 +316,7 @@ pub fn armed(s: &St) -> Vec<TimerName> {
     if s.hb && s.sock == Sock::OPEN {
         on.push(TimerName::THb);
     }
-    if (s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) && s.sock == Sock::CLOSED {
+    if (s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) && s.sock == Sock::CLOSED && s.wait != Wait::TOKEN {
         on.push(TimerName::Backoff);
     }
     if s.cs == Conn::ACTIVE && s.tries > 0 {
@@ -319,20 +326,29 @@ pub fn armed(s: &St) -> Vec<TimerName> {
 }
 
 pub fn connect(s: &St) -> Option<Step> {
-    if !(s.cs == Conn::DISCONNECTED) {
+    if !(s.cs == Conn::DISCONNECTED || (s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) && s.sock == Sock::CLOSED && s.wait != Wait::TOKEN) {
         return None;
     }
-    if s.token == Token::NONE {
-        return Some(done(s, s.clone(), "SES.C.DISCONNECTED.connect_no_token", vec![], vec![Fx::app_need_token], vec![], vec![]));
+    if s.cs == Conn::DISCONNECTED {
+        return Some(done(s, St { cs: Conn::CONNECTING, wait: Wait::TOKEN, token: Token::NONE, asked: true, tries: 0, late: false, sid: 0, est: false, ..s.clone() }, "SES.C.DISCONNECTED.connect", vec![], vec![Fx::token_fetch], vec![], vec![]));
     }
-    Some(done(s, St { cs: Conn::CONNECTING, sock: Sock::OPENING, tries: 0, late: false, ..s.clone() }, "SES.C.DISCONNECTED.connect", vec![], vec![], vec![], vec![]))
+    if s.cs == Conn::CONNECTING && s.token == Token::NONE {
+        return Some(done(s, St { wait: Wait::TOKEN, asked: true, ..s.clone() }, "SES.C.CONNECTING.connect_now_token", vec![], vec![Fx::token_fetch], vec![], vec![]));
+    }
+    Some(done(s, St { sock: Sock::OPENING, ..s.clone() }, "SES.C.any.connect_now", vec![], vec![], vec![], vec![]))
 }
 
-pub fn new_token(s: &St) -> Option<Step> {
-    if !(s.cs == Conn::DISCONNECTED && s.token != Token::VALID) {
+pub fn token_res(s: &St, t: Token, end: bool) -> Option<Step> {
+    if !(s.cs == Conn::CONNECTING && s.wait == Wait::TOKEN) {
         return None;
     }
-    Some(done(s, St { token: Token::VALID, ..s.clone() }, "SES.C.DISCONNECTED.new_token", vec![], vec![], vec![], vec![]))
+    if t != Token::NONE {
+        return Some(done(s, St { token: t, wait: Wait::NONE, sock: Sock::OPENING, ..s.clone() }, "SES.C.CONNECTING.token_ok", vec![], vec![], vec![], vec![]));
+    }
+    if end {
+        return Some(done(s, St { cs: Conn::DISCONNECTED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.token_end", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
+    }
+    Some(done(s, St { wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.token_fail", vec![], vec![], vec![], vec![]))
 }
 
 pub fn sock_open(s: &St) -> Option<Step> {
@@ -348,30 +364,33 @@ pub fn sock_open(s: &St) -> Option<Step> {
     Some(done(s, St { sock: Sock::OPEN, wait: Wait::BIND, sent: s.sid, ..s.clone() }, "SES.C.RESUMING.open", vec![Tx::Bind { token: s.token, pc_mode: s.pc_ask, session_id: Some(s.sid) }], vec![], vec![], vec![]))
 }
 
-pub fn bind_res(s: &St, m: &BindResMsg, marked: bool) -> Option<Step> {
+pub fn bind_res(s: &St, m: &BindResMsg) -> Option<Step> {
     if !(s.cs == Conn::CONNECTING || s.cs == Conn::RESUMING) {
         return None;
     }
-    if s.cs == Conn::CONNECTING && m.part == Part::res && marked {
-        return Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, wait: Wait::NONE, hb: true, cs: Conn::ACTIVE, ..s.clone() }, "SES.C.CONNECTING.bind_ok_rebuild", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]));
+    if s.cs == Conn::CONNECTING && m.part == Part::res && s.est {
+        return Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, wait: Wait::NONE, hb: true, asked: false, cs: Conn::ACTIVE, ..s.clone() }, "SES.C.CONNECTING.bind_ok_rebuild", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]));
     }
     if s.cs == Conn::CONNECTING && m.part == Part::res {
-        return Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, wait: Wait::NONE, hb: true, cs: Conn::ACTIVE, ..s.clone() }, "SES.C.CONNECTING.bind_ok", vec![], vec![Fx::app_connected], vec![], vec![]));
+        return Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, wait: Wait::NONE, hb: true, asked: false, est: true, cs: Conn::ACTIVE, ..s.clone() }, "SES.C.CONNECTING.bind_ok", vec![], vec![Fx::app_connected], vec![], vec![]));
     }
     if s.cs == Conn::CONNECTING && m.code == 2002 {
-        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_2002", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }], vec![]));
+        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_2002", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
+    }
+    if s.cs == Conn::CONNECTING && m.code == 2003 && s.asked {
+        return Some(done(s, St { sock: Sock::CLOSED, wait: Wait::NONE, token: Token::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_2003_again", vec![], vec![], vec![], vec![]));
     }
     if s.cs == Conn::CONNECTING && m.code == 2003 {
-        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, token: Token::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_2003", vec![], vec![Fx::app_need_token], vec![], vec![]));
+        return Some(done(s, St { sock: Sock::CLOSED, wait: Wait::TOKEN, token: Token::NONE, asked: true, ..s.clone() }, "SES.C.CONNECTING.bind_2003", vec![], vec![Fx::token_fetch], vec![], vec![]));
     }
     if s.cs == Conn::CONNECTING && m.code < 2000 {
-        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_1xxx", vec![], vec![Fx::app_bug], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }], vec![]));
+        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_1xxx", vec![], vec![Fx::app_bug], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
     }
     if s.cs == Conn::CONNECTING {
         return Some(done(s, St { sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.bind_fail", vec![], vec![], vec![], vec![]));
     }
     if m.code == 2003 {
-        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, token: Token::NONE, ..s.clone() }, "SES.C.RESUMING.bind_2003", vec![], vec![Fx::app_need_token], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
+        return Some(done(s, St { cs: Conn::CONNECTING, sock: Sock::CLOSED, wait: Wait::TOKEN, token: Token::NONE, asked: true, sid: 0, late: false, ..s.clone() }, "SES.C.RESUMING.bind_2003", vec![], vec![Fx::token_fetch], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
     }
     if m.code == 2002 {
         return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.RESUMING.bind_2002", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
@@ -388,27 +407,24 @@ pub fn bind_res(s: &St, m: &BindResMsg, marked: bool) -> Option<Step> {
     Some(done(s, St { sid: m.session_id, hb_ms: m.heartbeat_interval, win_ms: m.resume_window_ms, pcm: m.pc_mode, hb: true, wait: Wait::NONE, cs: Conn::ACTIVE, late: false, ..s.clone() }, "SES.C.RESUMING.bind_new", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }, Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]))
 }
 
-pub fn resume_res(s: &St, m: &ResumeResMsg, dead: bool) -> Option<Step> {
+pub fn resume_res(s: &St, m: &ResumeResMsg) -> Option<Step> {
     if !(s.cs == Conn::RESUMING) {
         return None;
     }
-    if m.part == Part::res && dead {
-        return Some(done(s, St { cs: Conn::ACTIVE, wait: Wait::NONE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_ok_repair", vec![], vec![Fx::app_resumed], vec![Seam { fx: SeamFx::rooms_snapshot, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_resume_check, to: "PUB", at: "all" }, Seam { fx: SeamFx::media_repair, to: "LINK", at: "all" }], vec![]));
-    }
     if m.part == Part::res {
-        return Some(done(s, St { cs: Conn::ACTIVE, wait: Wait::NONE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_ok", vec![], vec![Fx::app_resumed], vec![Seam { fx: SeamFx::rooms_snapshot, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_resume_check, to: "PUB", at: "all" }], vec![]));
+        return Some(done(s, St { cs: Conn::ACTIVE, wait: Wait::NONE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_ok", vec![], vec![Fx::app_resumed], vec![Seam { fx: SeamFx::rooms_snapshot, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_resume_check, to: "PUB", at: "all" }, Seam { fx: SeamFx::media_repair, to: "LINK", at: "all" }], vec![]));
     }
     Some(done(s, St { wait: Wait::NONE, cs: Conn::ACTIVE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_2008", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }, Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]))
 }
 
-pub fn drop(s: &St, c: i64, carry: bool) -> Step {
+pub fn drop(s: &St, c: i64) -> Step {
     if c == 1008 || c == 2001 || c == 4006 || c == 4007 || c == 2010 {
         return done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.drop_final", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]);
     }
     if c == 2009 || c == 5004 {
         return done(s, St { cs: Conn::CONNECTING, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, sid: 0, late: false, ..s.clone() }, "SES.C.any.drop_reclaimed", vec![], vec![], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]);
     }
-    if carry {
+    if s.sid != 0 {
         return done(s, St { cs: Conn::RESUMING, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, late: if s.cs == Conn::ACTIVE || s.wait == Wait::RESUME { false } else { s.late }, ..s.clone() }, "SES.C.any.drop_carry", vec![], vec![], vec![], vec![]);
     }
     done(s, St { cs: Conn::CONNECTING, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.drop", vec![], vec![], vec![], vec![])
@@ -421,14 +437,14 @@ pub fn late(s: &St) -> Option<Step> {
     Some(done(s, St { late: true, ..s.clone() }, "SES.C.RESUMING.window_passed", vec![], vec![], vec![], vec![]))
 }
 
-pub fn disconnect(s: &St) -> Step {
-    if s.cs == Conn::DISCONNECTED {
-        return done(s, s.clone(), "SES.C.DISCONNECTED.disconnect", vec![], vec![], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }], vec![]);
+pub fn disconnect(s: &St) -> Option<Step> {
+    if !(s.cs != Conn::DISCONNECTED) {
+        return None;
     }
     if s.cs == Conn::ACTIVE {
-        return done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.ACTIVE.disconnect", vec![Tx::Leave], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]);
+        return Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.ACTIVE.disconnect", vec![Tx::Leave], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
     }
-    done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.disconnect", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![])
+    Some(done(s, St { cs: Conn::DISCONNECTED, sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.disconnect", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]))
 }
 
 pub fn token_aged(s: &St) -> Step {
@@ -443,6 +459,9 @@ pub fn expire(s: &St, t: TimerName) -> Option<Step> {
         TimerName::TBind => {
             Some(done(s, St { sock: Sock::CLOSED, wait: Wait::NONE, ..s.clone() }, "SES.C.any.TBind", vec![], vec![], vec![], vec![]))
         }
+        TimerName::TToken => {
+            Some(done(s, St { wait: Wait::NONE, ..s.clone() }, "SES.C.CONNECTING.TToken", vec![], vec![], vec![], vec![]))
+        }
         TimerName::TReq => {
             Some(done(s, St { sock: Sock::CLOSED, wait: Wait::NONE, hb: false, ..s.clone() }, "SES.C.any.TReq", vec![], vec![], vec![], vec![]))
         }
@@ -450,13 +469,16 @@ pub fn expire(s: &St, t: TimerName) -> Option<Step> {
             Some(done(s, s.clone(), "SES.C.any.THb", vec![Tx::Heartbeat], vec![], vec![], vec![]))
         }
         TimerName::Backoff => {
+            if s.cs == Conn::CONNECTING && s.token == Token::NONE && s.tries < counts::CBackoff {
+                return Some(done(s, St { wait: Wait::TOKEN, asked: true, tries: s.tries + 1, ..s.clone() }, "SES.C.CONNECTING.Backoff_token", vec![], vec![Fx::token_fetch], vec![], vec![]));
+            }
             if s.tries < counts::CBackoff {
                 return Some(done(s, St { sock: Sock::OPENING, tries: s.tries + 1, ..s.clone() }, "SES.C.any.Backoff", vec![], vec![], vec![], vec![]));
             }
             if s.cs == Conn::RESUMING {
                 return Some(done(s, St { cs: Conn::DISCONNECTED, ..s.clone() }, "SES.C.RESUMING.Backoff_exhaust", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]));
             }
-            Some(done(s, St { cs: Conn::DISCONNECTED, ..s.clone() }, "SES.C.CONNECTING.Backoff_exhaust", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }], vec![]))
+            Some(done(s, St { cs: Conn::DISCONNECTED, ..s.clone() }, "SES.C.CONNECTING.Backoff_exhaust", vec![], vec![Fx::app_disconnected], vec![Seam { fx: SeamFx::rooms_close_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }], vec![]))
         }
         TimerName::TStable => {
             Some(done(s, St { tries: 0, ..s.clone() }, "SES.C.any.TStable", vec![], vec![], vec![], vec![]))
@@ -471,13 +493,13 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
     }
     Ok(match entry {
         "connect" => connect(s),
-        "newToken" => new_token(s),
+        "tokenRes" => token_res(s, arg::<Token>(a, 0)?, arg::<bool>(a, 1)?),
         "sockOpen" => sock_open(s),
-        "bindRes" => bind_res(s, &arg::<BindResMsg>(a, 0)?, arg::<bool>(a, 1)?),
-        "resumeRes" => resume_res(s, &arg::<ResumeResMsg>(a, 0)?, arg::<bool>(a, 1)?),
-        "drop" => Some(drop(s, arg::<i64>(a, 0)?, arg::<bool>(a, 1)?)),
+        "bindRes" => bind_res(s, &arg::<BindResMsg>(a, 0)?),
+        "resumeRes" => resume_res(s, &arg::<ResumeResMsg>(a, 0)?),
+        "drop" => Some(drop(s, arg::<i64>(a, 0)?)),
         "late" => late(s),
-        "disconnect" => Some(disconnect(s)),
+        "disconnect" => disconnect(s),
         "tokenAged" => Some(token_aged(s)),
         "expire" => expire(s, arg::<TimerName>(a, 0)?),
         _ => return Err(format!("모르는 입구 {entry}")),

@@ -3,6 +3,8 @@
 //! 앱 표면 — 핸들(`Client`) · 사건 통(`Events`) · 미디어 통 둘(`Media` 패킷 · `Frames` 프레임 — 트랙마다 고른 단위대로). 콜백을 받지 않는다 — 앱이 통에서 꺼내 간다.
 //! 사건 이름은 SDK 정의서 효과 표의 것이다(SDK:IMPL-API-EVENT-MAP — 플랫폼 공유 계약) · 서버사이드에 해당하지 않는 것(장치 · 재생 · 발행)은 없다(SDK:RULE-PLAT-SERVER).
 
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
@@ -14,12 +16,42 @@ pub use crate::link::recv::{MediaFrame, Unit};
 pub use crate::link::send::{OutFrame, RtpTime};
 pub use crate::link::transport::{MediaPacket, Source};
 
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+type TokenFuture = Pin<Box<dyn Future<Output = Result<Option<String>, BoxError>> + Send>>;
+
+#[derive(Clone)]
+pub struct TokenProvider(Arc<dyn Fn() -> TokenFuture + Send + Sync>);
+
+impl TokenProvider {
+    pub fn new<F, Fut, E>(f: F) -> TokenProvider
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<String>, E>> + Send + 'static,
+        E: Into<BoxError>,
+    {
+        TokenProvider(Arc::new(move || {
+            let answer = f();
+            Box::pin(async move { answer.await.map_err(Into::into) })
+        }))
+    }
+
+    pub(crate) fn call(&self) -> TokenFuture {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for TokenProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenProvider")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub base: String,
     pub tls_root_pem: Option<Vec<u8>>,
     pub tls_pin_pem: Option<Vec<u8>>,
-    pub token: String,
+    pub token: TokenProvider,
     pub media_capacity: usize,
     pub frames_capacity: usize,
     pub unit: Unit,
@@ -29,12 +61,17 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(base: impl Into<String>, token: impl Into<String>) -> Config {
+    pub fn new<F, Fut, E>(base: impl Into<String>, token: F) -> Config
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<String>, E>> + Send + 'static,
+        E: Into<BoxError>,
+    {
         Config {
             base: base.into(),
             tls_root_pem: None,
             tls_pin_pem: None,
-            token: token.into(),
+            token: TokenProvider::new(token),
             media_capacity: 4_096,
             frames_capacity: 1_024,
             unit: Unit::Packet,
@@ -86,6 +123,7 @@ pub enum LinkState {
     Wobbly,
     Restarting,
     Rebuilding,
+    Lost,
     Closed,
 }
 
@@ -101,7 +139,6 @@ pub struct LinkInfo {
 #[derive(Clone, Debug)]
 pub enum Event {
     Session(SessionInfo),
-    TokenRequired,
     Closed { code: u16, name: String, retryable: bool },
     Rebuilt,
     Link(LinkInfo),
@@ -118,8 +155,8 @@ pub enum Event {
     Resync { room: String },
     Error { room: Option<String>, error: Error },
     Published { room: String, track_id: String },
-    PublishFailed { room: String },
-    TrackEnded { room: String, track_id: String },
+    PublishFailed { room: String, error: Error },
+    TrackEnded { room: String, track_id: String, reason: String },
     KeyframeRequested { room: String, track_id: String, layer: Option<u8> },
     TargetBitrate { server: String, bps: u64 },
     Ptt { room: String, event: String, ptt: PttInfo },
@@ -363,10 +400,6 @@ impl Client {
         let (tx, rx) = oneshot::channel();
         self.send(Cmd::Leave(room.to_string(), tx))?;
         rx.await.map_err(|_| Error::closed("CLOSED"))?
-    }
-
-    pub fn set_token(&self, token: impl Into<String>) -> Result<(), Error> {
-        self.send(Cmd::SetToken(token.into()))
     }
 
     pub async fn close(&self) {

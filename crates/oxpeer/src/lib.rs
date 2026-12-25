@@ -7,8 +7,9 @@
 //! ```no_run
 //! # async fn f() -> Result<(), oxpeer::Error> {
 //! let req = oxpeer::TokenReq { api_key: "k".into(), api_secret: "s".into(), user_id: "rec-1".into(), participant_type: Some(1), hidden: Some(true), metadata: None, permission: None };
-//! let token = oxpeer::issue_token("http://127.0.0.1:19745/media", &req).await?;
-//! let (client, mut events, mut media, _frames) = oxpeer::Client::open(oxpeer::Config::new("http://127.0.0.1:19745/media", token)).await?;
+//! let base = "http://127.0.0.1:19745/media";
+//! let token = move || { let req = req.clone(); async move { oxpeer::issue_token(base, &req).await.map(Some) } };
+//! let (client, mut events, mut media, _frames) = oxpeer::Client::open(oxpeer::Config::new(base, token)).await?;
 //! client.join("ch-1").await?;
 //! while let Some(p) = media.next().await { let _ = (p.track_id, p.payload); }
 //! # let _ = events.next().await; Ok(()) }
@@ -32,11 +33,13 @@ mod token;
 mod wire;
 
 #[cfg(test)]
+mod recover_test;
+#[cfg(test)]
 mod ses_end_test;
 #[cfg(all(test, feature = "serde"))]
 mod vectors_test;
 
-pub use api::{floor, new_msg_id, ChatSource, Client, Config, Duplex, Event, Events, FloorCause, Frames, Health, Kind, Layer, LinkInfo, LinkState, LocalTrack, Media, MediaFrame, MediaPacket, MemberInfo, OutFrame, Permission, PttInfo, RoomView, RtpTime, SessionInfo, SessionState, Snapshot, Source, Stats, TokenReq, TrackEntry, TrackEntryType, TrackSpec, Transition, Transitions, Unit};
+pub use api::{floor, new_msg_id, ChatSource, Client, Config, Duplex, Event, Events, FloorCause, Frames, Health, Kind, Layer, LinkInfo, LinkState, LocalTrack, Media, MediaFrame, MediaPacket, MemberInfo, OutFrame, Permission, PttInfo, RoomView, RtpTime, SessionInfo, SessionState, Snapshot, Source, Stats, TokenProvider, TokenReq, TrackEntry, TrackEntryType, TrackSpec, Transition, Transitions, Unit};
 pub use error::{Category, Error};
 pub use token::{issue_token, issue_token_with_root};
 pub use generated::session_client::{LADDER as SESSION_LADDER, Ladder};

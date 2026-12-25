@@ -110,7 +110,11 @@ fn a_room_closed_ends_the_job_and_a_kick_rejoins() {
     assert_eq!(on_event("r1", &closed), Leave::Closed, "C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-6② room_closed ends the bot room job");
     assert_eq!(on_event("r1", &kicked), Leave::Rejoin);
     assert_eq!(on_event("r1", &other), Leave::Stay, "another room's closing is not this job's");
-    assert_eq!(on_event("r1", &oxpeer::Event::TokenRequired), Leave::Token);
+    let link = |state| oxpeer::Event::Link(oxpeer::LinkInfo { server: "sfu-1".into(), state, rung: 0, attempt: 0, cause: None });
+    let done = oxpeer::Event::Closed { code: 0, name: "TRANSPORT".into(), retryable: true };
+    assert_eq!(on_event("r1", &done), Leave::Reattach, "연:DEV-SES-GIVE-UP-CLOSES 세션이 닫혔으면 접속부터 다시 한다");
+    assert_eq!(on_event("r1", &link(oxpeer::LinkState::Lost)), Leave::Reenter, "연:DEV-LINK-GIVE-UP 미디어만 포기했으면 세션은 둔 채 방을 나갔다 다시 든다");
+    assert_eq!(on_event("r1", &link(oxpeer::LinkState::Rebuilding)), Leave::Stay, "다시 세우는 중은 SDK 의 몫이다");
 }
 
 #[test]

@@ -1,0 +1,605 @@
+// author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:DEV-SES-TOKEN-PROVIDER · 연:DEV-SES-GIVE-UP-CLOSES · 연:DEV-SES-CONNECT-NOW · 연:DEV-SES-FRESH-REJOIN · 연:DEV-LINK-GIVE-UP · 연:DEV-ROOM-LEAVE-OFFLINE · SDK:IMPL-SES-API · SDK:IMPL-FLR-BUTTON · model: claude-opus-5-6
+//! 복구 — 가짜 hub(진짜 WebSocket · HTTP) 위의 진짜 클라이언트가 토큰을 스스로 구하고 · 정한 만큼만 다시 해 보고 · 포기하면 스스로 닫는가. 방과 미디어 연결은 서로 다른 단계다.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::generated::ws_wire::Op;
+use crate::wire::frame::{self, Kind};
+use crate::{Client, Config, Duplex, Event, Events, Frames, Health, LinkState, Media, SessionState, TrackSpec};
+
+const DEAD_PORT: u16 = 9;
+const PUSH_PID: u32 = 900_000;
+
+#[derive(Default)]
+struct World {
+    socks: Mutex<Vec<Vec<(u16, Value)>>>,
+    binds: Mutex<VecDeque<(u16, &'static str)>>,
+    out: Mutex<Option<mpsc::UnboundedSender<Option<Vec<u8>>>>>,
+    http: Mutex<Vec<String>>,
+    deny: AtomicBool,
+    cut_joins: AtomicUsize,
+    sessions: AtomicUsize,
+    joins: AtomicUsize,
+    old_token: AtomicBool,
+    inside: Mutex<BTreeSet<String>>,
+    media: std::sync::OnceLock<u16>,
+}
+
+impl World {
+    fn sockets(&self) -> usize {
+        self.socks.lock().expect("기록").len()
+    }
+
+    fn sent(&self, op: Op) -> Vec<Value> {
+        self.socks.lock().expect("기록").iter().flatten().filter(|(o, _)| *o == op.as_u16()).map(|(_, b)| b.clone()).collect()
+    }
+
+    fn rooms(&self) -> Vec<String> {
+        self.inside.lock().expect("방").iter().cloned().collect()
+    }
+
+    fn tokens(&self) -> Vec<String> {
+        self.sent(Op::Bind).iter().map(|b| b["token"].as_str().unwrap_or("").to_string()).collect()
+    }
+
+    fn refuse(&self, code: u16, name: &'static str) {
+        self.binds.lock().expect("답").push_back((code, name));
+    }
+
+    fn push(&self, op: Op, body: &Value) {
+        if let Some(o) = self.out.lock().expect("보냄").as_ref() {
+            let _ = o.send(Some(frame::encode(Kind::Msg, op.as_u16(), PUSH_PID, body)));
+        }
+    }
+
+    fn suspect(&self, sfu: &str) {
+        self.push(Op::LinkEvent, &json!({ "type": "suspect", "sfu_id": sfu, "ufrag": "uf" }));
+    }
+
+    fn cut(&self) {
+        if let Some(o) = self.out.lock().expect("보냄").take() {
+            let _ = o.send(None);
+        }
+    }
+
+    fn answer(&self, op: Op, b: &Value) -> Option<(Kind, Value)> {
+        let room = b["room_id"].as_str().unwrap_or("").to_string();
+        Some(match op {
+            Op::Bind => match self.binds.lock().expect("답").pop_front() {
+                Some((code, name)) => (Kind::Fail, json!({ "code": code, "name": name, "permanent": false })),
+                None => {
+                    let sid = b["session_id"].as_str().map_or_else(
+                        || {
+                            self.inside.lock().expect("방").clear();
+                            format!("S-{}", self.sessions.fetch_add(1, Ordering::SeqCst) + 1)
+                        },
+                        str::to_string,
+                    );
+                    (Kind::Ok, json!({ "user_id": "u1", "server_ver": 1, "heartbeat_interval": 30_000, "session_id": sid, "resume_window_ms": 60_000, "pc_mode": "1pc" }))
+                }
+            },
+            Op::Resume => {
+                let snap = |r: &str| (r.to_string(), json!({ "participants": [], "me": me(), "tracks": [], "version": { "epoch": "E1", "seq": 1 } }));
+                (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": [], "mline_tables": [] }))
+            }
+            Op::RoomJoin => {
+                let n = self.joins.fetch_add(1, Ordering::SeqCst);
+                self.inside.lock().expect("방").insert(room.clone());
+                let sfu = if room == "far" { "sfu-2" } else { "sfu-1" };
+                (Kind::Ok, json!({
+                    "room_id": room, "join_id": b["join_id"].as_str().map_or(format!("J-{n}"), str::to_string), "participants": [], "me": me(), "affiliation": { "sub_rooms": self.rooms(), "pub_room": null },
+                    "server_config": { "sfu_id": sfu, "pc_mode": "1pc", "ice": { "ip": "127.0.0.1", "port": self.media.get().copied().unwrap_or(DEAD_PORT), "publish_ufrag": "uf", "publish_pwd": "pw", "subscribe_ufrag": "uf", "subscribe_pwd": "pw" }, "dtls": { "fingerprint": "sha-256 00", "setup": "passive" }, "codecs": [], "extmap": [], "max_bitrate_bps": 1_000_000 },
+                    "tracks": [], "version": { "epoch": "E1", "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" }, "mline_table": { "sfu_id": sfu, "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
+                }))
+            }
+            Op::RoomLeave => {
+                self.inside.lock().expect("방").remove(&room);
+                (Kind::Ok, json!({ "room_id": room, "affiliation": { "sub_rooms": self.rooms(), "pub_room": null } }))
+            }
+            Op::IceRestart => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
+            Op::PublishTracks if b["action"] == "add" => (Kind::Ok, json!({ "tracks": [{ "track_id": "T-1", "mid": b["tracks"][0]["mid"] }] })),
+            Op::Leave => return None,
+            _ => (Kind::Ok, Value::Null),
+        })
+    }
+
+    async fn ws(self: Arc<Self>, s: tokio::net::TcpStream) {
+        let Ok(ws) = tokio_tungstenite::accept_async(s).await else { return };
+        let (mut tx, mut rx) = ws.split();
+        let (out, mut outs) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
+        let n = {
+            let mut g = self.socks.lock().expect("기록");
+            g.push(Vec::new());
+            g.len() - 1
+        };
+        self.out.lock().expect("보냄").replace(out);
+        loop {
+            tokio::select! {
+                m = rx.next() => {
+                    let Some(Ok(Message::Binary(b))) = m else { return };
+                    let f = frame::decode(&b).expect("프레임");
+                    if f.kind != Kind::Msg {
+                        continue;
+                    }
+                    let Some(op) = Op::from_u16(f.op) else { continue };
+                    self.socks.lock().expect("기록")[n].push((f.op, f.body.clone()));
+                    if op == Op::RoomJoin && self.cut_joins.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |k| k.checked_sub(1)).is_ok() {
+                        return;
+                    }
+                    if let Some((kind, body)) = self.answer(op, &f.body)
+                        && tx.send(Message::Binary(frame::encode(kind, f.op, f.pid, &body))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                o = outs.recv() => match o {
+                    Some(Some(b)) => { let _ = tx.send(Message::Binary(b)).await; }
+                    _ => return,
+                }
+            }
+        }
+    }
+
+    async fn rest(self: Arc<Self>, mut s: tokio::net::TcpStream) {
+        let mut b = vec![0u8; 8_192];
+        let Ok(n) = s.read(&mut b).await else { return };
+        let head = String::from_utf8_lossy(&b[..n]).to_string();
+        let auth = head.lines().find(|l| l.to_ascii_lowercase().starts_with("authorization:")).and_then(|l| l.split_once(':')).map(|x| x.1.trim().to_string()).unwrap_or_default();
+        self.http.lock().expect("요청").push(auth.clone());
+        let refused = self.old_token.load(Ordering::SeqCst) && (auth.is_empty() || auth == "Bearer t1");
+        let (st, body) = if refused {
+            ("401 Unauthorized", json!({ "code": 2003, "name": "TOKEN_EXPIRED", "permanent": false }))
+        } else {
+            ("200 OK", json!({ "room_id": "r1", "name": "r1", "capacity": 10, "user_count": 1, "participants": [], "me": me(), "created_at": 0, "record": [], "media_codecs": { "audio": "opus" }, "version": { "epoch": "E1", "seq": 9 }, "tracks": [] }))
+        };
+        let body = body.to_string();
+        let _ = s.write_all(format!("HTTP/1.1 {st}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+        let _ = s.shutdown().await;
+    }
+}
+
+fn me() -> Value {
+    json!({ "user_id": "u1", "select": false, "participant_type": 0 })
+}
+
+async fn hub() -> (String, Arc<World>) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("포트");
+    let base = format!("http://{}/media", l.local_addr().expect("주소"));
+    let w: Arc<World> = Arc::default();
+    let w2 = w.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let mut b = [0u8; 2_048];
+            let n = s.peek(&mut b).await.unwrap_or(0);
+            let upgrade = String::from_utf8_lossy(&b[..n]).to_ascii_lowercase().contains("upgrade: websocket");
+            if upgrade && w2.deny.load(Ordering::SeqCst) {
+                w2.socks.lock().expect("기록").push(Vec::new());
+                continue;
+            }
+            if upgrade {
+                tokio::spawn(w2.clone().ws(s));
+            } else {
+                tokio::spawn(w2.clone().rest(s));
+            }
+        }
+    });
+    (base, w)
+}
+
+type Answer = Result<Option<String>, String>;
+type Opened = (Client, Events, Media, Frames);
+type Calls = Arc<AtomicUsize>;
+
+fn numbered(calls: &Calls, f: impl Fn(usize) -> Answer + Send + Sync + 'static) -> impl Fn() -> std::future::Ready<Answer> + Send + Sync + 'static {
+    let calls = calls.clone();
+    move || std::future::ready(f(calls.fetch_add(1, Ordering::SeqCst) + 1))
+}
+
+fn always(n: usize) -> Answer {
+    Ok(Some(format!("t{n}")))
+}
+
+fn count(c: &Calls) -> usize {
+    c.load(Ordering::SeqCst)
+}
+
+async fn opened(base: &str) -> (Opened, Calls) {
+    let calls = Calls::default();
+    (Client::open(Config::new(base, numbered(&calls, always))).await.expect("접속"), calls)
+}
+
+async fn until<T>(ev: &mut Events, secs: u64, what: &str, mut hit: impl FnMut(&Event) -> Option<T>) -> T {
+    let r = tokio::time::timeout(Duration::from_secs(secs), async {
+        while let Some(e) = ev.next().await {
+            if let Some(x) = hit(&e) {
+                return Some(x);
+            }
+        }
+        None
+    });
+    r.await.ok().flatten().unwrap_or_else(|| panic!("{what}"))
+}
+
+async fn within<T>(ms: u64, what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_millis(ms), f).await.unwrap_or_else(|_| panic!("{what}"))
+}
+
+async fn enter(c: &Client, room: &str) {
+    within(3_000, "입장이 끝난다", c.join(room)).await.expect("입장");
+}
+
+fn session(e: &Event, s: SessionState) -> Option<()> {
+    matches!(e, Event::Session(i) if i.state == s).then_some(())
+}
+
+fn joined(e: &Event, r: &str) -> Option<()> {
+    matches!(e, Event::Joined { room } if room == r).then_some(())
+}
+
+fn closed(e: &Event) -> Option<(String, bool)> {
+    if let Event::Closed { name, retryable, .. } = e { Some((name.clone(), *retryable)) } else { None }
+}
+
+fn link(e: &Event, s: LinkState) -> Option<Option<String>> {
+    if let Event::Link(l) = e { (l.state == s).then(|| l.cause.clone()) } else { None }
+}
+
+fn voice() -> TrackSpec {
+    TrackSpec { kind: crate::Kind::Audio, duplex: Duplex::Full, simulcast: false, codec: None }
+}
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+#[tokio::test]
+async fn the_token_is_asked_at_connect_and_at_2003_only() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    until(&mut ev, 5, "같은 세션으로 다시 붙는다", |e| session(e, SessionState::Active)).await;
+    assert_eq!((count(&calls), w.tokens()), (1, vec!["t1".to_string(), "t1".into()]), "DEV-SES-TOKEN-PROVIDER 끊겼다고 토큰을 다시 구하지 않는다");
+    w.refuse(2003, "TOKEN_EXPIRED");
+    w.cut();
+    until(&mut ev, 5, "새 세션", |e| matches!(e, Event::Rebuilt).then_some(())).await;
+    assert_eq!((count(&calls), w.tokens().last().cloned()), (2, Some("t2".into())), "DEV-SES-TOKEN-PROVIDER 2003 이면 함수를 한 번 불러 그 토큰으로 붙는다");
+    until(&mut ev, 8, "DEV-SES-FRESH-REJOIN 방에 다시 든다", |e| joined(e, "r1")).await;
+}
+
+#[tokio::test]
+async fn a_failing_provider_uses_up_an_attempt_and_is_called_again() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let provider = numbered(&calls, |n| match n {
+        1 => Err("백엔드 500".into()),
+        2 => Ok(Some(String::new())),
+        _ => always(n),
+    });
+    let r = Client::open(Config::new(&base, provider)).await;
+    assert!(r.is_ok(), "DEV-SES-TOKEN-PROVIDER 던짐 · 빈 값 뒤에 다시 불러 붙는다");
+    assert_eq!((count(&calls), w.tokens()), (3, vec!["t3".to_string()]), "토큰 없이 소켓을 열지 않는다");
+}
+
+#[tokio::test]
+async fn null_ends_the_connect_at_once() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let (c, mut ev, _m, _f) = Client::create(Config::new(&base, numbered(&calls, |_| Ok(None)))).expect("만들기");
+    let e = within(1_000, "바로 끝난다", c.connect()).await.expect_err("거절");
+    assert_eq!((e.name.as_str(), count(&calls), w.sockets()), ("TOKEN_REFUSED", 1, 0), "DEV-SES-TOKEN-PROVIDER 더는 줄 수 없다 → 바로 포기");
+    pause(400).await;
+    let mut told = 0;
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(50), ev.next()).await {
+        told += usize::from(closed(&e).is_some());
+    }
+    assert_eq!((told, count(&calls)), (0, 1), "처음 접속의 실패는 connect() 의 거절 하나다");
+}
+
+#[tokio::test]
+async fn null_while_recovering_closes_everything_with_the_reason() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let (c, mut ev, _m, _f) = Client::open(Config::new(&base, numbered(&calls, |n| if n == 1 { always(1) } else { Ok(None) }))).await.expect("접속");
+    enter(&c, "r1").await;
+    w.refuse(2003, "TOKEN_EXPIRED");
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    let a = c.clone();
+    let parked = tokio::spawn(async move { a.join("r2").await });
+    let (name, retryable) = until(&mut ev, 5, "closed", closed).await;
+    let e = within(500, "받아 둔 입장이 끝난다", parked).await.expect("일").expect_err("거절");
+    assert_eq!(e.name, "CLOSED", "받아 둔 입장도 close() 와 같게 끝난다");
+    let s = c.snapshot().await.expect("지금 값");
+    assert_eq!((name.as_str(), retryable, s.session.map(|i| i.state), s.rooms.len()), ("TOKEN_REFUSED", false, Some(SessionState::Disconnected), 0), "DEV-SES-GIVE-UP-CLOSES 이유를 알리고 방을 놓는다");
+}
+
+#[tokio::test]
+async fn a_silent_provider_is_given_ten_seconds() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let n = calls.clone();
+    let t0 = Instant::now();
+    let cfg = Config::new(&base, move || {
+        let k = n.fetch_add(1, Ordering::SeqCst) + 1;
+        async move {
+            if k == 1 {
+                std::future::pending::<()>().await;
+            }
+            always(k)
+        }
+    });
+    let r = within(20_000, "T-token 무응답을 끝없이 기다리지 않는다", Client::open(cfg)).await;
+    let took = t0.elapsed();
+    assert!(r.is_ok() && took >= Duration::from_secs(9) && took < Duration::from_secs(13), "T-token 10초 뒤 다시 부른다: {took:?}");
+    assert_eq!((count(&calls), w.tokens()), (2, vec!["t2".to_string()]), "무응답은 한 번의 실패다");
+}
+
+#[tokio::test]
+async fn a_fresh_token_refused_with_2003_is_a_failed_attempt() {
+    let (base, w) = hub().await;
+    w.refuse(2003, "TOKEN_EXPIRED");
+    let (_open, calls) = opened(&base).await;
+    assert_eq!((count(&calls), w.tokens()), (2, vec!["t1".to_string(), "t2".into()]), "갓 받은 토큰도 2003 → 한 번을 쓰고 다시 구한다");
+}
+
+#[tokio::test]
+async fn two_http_401_share_one_token_call() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let n = calls.clone();
+    let (c, mut ev, _m, _f) = Client::open(Config::new(&base, move || {
+        let k = n.fetch_add(1, Ordering::SeqCst) + 1;
+        async move {
+            pause(if k > 1 { 300 } else { 0 }).await;
+            always(k)
+        }
+    }))
+    .await
+    .expect("접속");
+    enter(&c, "r1").await;
+    enter(&c, "r2").await;
+    w.old_token.store(true, Ordering::SeqCst);
+    for r in ["r1", "r2"] {
+        w.push(Op::ParticipantEvent, &json!({ "type": "joined", "room_id": r, "user_id": "u2", "select": false, "participant_type": 0, "version": { "epoch": "E1", "seq": 5 } }));
+    }
+    for _ in 0..2 {
+        until(&mut ev, 5, "재동기 둘", |e| matches!(e, Event::Resync { .. }).then_some(())).await;
+    }
+    let http = w.http.lock().expect("요청").clone();
+    assert_eq!((count(&calls), http.iter().filter(|a| *a == "Bearer t2").count(), http.len()), (2, 2, 4), "DEV-SES-TOKEN-PROVIDER 401 둘이 호출 하나를 함께 기다리고 저마다 한 번 다시: {http:?}");
+}
+
+#[tokio::test]
+async fn ten_failures_give_up_and_close_and_nothing_comes_back_by_itself() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let before = w.sockets();
+    w.deny.store(true, Ordering::SeqCst);
+    w.cut();
+    let (name, retryable) = until(&mut ev, 80, "포기", closed).await;
+    let s = c.snapshot().await.expect("지금 값");
+    assert_eq!((w.sockets() - before, name.as_str(), retryable), (10, "TRANSPORT", true), "DEV-SES-GIVE-UP-CLOSES 열 번 뒤 이유와 함께 끝난다");
+    assert_eq!((s.session.map(|i| (i.state, i.recovering)), s.rooms.len()), (Some((SessionState::Disconnected, false)), 0), "close() 와 같이 방을 놓는다");
+    w.deny.store(false, Ordering::SeqCst);
+    pause(1_500).await;
+    assert_eq!(w.sockets() - before, 10, "포기 뒤에는 스스로 붙지 않는다");
+    within(3_000, "앱이 다시 접속", c.connect()).await.expect("다시 접속");
+    pause(5_500).await;
+    assert_eq!((count(&calls), w.sent(Op::RoomJoin).len(), w.sent(Op::Bind).last().map(|b| b["session_id"].is_null())), (2, 1, Some(true)), "포기 뒤 접속은 처음 접속과 같다 — 토큰부터 구하고 옛 방에 들어가지 않는다");
+}
+
+#[tokio::test]
+async fn connect_while_recovering_skips_the_wait() {
+    let (base, w) = hub().await;
+    let ((c, _ev, _m, _f), _calls) = opened(&base).await;
+    let before = w.sockets();
+    w.deny.store(true, Ordering::SeqCst);
+    w.cut();
+    while w.sockets() - before < 3 {
+        pause(20).await;
+    }
+    pause(100).await;
+    w.deny.store(false, Ordering::SeqCst);
+    within(1_500, "DEV-SES-CONNECT-NOW 남은 대기(2.7초)를 건너뛴다", c.connect()).await.expect("붙는다");
+    assert_eq!(w.sent(Op::Bind).last().map(|b| b["session_id"].clone()), Some(json!("S-1")), "같은 세션으로 잇는다");
+}
+
+#[tokio::test]
+async fn leaving_while_cut_ends_at_once_and_the_room_does_not_come_back() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.deny.store(true, Ordering::SeqCst);
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    within(500, "DEV-ROOM-LEAVE-OFFLINE 퇴장은 그 자리에서 끝난다", c.leave("r1")).await.expect("퇴장");
+    assert_eq!(c.snapshot().await.expect("지금 값").rooms.len(), 0, "방 핸들이 없다");
+    w.deny.store(false, Ordering::SeqCst);
+    until(&mut ev, 10, "다시 붙는다", |e| session(e, SessionState::Active)).await;
+    pause(300).await;
+    assert!(w.sent(Op::RoomLeave).iter().any(|b| b["room_id"] == "r1"), "DEV-ROOM-LEAVE-OFFLINE 붙은 뒤 서버에도 나간다고 알린다");
+    assert_eq!((w.sent(Op::RoomJoin).len(), c.snapshot().await.expect("지금 값").rooms.len()), (1, 0), "스냅샷에 남아 있어도 들어가지 않는다");
+}
+
+#[tokio::test]
+async fn a_room_only_the_server_remembers_is_left() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.inside.lock().expect("방").insert("ghost".into());
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    until(&mut ev, 5, "다시 붙는다", |e| session(e, SessionState::Active)).await;
+    pause(300).await;
+    let left: Vec<Value> = w.sent(Op::RoomLeave).iter().map(|b| b["room_id"].clone()).collect();
+    assert_eq!((left, c.snapshot().await.expect("지금 값").rooms.len()), (vec![json!("ghost")], 1), "DEV-ROOM-LEAVE-OFFLINE 앱이 갖지 않은 방은 서버에서도 나간다");
+}
+
+#[tokio::test]
+async fn joining_while_cut_waits_and_can_be_taken_back() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    w.deny.store(true, Ordering::SeqCst);
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    let (a, b) = (c.clone(), c.clone());
+    let kept = tokio::spawn(async move { a.join("r2").await });
+    let dropped = tokio::spawn(async move { b.join("far").await });
+    pause(50).await;
+    within(500, "퇴장", c.leave("far")).await.expect("퇴장");
+    let e = within(500, "받아 둔 입장을 거둔다", dropped).await.expect("일").expect_err("거절");
+    assert_eq!(e.name, "LEFT", "받아 둔 입장은 퇴장으로 끝난다");
+    w.deny.store(false, Ordering::SeqCst);
+    within(10_000, "붙은 뒤 든다", kept).await.expect("일").expect("입장");
+    let rooms: Vec<Value> = w.sent(Op::RoomJoin).iter().map(|b| b["room_id"].clone()).collect();
+    assert_eq!(rooms, vec![json!("r2")], "거둔 방에는 들어가지 않는다");
+}
+
+#[tokio::test]
+async fn a_room_survives_two_cuts_in_a_row() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    until(&mut ev, 3, "처음 입장", |e| joined(e, "r1")).await;
+    w.refuse(2003, "TOKEN_EXPIRED");
+    w.refuse(5003, "INTERNAL");
+    w.cut_joins.store(1, Ordering::SeqCst);
+    w.cut();
+    until(&mut ev, 5, "새 세션을 여는 중", |e| session(e, SessionState::Connecting)).await;
+    assert_eq!(c.ptt_press("r1", 0).await.err().map(|e| e.name).as_deref(), Some("STATE_RECOVERING"), "SDK:IMPL-FLR-BUTTON 방을 다시 세우는 중에는 그 자리에서 거절한다");
+    until(&mut ev, 30, "DEV-SES-FRESH-REJOIN 다시 들어가는 중에 또 끊겨도 방에 든다", |e| joined(e, "r1")).await;
+    let rooms: Vec<(String, bool)> = c.snapshot().await.expect("지금 값").rooms.into_iter().map(|r| (r.room, r.joined)).collect();
+    assert_eq!((w.sent(Op::RoomJoin).len(), rooms), (3, vec![("r1".to_string(), true)]), "방은 앱의 지시로만 없어진다");
+}
+
+#[tokio::test]
+async fn a_cut_during_the_spread_draws_the_spread_again() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    until(&mut ev, 3, "처음 입장", |e| joined(e, "r1")).await;
+    let kick = || {
+        w.push(Op::Leave, &json!({ "code": 2009, "name": "SESSION_REVOKED", "permanent": false }));
+        w.cut();
+    };
+    kick();
+    until(&mut ev, 5, "새 세션", |e| matches!(e, Event::Rebuilt).then_some(())).await;
+    w.deny.store(true, Ordering::SeqCst);
+    kick();
+    until(&mut ev, 5, "또 끊김", |e| session(e, SessionState::Connecting)).await;
+    pause(crate::generated::sdk_defaults::MASS_JITTER_MS as u64 + 200).await;
+    w.deny.store(false, Ordering::SeqCst);
+    until(&mut ev, 30, "DEV-SES-FRESH-REJOIN · 연:RULE-SES-REBUILD-JITTER 늦춰 둔 다시 들어가기는 버리고 새 세션이 새로 뽑는다", |e| joined(e, "r1")).await;
+    assert_eq!(w.sent(Op::RoomJoin).len(), 2, "다시 들어가기는 하나다");
+}
+
+#[tokio::test]
+async fn two_links_share_one_ws_check() {
+    let (base, w) = hub().await;
+    let ((c, _ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    enter(&c, "far").await;
+    let sent = w.sent(Op::Heartbeat).len();
+    w.suspect("sfu-1");
+    w.suspect("sfu-2");
+    pause(250).await;
+    let servers: Vec<Value> = w.sent(Op::IceRestart).iter().map(|b| b["sfu_id"].clone()).collect();
+    assert_eq!((servers.contains(&json!("sfu-1")), servers.contains(&json!("sfu-2")), w.sent(Op::Heartbeat).len() - sent), (true, true, 1), "SDK:RULE-LINK-LAYERS WS 점검은 세션 하나의 것 — 답 하나로 두 연결이 저마다 다시 해 본다");
+}
+
+#[tokio::test]
+async fn a_lost_link_leaves_the_session_and_the_room_alone() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let _track = within(3_000, "발행", c.publish("r1", voice())).await.expect("발행");
+    w.suspect("sfu-1");
+    let (mut ended, mut cause) = (None, None);
+    until(&mut ev, 90, "DEV-LINK-GIVE-UP 포기 · 트랙 끝", |e| {
+        if let Event::TrackEnded { track_id, reason, .. } = e {
+            ended = Some((track_id.clone(), reason.clone()));
+        }
+        if let Some(why) = link(e, LinkState::Lost) {
+            cause = Some(why);
+        }
+        (ended.is_some() && cause.is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(ended, Some(("T-1".into(), "link_lost".into())), "켜져 있던 트랙이 끝난 이유");
+    assert!(cause.flatten().is_some(), "포기한 까닭이 실린다");
+    assert_eq!(w.sent(Op::IceRestart).len(), 10, "DEV-LINK-GIVE-UP 열 번까지만 다시 해 본다");
+    let s = c.snapshot().await.expect("지금 값");
+    let i = s.session.expect("세션");
+    assert_eq!((i.state, i.recovering, i.health, s.rooms.len(), s.rooms[0].joined, s.rooms[0].published.len()), (SessionState::Active, false, Health::Offline, 1, true, 0), "WS 와 방은 그대로다");
+    w.push(Op::ParticipantEvent, &json!({ "type": "joined", "room_id": "r1", "user_id": "u2", "select": false, "participant_type": 0, "version": { "epoch": "E1", "seq": 2 } }));
+    until(&mut ev, 3, "명단은 그대로 온다", |e| matches!(e, Event::Participants { participants, .. } if participants.iter().any(|p| p.user_id == "u2")).then_some(())).await;
+    let e = within(1_000, "발행 거절", c.publish("r1", voice())).await.err().map(|e| e.name);
+    assert_eq!((e.as_deref(), c.ptt_press("r1", 0).await.err().map(|e| e.name).as_deref()), (Some("LINK_LOST"), Some("LINK_LOST")), "포기한 연결로는 발행 · 발언하지 못한다");
+    let seen = (w.sent(Op::RoomJoin).len(), w.sent(Op::IceRestart).len());
+    pause(1_500).await;
+    assert_eq!((w.sent(Op::RoomJoin).len(), w.sent(Op::IceRestart).len()), seen, "포기 뒤 스스로 다시 하지 않는다");
+    within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
+    enter(&c, "r1").await;
+    until(&mut ev, 3, "나갔다 들어오면 다시 선다", |e| link(e, LinkState::Connecting)).await;
+}
+
+#[tokio::test]
+async fn entering_again_revives_the_link_for_every_room_on_it() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    enter(&c, "r2").await;
+    w.suspect("sfu-1");
+    until(&mut ev, 90, "DEV-LINK-GIVE-UP 미디어 연결을 포기한다", |e| link(e, LinkState::Lost)).await;
+    within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
+    let before = w.sent(Op::RoomJoin).len();
+    let a = c.clone();
+    let j = tokio::spawn(async move { a.join("r1").await });
+    until(&mut ev, 3, "DEV-LINK-GIVE-UP 앱이 다시 들어오면 세운다", |e| link(e, LinkState::Rebuilding)).await;
+    let mut back: Vec<String> = Vec::new();
+    until(&mut ev, 10, "두 방 모두 다시 든다", |e| {
+        if let Event::Joined { room } = e {
+            back.push(room.clone());
+        }
+        (back.len() >= 2).then_some(())
+    })
+    .await;
+    within(5_000, "입장이 끝난다", j).await.expect("일").expect("입장");
+    back.sort();
+    let again = w.sent(Op::RoomJoin)[before..].iter().filter(|b| b["room_id"] == "r2").count();
+    assert_eq!((back, again), (vec!["r1".to_string(), "r2".into()], 1), "같은 서버의 다른 방도 다시 들고 저마다 한 번 알린다");
+}
+
+#[tokio::test]
+async fn a_lost_link_stays_closed_when_the_sdk_itself_enters_again() {
+    let (base, w) = hub().await;
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("미디어 포트");
+    w.media.set(udp.local_addr().expect("주소").port()).expect("한 번");
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let mut b = [0u8; 1_500];
+    within(3_000, "연결을 세우는 동안은 미디어 포트로 보낸다", udp.recv_from(&mut b)).await.expect("패킷");
+    w.suspect("sfu-1");
+    until(&mut ev, 90, "DEV-LINK-GIVE-UP 미디어 연결을 포기한다", |e| link(e, LinkState::Lost)).await;
+    pause(200).await;
+    while udp.try_recv_from(&mut b).is_ok() {}
+    w.push(Op::Leave, &json!({ "code": 2009, "name": "SESSION_REVOKED", "permanent": false }));
+    w.cut();
+    until(&mut ev, 20, "새 세션에 다시 든다", |e| joined(e, "r1")).await;
+    pause(1_500).await;
+    assert!(udp.try_recv_from(&mut b).is_err(), "SDK 가 스스로 한 입장은 포기한 연결을 다시 세우지 않는다");
+}
