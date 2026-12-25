@@ -110,6 +110,8 @@ async fn a_remote_unit_attaches_watches_and_detaches() {
     let got = tokio::time::timeout(Duration::from_secs(2), s.request("r1", "stop")).await;
     assert!(matches!(got, Ok(Ok((UnitState::Running, UnitState::Stopped)))), "S-sym-RULE-OPS-SURFACE-1④ stop on a remote unit answers Running → Stopped: {got:?}");
     assert!(bus.local().is_none(), "S-sym-RULE-OPS-SURFACE-1④ stop detaches — the local Handle is emptied");
+    let kept = s.unit("r1").and_then(|u| u.rec.lock().ok().and_then(|r| r.epoch.clone()));
+    assert_eq!(kept, None, "O-sym-RULE-ERR-ADMIN-CODES-2 전제 — 내려간 유닛은 기동 신원을 쥐지 않는다");
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(s.unit("r1").map(|u| u.state()), Some(UnitState::Stopped), "S-sym-RULE-OPS-SURFACE-1④ a stopped remote unit stays Stopped — it is not attached again");
 

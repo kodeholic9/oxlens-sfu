@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.6 · 운영:RULE-TOOL-ONE · 운영:RULE-TOOL-CONTRACT · 운영:RULE-READ-HISTORY · 운영:RULE-RISK-CONFIRM · 운영:RULE-CTL-SUPERVISOR · 운영:RULE-CTL-CUT · 운영:RULE-CTL-ROOM · 운영:RULE-CTL-LOG-LEVEL · 운영:RULE-READ-BUS-ALL · 운영:RULE-READ-BUS-LINKS · 운영:RULE-READ-USER-MEDIA · 운영:RULE-READ-BOT-DIAG · 운영:RULE-READ-ROOM-MATRIX · 정:CAND-OPS-ADMIN-OUTPUT · model: claude-opus-5-5
-//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · `bus --links`(붙은 hub 하나의 버스 연결) · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다.
+//! oxadmin — 운영 도구 하나 · 사람이 읽는 표가 기본(`--json` 은 raw) · 붙은 hub 를 매번 stderr 첫 줄에 · 되돌릴 수 없는 것은 도구가 먼저 읽은 판 값을 되싣는다 · `user` 는 두 번 읽어 Δ · `bot-diag` 는 봇 방 진단 파일들을 `ts` 로 합쳐 한 줄씩(사람 칸은 줄에 실린 값 그대로 — 모르면 `-`). · `transit` · `bus --user` · `bus --links`(붙은 hub 하나의 버스 연결) · https hub(`--hub-ca`) · 확인값은 대상마다(유닛 `kill` = `epoch` — `status` 에 없으면 싣지 않는다 · 버스 유닛 `stop` · `kill` · `shutdown` = `hub_id`) · `drops` · `transit` 은 닿은 유닛의 0 도 보인다 · 거절은 서버의 답 그대로(`details` 까지).
 
 mod http;
 
@@ -120,7 +120,8 @@ impl Ctx {
         let r = self.hub.request(method, path, body.as_ref())?;
         if r.status >= 300 {
             let f = &r.body;
-            return Err(format!("HTTP {} — {} {} {}", r.status, cell(f.get("code").unwrap_or(&Value::Null)), cell(f.get("name").unwrap_or(&Value::Null)), f.get("message").map(cell).unwrap_or_default()));
+            let details = f.get("details").map(|d| format!(" details={d}")).unwrap_or_default();
+            return Err(format!("HTTP {} — {} {} {}{details}", r.status, cell(f.get("code").unwrap_or(&Value::Null)), cell(f.get("name").unwrap_or(&Value::Null)), f.get("message").map(cell).unwrap_or_default()));
         }
         Ok(r.body)
     }
@@ -352,9 +353,9 @@ fn confirm_query(c: &Ctx, cmd: &str, id: &str) -> Result<String, String> {
             Ok(format!("?confirm={}", enc(&hub_id)))
         }
         Some(_) => {
-            let epoch = arr(&st, "units").iter().find(|u| u["id"].as_str() == Some(id)).and_then(|u| u["epoch"].as_str().map(|s| s.to_string())).ok_or_else(|| format!("유닛 {id} 의 epoch 를 못 읽었다"))?;
+            let Some(epoch) = arr(&st, "units").iter().find(|u| u["id"].as_str() == Some(id)).and_then(|u| u["epoch"].as_str()) else { return Ok(String::new()) };
             eprintln!("if_epoch={epoch}");
-            Ok(format!("?if_epoch={}", enc(&epoch)))
+            Ok(format!("?if_epoch={}", enc(epoch)))
         }
     }
 }
@@ -1177,6 +1178,40 @@ mod ctl_tests {
         assert_eq!(confirm_kind(&st, "stop", "n1"), Ok(None), "process 유닛 stop 은 되돌릴 수 있음");
         assert_eq!(confirm_kind(&st, "kill", "log"), Ok(None), "로거는 서버가 거절한다 — 확인값을 지어 싣지 않는다");
         assert!(confirm_kind(&st, "kill", "nope").is_err());
+    }
+
+    #[test]
+    fn kill_sends_what_status_shows_and_prints_the_answer_as_it_came() {
+        use std::io::{Read, Write};
+        for (unit, sent, answer, wants) in [
+            (json!({ "id": "n1", "kind": "process", "state": "Blocked" }), "/admin/supervisor/kill/n1", (409, json!({ "code": 3009, "name": "PRECONDITION_FAILED", "message": "not running", "details": { "expected": "Running", "actual": "Blocked" } })), vec!["HTTP 409", "3009", "not running", r#""actual":"Blocked""#]),
+            (json!({ "id": "n1", "kind": "process", "state": "Stopping" }), "/admin/supervisor/kill/n1", (400, json!({ "code": 1003, "name": "MISSING_FIELD", "message": "if_epoch" })), vec!["HTTP 400", "1003", "if_epoch"]),
+            (json!({ "id": "n1", "kind": "process", "state": "Running", "epoch": "e1" }), "/admin/supervisor/kill/n1?if_epoch=e1", (200, json!({ "id": "n1", "from": "Running", "to": "Down" })), vec![]),
+        ] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = l.local_addr().expect("addr").port();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                    let (status, body) = if line.starts_with("GET /admin/supervisor/status ") { (200, json!({ "units": [unit] })) } else { answer.clone() };
+                    let _ = tx.send(line);
+                    let body = body.to_string();
+                    let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            let hub = Hub::resolve_with(Some(&format!("127.0.0.1:{port}")), None, None).expect("hub");
+            let out = run(&Ctx { hub, json: false }, &opts(vec!["kill".into(), "n1".into()]).expect("opts"));
+            let got: Vec<String> = rx.try_iter().collect();
+            assert_eq!(got, ["GET /admin/supervisor/status HTTP/1.1".to_string(), format!("POST {sent} HTTP/1.1")], "O-sym-RULE-TOOL-CONTRACT-3① status 에 epoch 가 있을 때만 확인값을 싣고, 없으면 확인값 없이 보낸다: {out:?}");
+            assert_eq!(out.is_ok(), wants.is_empty(), "{out:?}");
+            let shown = out.err().unwrap_or_default();
+            for want in wants {
+                assert!(shown.contains(want), "O-sym-RULE-TOOL-CONTRACT-3② 서버의 답을 그대로 보인다 — {want}: {shown}");
+            }
+        }
     }
 
     #[test]

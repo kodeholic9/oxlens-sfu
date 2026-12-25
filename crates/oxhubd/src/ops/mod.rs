@@ -129,7 +129,7 @@ async fn answer(hub: &Arc<Hub>, q: Query) {
         "bus" => {
             let user = String::from_utf8_lossy(&payload).to_string();
             let user = Some(user.as_str()).filter(|u| !u.is_empty());
-            serde_json::to_vec(&admin::bus_view(hub, user).await).unwrap_or_default()
+            serde_json::to_vec(&admin::bus_answer(hub, user).await).unwrap_or_default()
         }
         "history" => match serde_json::from_slice::<logger::Ask>(&payload) {
             Ok(ask) => serde_json::to_vec(&admin::history_local(hub, ask).await).unwrap_or_default(),

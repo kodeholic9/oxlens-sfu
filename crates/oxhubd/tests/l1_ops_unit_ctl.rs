@@ -169,6 +169,43 @@ async fn a_rec_unit_shows_its_epoch_and_its_kill_needs_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kill_asks_for_the_confirm_value_only_while_the_unit_has_a_boot_identity() {
+    let (addr, _fake) = fake_unit().await;
+    let kill = format!("/admin/supervisor/kill/{REC}");
+    let (h, _fatal) = hub(&[rec_unit(&addr)]).await;
+    let app = oxhubd::ops::http::router(h.clone());
+    for st in [UnitState::Inactive, UnitState::Starting, UnitState::Down, UnitState::Stopped, UnitState::Blocked, UnitState::Disabled] {
+        h.sup.mark_state(Role::Rec, st, "l1");
+        for path in [kill.clone(), format!("{kill}?if_epoch=e-rec")] {
+            let (code, body) = call(&app, Method::POST, &path, None).await;
+            assert_eq!(
+                (code, body["code"].clone(), body["details"].clone()),
+                (409, json!(3009), json!({ "expected": "Running", "actual": st.as_str() })),
+                "O-sym-RULE-ERR-ADMIN-CODES-2① 기동 신원이 없는 유닛은 확인값과 상관없이 유닛 상태로 거절한다({path}): {body}"
+            );
+            assert_eq!(body["message"].as_str().is_some_and(|m| m.contains("disabled")), st == UnitState::Disabled, "정:RULE-OPS-SUPERVISOR Disabled — 거절에 사유를 싣는다: {body}");
+        }
+    }
+    h.bus.close().await;
+
+    let (h, _fatal) = hub(&[rec_unit(&addr)]).await;
+    let app = oxhubd::ops::http::router(h.clone());
+    running_rec(&h, &addr).await;
+    for (st, last) in [(UnitState::Running, None), (UnitState::Stopping, Some(json!({ "expected": "Running", "actual": "Stopping" })))] {
+        h.sup.mark_state(Role::Rec, st, "l1");
+        let (code, body) = call(&app, Method::POST, &kill, None).await;
+        assert_eq!((code, body["code"].clone()), (400, json!(1003)), "O-sym-RULE-ERR-ADMIN-CODES-2② 신원이 있으면 {st:?} 여도 확인값을 먼저 본다: {body}");
+        let (code, body) = call(&app, Method::POST, &format!("{kill}?if_epoch=old"), None).await;
+        assert_eq!((code, body["details"].clone()), (409, json!({ "expected": "old", "actual": "e-rec" })), "O-sym-RULE-ERR-ADMIN-CODES-2② {st:?} — 낡은 확인값은 지금 신원과 견준다: {body}");
+        if let Some(want) = last {
+            let (code, body) = call(&app, Method::POST, &format!("{kill}?if_epoch=e-rec"), None).await;
+            assert_eq!((code, body["code"].clone(), body["details"].clone()), (409, json!(3009), want), "O-sym-RULE-ERR-ADMIN-CODES-2② 확인값이 맞으면 유닛 상태로 거절한다: {body}");
+        }
+    }
+    h.bus.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_unit_is_404_3010_on_every_path() {
     let (h, _fatal) = hub(&[]).await;
     let app = oxhubd::ops::http::router(h.clone());
@@ -220,4 +257,17 @@ async fn drops_are_per_unit_with_reason_names_and_an_error_for_a_unit_that_did_n
     let rec = units.iter().find(|u| u["unit"] == REC).cloned().unwrap_or_default();
     assert!(rec["error"].is_u64() && rec.get("talk_drop").is_none(), "운영:RULE-FMT-NO-INVENT — 답하지 못한 유닛은 error 칸(지어 낸 0 이 아니다): {rec}");
     h.bus.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_bus_is_an_error_not_an_empty_peer_list() {
+    let (h, _fatal) = hub(&[]).await;
+    let app = oxhubd::ops::http::router(h.clone());
+    let (st, body) = call(&app, Method::GET, "/admin/bus", None).await;
+    assert_eq!((st, body["peers"].clone()), (200, json!([])), "positive control — an open bus answers even with no peers: {body}");
+    h.bus.close().await;
+    for path in ["/admin/bus", "/admin/bus/links"] {
+        let (st, body) = call(&app, Method::GET, path, None).await;
+        assert_eq!((st, body["code"].clone()), (500, json!(5003)), "O-sym-RULE-READ-BUS-8① 못 읽은 버스를 빈 peers 로 답하면 「모두 끊겼다」로 읽힌다({path}): {body}");
+    }
 }

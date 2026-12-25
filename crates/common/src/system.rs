@@ -614,8 +614,8 @@ impl System {
         if self.unit.iter().any(|u| u.id == BUS_UNIT_ID) {
             return Some(format!("unit id {BUS_UNIT_ID:?} 는 감독자의 버스 유닛 이름이다"));
         }
-        if let Some(r) = RoomUnit::ALL.into_iter().find(|r| self.unit.iter().filter(|u| u.role == r.role()).count() > 1) {
-            return Some(format!("role = {} 유닛이 둘 이상이다", r.role()));
+        if let Some(r) = ROLES.into_iter().find(|r| self.unit.iter().filter(|u| u.role == *r).count() > 1) {
+            return Some(format!("role = {r} 유닛이 둘 이상이다"));
         }
         if self.hub.send_queue_max_bytes == 0 {
             return Some("hub.send_queue_max_bytes 는 1 이상".into());
@@ -1113,6 +1113,21 @@ mod tests {
         }
         let two_rec = format!("{MIN}{}[data]\nroot = \"/d\"\n{}{}", acct("r", false, "participant_types = [1]\nhidden_allowed = true\n"), unit("r1", "process", "rec").replace("cmd", "api_key = \"r\"\ncmd"), unit("r2", "process", "rec").replace("cmd", "api_key = \"r\"\ncmd"));
         assert!(System::parse(&two_rec).is_err(), "정:IMPL-CFG-SYSTEM-FILE 값의 기동 실패 — rec 유닛 둘");
+        let one_sfu = format!("{MIN}{}", unit("n1", "process", "sfu"));
+        assert!(System::parse(&one_sfu).is_ok(), "positive control — one sfu unit");
+        for (why, second) in [
+            ("sfu 유닛 둘", unit("n2", "process", "sfu")),
+            ("role 을 안 적은 둘째 유닛(기본 sfu)", unit("n2", "process", "sfu").replace("role = \"sfu\"\n", "")),
+            ("process 와 remote", unit("n2", "remote", "sfu").replace("cmd = [\"a\"]\n", "")),
+            ("꺼 둔 둘째 유닛", format!("{}enabled = false\n", unit("n2", "process", "sfu"))),
+        ] {
+            let e = System::parse(&format!("{one_sfu}{second}")).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains("role = sfu 유닛이 둘 이상"), "S-sym-IMPL-CFG-SYSTEM-FILE-1① {why}: {e:?}");
+        }
+        let one_log = format!("{MIN}{}", unit("l1", "inproc", "log"));
+        assert!(System::parse(&one_log).is_ok(), "positive control — one log unit");
+        let e = System::parse(&format!("{one_log}{}", unit("l2", "inproc", "log"))).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("role = log 유닛이 둘 이상"), "S-sym-IMPL-CFG-SYSTEM-FILE-1② log 유닛 둘(정:RULE-OPS-LOGGER 한 node 에 하나): {e:?}");
         assert!(System::parse(&format!("{MIN}{}", unit("l", "inproc", "log").replace("cmd = [\"a\"]\n", ""))).is_ok(), "positive control — log inproc");
         assert!(System::parse(&format!("{MIN}{}", acct("k", false, "participant_types = [0, 1, 2]\n"))).is_ok(), "positive control — known participant types");
         assert!(System::parse(&MIN.replace("listen = [\"tcp/127.0.0.1:7447\"]\n", "")).is_ok(), "no child unit — bus.listen may be empty");

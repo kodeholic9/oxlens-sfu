@@ -77,6 +77,17 @@ impl Role {
     }
 }
 
+pub fn refusal(role: Role, state: UnitState, which: &str) -> Option<&'static str> {
+    match (role, state, which) {
+        (_, UnitState::Disabled, _) => Some("disabled unit — enable it in the system file and restart the hub"),
+        (Role::Log, _, _) => Some("inproc unit — the logger has no stop device, it ends with the hub"),
+        (Role::Bus, _, "load") => Some("inproc unit"),
+        (Role::Bus, _, _) | (_, UnitState::Running, _) => None,
+        (_, _, "kill") => Some("not running"),
+        _ => None,
+    }
+}
+
 pub struct UnitLaunch {
     pub unit: RoomUnit,
     pub args: Vec<String>,
@@ -177,6 +188,10 @@ impl UnitHandle {
 
     pub fn epoch(&self) -> Option<String> {
         self.rec.lock().ok().and_then(|r| if r.state == UnitState::Running { r.epoch.clone() } else { None })
+    }
+
+    pub fn state_and_identity(&self) -> (UnitState, Option<String>) {
+        self.rec.lock().map(|r| (r.state, r.epoch.clone())).unwrap_or((UnitState::Down, None))
     }
 
     fn set(&self, to: UnitState, cause: &str) -> UnitState {
@@ -718,16 +733,10 @@ impl Supervisor {
 
     pub async fn request(&self, id: &str, which: &str) -> Result<(UnitState, UnitState), String> {
         let u = self.unit(id).ok_or_else(|| "no unit".to_string())?;
-        if u.state() == UnitState::Disabled {
-            return Err("disabled unit — enable it in the system file and restart the hub".into());
-        }
-        if u.role == Role::Log {
-            return Err("inproc unit — the logger has no stop device, it ends with the hub".into());
+        if let Some(why) = refusal(u.role, u.state(), which) {
+            return Err(why.into());
         }
         if u.role == Role::Bus {
-            if which == "load" {
-                return Err("inproc unit".into());
-            }
             let from = u.state();
             let _ = self.fatal.send(format!("bus unit {which}"));
             return Ok((from, UnitState::Stopping));

@@ -229,12 +229,9 @@ pub async fn sfu_rooms(hub: &Hub, id: &str) -> AdminResult {
     Ok(json!({ "unit": u.id, "sfu_id": epoch, "rooms": rooms, "total": total }))
 }
 
-pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
-    let peers: Vec<Value> = hub.bus.peers().await.into_iter().map(|(z, w, l)| json!({ "node": z, "role": w, "links": l })).collect();
-    let v = match hub.bus.view.lock() {
-        Ok(v) => v.clone(),
-        Err(_) => return json!({}),
-    };
+pub async fn bus_view(hub: &Hub, user: Option<&str>) -> AdminResult {
+    let peers: Vec<Value> = hub.bus.peers().await.map_err(|c| c.failure())?.into_iter().map(|(z, w, l)| json!({ "node": z, "role": w, "links": l })).collect();
+    let v = hub.bus.view.lock().map_err(|_| Code::InternalError.failure())?.clone();
     let mut nodes: Vec<Value> = v
         .nodes
         .iter()
@@ -304,7 +301,7 @@ pub async fn bus_view(hub: &Hub, user: Option<&str>) -> Value {
     if let Some(e) = ext_error {
         out["ext_error"] = json!(e);
     }
-    out
+    Ok(out)
 }
 
 pub async fn bus_links(hub: &Hub) -> AdminResult {
@@ -346,8 +343,19 @@ pub async fn bus_links(hub: &Hub) -> AdminResult {
     }))
 }
 
+pub async fn bus_answer(hub: &Hub, user: Option<&str>) -> Value {
+    bus_view(hub, user).await.unwrap_or_else(|f| json!({ "node": hub.node, "error": f.code }))
+}
+
+fn bus_row(node: &str, answer: Value) -> Value {
+    match answer.get("error") {
+        Some(e) => json!({ "node": node, "error": e }),
+        None => json!({ "node": node, "bus": answer }),
+    }
+}
+
 pub async fn bus_all(hub: &Hub, user: Option<&str>) -> Value {
-    let mut rows = vec![json!({ "node": hub.node, "bus": bus_view(hub, user).await })];
+    let mut rows = vec![bus_row(&hub.node, bus_answer(hub, user).await)];
     for (n, live) in hub.bus.known_nodes() {
         if n == hub.node {
             continue;
@@ -358,7 +366,7 @@ pub async fn bus_all(hub: &Hub, user: Option<&str>) -> Value {
         }
         match hub.bus.query(&n, "bus", user.unwrap_or_default().as_bytes().to_vec()).await {
             Ok(b) => match serde_json::from_slice::<Value>(&b) {
-                Ok(v) => rows.push(json!({ "node": n, "bus": v })),
+                Ok(v) => rows.push(bus_row(&n, v)),
                 Err(_) => rows.push(json!({ "node": n, "error": Code::SfuError.num() })),
             },
             Err(c) => rows.push(json!({ "node": n, "error": c.num() })),
@@ -636,9 +644,15 @@ pub fn no_unit() -> Failure {
 
 pub async fn sup_ctl(hub: &Hub, id: &str, which: &str, given: Confirm<'_>) -> AdminResult {
     let u = hub.sup.unit(id).ok_or_else(no_unit)?;
-    confirm_ok(confirm_by(u.role, which), given, u.epoch().as_deref(), &hub.node)?;
-    let before = (u.kind.as_str(), u.state().as_str());
-    let (from, to) = hub.sup.request(id, which).await.map_err(|e| Code::PreconditionFailed.failure().with_message(e).with_details(refused_details(u.role, which, before)))?;
+    let (state, identity) = u.state_and_identity();
+    let refused = |why: String| Code::PreconditionFailed.failure().with_message(why).with_details(refused_details(u.role, which, (u.kind.as_str(), state.as_str())));
+    if identity.is_none()
+        && let Some(why) = super::supervisor::refusal(u.role, state, which)
+    {
+        return Err(refused(why.into()));
+    }
+    confirm_ok(confirm_by(u.role, which), given, identity.as_deref(), &hub.node)?;
+    let (from, to) = hub.sup.request(id, which).await.map_err(refused)?;
     Ok(json!({ "id": id, "from": from.as_str(), "to": to.as_str() }))
 }
 

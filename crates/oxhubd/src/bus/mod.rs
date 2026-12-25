@@ -683,19 +683,24 @@ impl Bus {
         }
     }
 
-    pub async fn peers(&self) -> Vec<(String, String, Vec<String>)> {
-        let Ok(info) = self.session.info().await else { return Vec::new() };
-        info.sessions
+    async fn read_sessions(&self) -> Result<oxmesh::Info, Code> {
+        self.session.info().await.map_err(|e| {
+            tracing::warn!(kind = "diag", spec = "SV-RULE-MESH-SESSION", "bus sessions unreadable: {e}");
+            Code::InternalError
+        })
+    }
+
+    pub async fn peers(&self) -> Result<Vec<(String, String, Vec<String>)>, Code> {
+        let info = self.read_sessions().await?;
+        Ok(info
+            .sessions
             .into_iter()
             .map(|s| (s.peer, if s.router { "router" } else { "client" }.to_string(), vec![format!("{} · dialer {} · sno {}", s.addr, s.dialer, s.sno)]))
-            .collect()
+            .collect())
     }
 
     pub async fn links(&self) -> Result<Vec<Link>, Code> {
-        let info = self.session.info().await.map_err(|e| {
-            tracing::warn!(kind = "diag", spec = "SV-RULE-MESH-SESSION", "bus links unreadable: {e}");
-            Code::InternalError
-        })?;
+        let info = self.read_sessions().await?;
         Ok(info
             .sessions
             .into_iter()

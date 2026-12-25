@@ -570,7 +570,7 @@ async fn a_bus(State(hub): St, ConnectInfo(p): Peer, Query(q): Query<std::collec
     if q.get("all").map(|v| v == "1").unwrap_or(false) {
         return ok(admin::bus_all(&hub, user).await);
     }
-    ok(admin::bus_view(&hub, user).await)
+    res(admin::bus_view(&hub, user).await)
 }
 async fn a_bus_links(State(hub): St, ConnectInfo(p): Peer, h: HeaderMap) -> Response {
     guard!(hub, p, h);

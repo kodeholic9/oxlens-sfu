@@ -252,7 +252,7 @@ async fn a_duplicate_room_shows_and_keeps_the_surviving_holder() {
         g.on_token(rp("b"), 0);
         g.on_token(rp("n1"), 1);
     }
-    let bv = oxhubd::ops::admin::bus_view(&h, None).await;
+    let bv = oxhubd::ops::admin::bus_view(&h, None).await.expect("bus view");
     assert_eq!(bv.get("duplicates").and_then(|x| x.as_u64()), Some(1), "정:RULE-BUS-PLACEMENT 「탐지 · 계수 · 경보」 — the count is read on /admin/bus: {bv}");
     h.bus.close().await;
 }

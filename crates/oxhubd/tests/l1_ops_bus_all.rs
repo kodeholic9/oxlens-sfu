@@ -79,3 +79,14 @@ async fn a_known_node_that_is_not_live_keeps_its_row_with_an_error() {
     assert_eq!(n2[0]["error"].as_u64(), Some(u64::from(Code::SfuUnavailable.num())), "정:RULE-BUS-REQUEST — 못 닿은 node 자리에 error 를 적는다 · 빠뜨리면 「0 건」으로 읽힌다");
     assert!(rows.iter().any(|r| r["node"] == "n1" && r.get("bus").is_some()), "positive control — the asking hub's own row is there");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_cannot_read_its_own_bus_answers_an_error_row() {
+    let h = hub().await;
+    let open = oxhubd::ops::admin::bus_all(&h, None).await;
+    assert_eq!(open["nodes"][0]["bus"]["peers"], serde_json::json!([]), "positive control — an open bus answers even with no peers: {open}");
+    h.bus.close().await;
+    let all = oxhubd::ops::admin::bus_all(&h, None).await;
+    let want = serde_json::json!([{ "node": "n1", "error": Code::InternalError.num() }]);
+    assert_eq!(all["nodes"], want, "O-sym-RULE-READ-BUS-8② 제 버스를 못 읽은 node 의 줄은 bus 없이 error");
+}
