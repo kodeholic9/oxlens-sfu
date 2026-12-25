@@ -86,6 +86,40 @@ pub(crate) fn publish_creds(ice: &ServerConfigIce) -> Creds {
 }
 
 impl Link {
+    fn new(sc_: ServerConfig, ug: i64, sgen: u64, wire: Option<Transport>) -> Self {
+        let st = lc::St { ever_up: false, mid: lc::Rec::new(), rows: 0, r#gen: ug, ..lc::initial() };
+        Link {
+            server: sc_.sfu_id.clone(),
+            st,
+            sc: sc_,
+            sgen,
+            wire,
+            ice: None,
+            dc_open: false,
+            sctp_up: false,
+            table: None,
+            sdp_arev: 0,
+            pending_table: None,
+            incoming: None,
+            restart_creds: None,
+            reopen_tries: 0,
+            dc_down_at: Instant::now(),
+            blocked: false,
+            blocked_seen: 0,
+            rung: 0,
+            attempt: 0,
+            pending_check: false,
+            negotiating: false,
+            rebuild_owed: false,
+            renego_gate: RenegoGate::default(),
+            replaced: None,
+            probing: false,
+            stood: false,
+            check_before: (0, 0),
+            last_info: None,
+        }
+    }
+
     fn main(&self) -> Option<&Transport> {
         self.wire.as_ref()
     }
@@ -202,37 +236,7 @@ impl Core {
             self.link_surface(&server);
             return;
         }
-        let st = lc::St { ever_up: false, mid: lc::Rec::new(), rows: 0, r#gen: ug, ..lc::initial() };
-        let link = Link {
-            server: server.clone(),
-            st,
-            sc: sc_,
-            sgen: g,
-            wire: Some(wire),
-            ice: None,
-            dc_open: false,
-            sctp_up: false,
-            table: None,
-            sdp_arev: 0,
-            pending_table: None,
-            incoming: None,
-            restart_creds: None,
-            reopen_tries: 0,
-            dc_down_at: Instant::now(),
-            blocked: false,
-            blocked_seen: 0,
-            rung: 0,
-            attempt: 0,
-            pending_check: false,
-            negotiating: false,
-            rebuild_owed: false,
-            renego_gate: RenegoGate::default(),
-            replaced: None,
-            probing: false,
-            stood: false,
-            check_before: (0, 0),
-            last_info: None,
-        };
+        let link = Link::new(sc_, ug, g, Some(wire));
         self.links.insert(server.clone(), link);
         self.record("LINK", &server, "-", "OK", "SDK.link_new", "join");
         self.sync_outs();
@@ -397,6 +401,24 @@ impl Core {
         let Some(l) = self.links.get(server) else { return };
         let s = lc::revive(&l.st);
         self.link_step(server, "revive", Some(s), "app.join");
+    }
+
+    pub(super) fn link_carry_lost(&mut self, was: &str, sc_: &ServerConfig) {
+        if self.links.contains_key(&sc_.sfu_id) {
+            return;
+        }
+        let ug = self.ufrag_gen(&sc_.ice.publish_ufrag);
+        let Some(old) = self.links.get(was).filter(|l| l.lost()) else { return };
+        let mut l = Link::new(sc_.clone(), ug, 0, None);
+        l.st = lc::St { ls: lc::LinkSt::LOST, dc: false, sync: false, ever_up: old.st.ever_up, ..l.st };
+        l.stood = old.stood;
+        l.rung = old.rung;
+        l.attempt = old.attempt;
+        let i = LinkInfo { server: l.server.clone(), ..old.info() };
+        l.last_info = Some(i.clone());
+        self.links.insert(sc_.sfu_id.clone(), l);
+        self.record("LINK", &sc_.sfu_id, "-", "LOST", "SDK.link_new", "join");
+        self.emit(Event::Link(i));
     }
 
     pub(super) fn link_drop_lost(&mut self, server: &str) {

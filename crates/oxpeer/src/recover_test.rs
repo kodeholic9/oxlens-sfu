@@ -34,6 +34,7 @@ struct World {
     old_token: AtomicBool,
     inside: Mutex<BTreeSet<String>>,
     media: std::sync::OnceLock<u16>,
+    renewed: AtomicBool,
 }
 
 impl World {
@@ -96,11 +97,13 @@ impl World {
             Op::RoomJoin => {
                 let n = self.joins.fetch_add(1, Ordering::SeqCst);
                 self.inside.lock().expect("방").insert(room.clone());
-                let sfu = if room == "far" { "sfu-2" } else { "sfu-1" };
+                let renewed = self.renewed.load(Ordering::SeqCst);
+                let sfu = if room == "far" { "sfu-2" } else if renewed { "sfu-1b" } else { "sfu-1" };
+                let epoch = if renewed { "E2" } else { "E1" };
                 (Kind::Ok, json!({
                     "room_id": room, "join_id": b["join_id"].as_str().map_or(format!("J-{n}"), str::to_string), "participants": [], "me": me(), "affiliation": { "sub_rooms": self.rooms(), "pub_room": null },
                     "server_config": { "sfu_id": sfu, "pc_mode": "1pc", "ice": { "ip": "127.0.0.1", "port": self.media.get().copied().unwrap_or(DEAD_PORT), "publish_ufrag": "uf", "publish_pwd": "pw", "subscribe_ufrag": "uf", "subscribe_pwd": "pw" }, "dtls": { "fingerprint": "sha-256 00", "setup": "passive" }, "codecs": [], "extmap": [], "max_bitrate_bps": 1_000_000 },
-                    "tracks": [], "version": { "epoch": "E1", "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" }, "mline_table": { "sfu_id": sfu, "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
+                    "tracks": [], "version": { "epoch": epoch, "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" }, "mline_table": { "sfu_id": sfu, "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
                 }))
             }
             Op::RoomLeave => {
@@ -602,4 +605,32 @@ async fn a_lost_link_stays_closed_when_the_sdk_itself_enters_again() {
     until(&mut ev, 20, "새 세션에 다시 든다", |e| joined(e, "r1")).await;
     pause(1_500).await;
     assert!(udp.try_recv_from(&mut b).is_err(), "SDK 가 스스로 한 입장은 포기한 연결을 다시 세우지 않는다");
+}
+
+#[tokio::test]
+async fn a_lost_link_stays_closed_when_the_server_comes_back_under_a_new_id() {
+    let (base, w) = hub().await;
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("미디어 포트");
+    w.media.set(udp.local_addr().expect("주소").port()).expect("한 번");
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let mut b = [0u8; 1_500];
+    within(3_000, "연결을 세우는 동안은 미디어 포트로 보낸다", udp.recv_from(&mut b)).await.expect("패킷");
+    w.suspect("sfu-1");
+    until(&mut ev, 90, "DEV-LINK-GIVE-UP 미디어 연결을 포기한다", |e| link(e, LinkState::Lost)).await;
+    pause(200).await;
+    while udp.try_recv_from(&mut b).is_ok() {}
+    w.renewed.store(true, Ordering::SeqCst);
+    w.push(Op::ParticipantEvent, &json!({ "type": "joined", "room_id": "r1", "user_id": "u2", "select": false, "participant_type": 0, "version": { "epoch": "E2", "seq": 1 } }));
+    let mut lost = false;
+    until(&mut ev, 20, "다시 뜬 서버의 방에 다시 든다", |e| {
+        lost |= matches!(e, Event::Link(i) if i.server == "sfu-1b" && i.state == LinkState::Lost);
+        joined(e, "r1")
+    })
+    .await;
+    pause(1_500).await;
+    assert!(udp.try_recv_from(&mut b).is_err() && lost, "이름이 새로 붙은 서버에서도 SDK 가 스스로 한 입장은 포기한 연결을 다시 세우지 않는다");
+    within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
+    enter(&c, "r1").await;
+    until(&mut ev, 3, "나갔다 들어오면 다시 선다", |e| link(e, LinkState::Connecting)).await;
 }

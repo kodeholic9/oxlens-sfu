@@ -380,6 +380,9 @@ impl Core {
                         r.sfu.replace(sc_.sfu_id.clone())
                     });
                     if let Some(was) = was.filter(|s| *s != sc_.sfu_id) {
+                        if !self.rooms[id].st.by_app {
+                            self.link_carry_lost(&was, sc_);
+                        }
                         self.link_drop_lost(&was);
                     }
                     self.link_adopt(sc_.clone());
