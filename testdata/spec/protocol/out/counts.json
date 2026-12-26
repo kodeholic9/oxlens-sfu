@@ -6,6 +6,7 @@
  "FLR.C21": "3",
  "FLR.C7": "10",
  "FLR.C8": "3",
+ "LINK.CRecover": "10",
  "ROOM.BundleCap": "128",
  "ROOM.ClientMlines": "32",
  "ROOM.DispatchCh": "20",

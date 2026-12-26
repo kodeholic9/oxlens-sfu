@@ -41,7 +41,7 @@
    "reads": [
     "hub"
    ],
-   "doc": "`/auth/token` 응답 `expires_in`(정:IMPL-SES-TOKEN-ISSUE). 짧을수록 `tokenRequired` 가 잦다(SDK:IMPL-SES-EVENTS)",
+   "doc": "`/auth/token` 응답 `expires_in`(정:IMPL-SES-TOKEN-ISSUE). 짧을수록 SDK 가 앱의 토큰 함수를 자주 부른다(SDK:IMPL-SES-API)",
    "why": "1차 값 — 1시간은 무전 교대 근무 단위에 맞춘 값",
    "wire": "`expires_in`"
   },
