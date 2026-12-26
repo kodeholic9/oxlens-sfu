@@ -514,7 +514,7 @@ fn judgments_are_pure_with_reasons() {
     use zenoh_protocol::core::Bits;
     use zenoh_protocol::core::resolution::Field;
     let sys = common::system::System::parse(concat!(
-        "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n[chat]\ndb = \"memory:\"\n",
+        "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\n[chat]\ndb = \"memory:\"\n",
         "[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"s\"\nhook_allowed = true\nsubscribe = [\"\"]\n",
         "[[hub.auth.api_keys]]\nkey = \"nohook\"\nsecret = \"s\"\n",
         "[[hub.auth.api_keys]]\nkey = \"nosub\"\nsecret = \"s\"\nhook_allowed = true\n",
@@ -1510,7 +1510,7 @@ async fn boot(r: &Rig, text: &str) -> Arc<Gate> {
 
 fn system_text(r: &Rig, allowed: bool, ca: &str, secret: &str) -> String {
     format!(
-        "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"{NS}\"\n[hook]\nzenoh_listen = \"tls/127.0.0.1:0\"\nzenoh_cert = \"{}\"\nzenoh_key = \"{}\"\nzenoh_ca = \"{}\"\n[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"{secret}\"\nhook_allowed = {allowed}\n",
+        "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"{NS}\"\n[hook]\nzenoh_listen = \"tls/127.0.0.1:0\"\nzenoh_cert = \"{}\"\nzenoh_key = \"{}\"\nzenoh_ca = \"{}\"\n[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"{secret}\"\nhook_allowed = {allowed}\n",
         r.pki.path("hub.pem"),
         r.pki.path("hub.key"),
         r.pki.path(ca)
@@ -1553,13 +1553,13 @@ async fn revoking_is_lowering_the_flag_or_changing_the_ca_then_restarting() {
 
 #[test]
 fn the_gate_stands_only_with_zenoh_listen() {
-    let base = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n";
+    let base = "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\n";
     let bare = common::system::System::parse(base).expect("system without hook");
     assert_eq!(bare.zenoh_listen(), None, "HK-KEY-PUB-V1-CHAT-SUB-KEY③ — [hook] 이 없으면 입구 주소가 없다");
     let no_listen = common::system::System::parse(&format!("{base}[hook]\nfacts_bundle_max_bytes = 1024\n")).expect("system with hook, no listen");
     assert_eq!(no_listen.zenoh_listen(), None, "HK-KEY-PUB-V1-CHAT-SUB-KEY③ — [hook] 이 있어도 zenoh_listen 이 없으면 입구 주소가 없다");
-    let with = common::system::System::parse(&format!("{base}[hook]\nzenoh_listen = \"tls/0.0.0.0:7447\"\nzenoh_cert = \"c.pem\"\nzenoh_key = \"k.pem\"\nzenoh_ca = \"ca.pem\"\n")).expect("system with listen");
-    assert_eq!(with.zenoh_listen(), Some("tls/0.0.0.0:7447"), "positive control — 값이 있으면 그 주소");
+    let with = common::system::System::parse(&format!("{base}[hook]\nzenoh_listen = \"tls/0.0.0.0:11301\"\nzenoh_cert = \"c.pem\"\nzenoh_key = \"k.pem\"\nzenoh_ca = \"ca.pem\"\n")).expect("system with listen");
+    assert_eq!(with.zenoh_listen(), Some("tls/0.0.0.0:11301"), "positive control — 값이 있으면 그 주소");
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     let mut dirs = vec![src.clone()];
@@ -1770,7 +1770,7 @@ async fn the_room_list_body_is_list_rooms_alone() {
 async fn a_token_has_no_slot_in_ctl() {
     let r = rig().await;
     let sys = common::system::System::parse(concat!(
-        "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"t\"\n",
+        "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"t\"\n",
         "[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"acme-secret\"\nhook_allowed = true\nops_allowed = true\n",
     ))
     .expect("system");

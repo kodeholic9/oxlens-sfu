@@ -6,7 +6,7 @@ use oxsfud::cfg::SfuCfg;
 
 fn args(extra: &[&str]) -> Vec<String> {
     let policy = format!("{}/../../policy.toml", env!("CARGO_MANIFEST_DIR"));
-    let mut v: Vec<String> = ["--id", "node-w", "--policy", &policy, "--grpc-listen", "127.0.0.1:0", "--udp-port", "0", "--bus-connect", "tcp/127.0.0.1:7447", "--node-grace-secs", "10"].iter().map(|s| s.to_string()).collect();
+    let mut v: Vec<String> = ["--id", "node-w", "--policy", &policy, "--grpc-listen", "127.0.0.1:0", "--udp-port", "0", "--bus-connect", "tcp/127.0.0.1:11201", "--node-grace-secs", "10"].iter().map(|s| s.to_string()).collect();
     v.extend(extra.iter().map(|s| s.to_string()));
     v
 }

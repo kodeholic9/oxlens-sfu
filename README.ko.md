@@ -87,14 +87,14 @@ cd oxlens-sfu && cargo build
 ./target/debug/oxhubd --system system.toml --policy policy.toml
 ```
 
-hub 는 `system.toml` 의 미디어 서버 유닛(`./target/debug/oxsfud` · gRPC `127.0.0.1:50061` · 미디어 UDP `20000`)을 띄우고, HTTP / WebSocket 을 `0.0.0.0:1974` 에, oxmesh 버스를 `127.0.0.1:7447` 에 엽니다. 다른 셸에서 확인합니다.
+hub 는 `system.toml` 의 미디어 서버 유닛(`./target/debug/oxsfud` · gRPC `127.0.0.1:11401` · 미디어 UDP `11101`)을 띄우고, HTTP / WebSocket 을 `0.0.0.0:11001` 에, oxmesh 버스를 `127.0.0.1:11201` 에 엽니다. 다른 셸에서 확인합니다.
 
 ```bash
-curl http://127.0.0.1:1974/healthz/ready
+curl http://127.0.0.1:11001/healthz/ready
 ```
 
 ```bash
-./target/debug/oxadmin --hub 127.0.0.1:1974 sfus
+./target/debug/oxadmin --hub 127.0.0.1:11001 sfus
 ```
 
 - loopback 에서는 `/admin/*` 에 운영 토큰이 필요 없습니다. 그 밖에서는 `--api-key` · `--api-secret` 을 줍니다.

@@ -526,9 +526,9 @@ fn the_unit_answers_its_record_kinds_and_takes_the_supervisor_restart_values() {
 
 #[test]
 fn a_hub_base_is_parsed_and_a_chunked_body_read_whole() {
-    let h = oxtapd::hub_of("http://127.0.0.1:1974/media", None).expect("hub");
-    assert_eq!((h.host.as_str(), h.port, h.path.as_str(), h.tls.is_none()), ("127.0.0.1", 1974, "/media", true), "정:IMPL-OPS-REC-UNIT 로컬 게이트웨이 — --hub-base");
-    assert!(oxtapd::hub_of("https://127.0.0.1:1974/media", None).is_none(), "TLS needs --hub-ca (no system trust store)");
+    let h = oxtapd::hub_of("http://127.0.0.1:11001/media", None).expect("hub");
+    assert_eq!((h.host.as_str(), h.port, h.path.as_str(), h.tls.is_none()), ("127.0.0.1", 11001, "/media", true), "정:IMPL-OPS-REC-UNIT 로컬 게이트웨이 — --hub-base");
+    assert!(oxtapd::hub_of("https://127.0.0.1:11001/media", None).is_none(), "TLS needs --hub-ca (no system trust store)");
     let (st, body) = oxtapd::parse_reply(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nb\r\n{\"record\":[\r\n8\r\n\"talk\"]}\r\n0\r\n\r\n").expect("parse");
     assert!(st == 200 && oxtapd::job::kinds_of(&body) == vec!["talk"], "a chunked body is read whole");
 }

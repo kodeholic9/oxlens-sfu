@@ -25,7 +25,7 @@ flowchart LR
 
 | 이름 | 값 | 무엇 |
 |---|---|---|
-| 사람 | A `tourchat_A` · B `tourchat_B` = node-a hub(`127.0.0.1:1974`) · ★C `tourchat_C` = node-b hub(`1975`) · B 는 ③에서 끊고 ④에서 새 세션(B2)으로 다시 붙는다 | `TOUR-20` · 세 사람 모두 웹 SDK |
+| 사람 | A `tourchat_A` · B `tourchat_B` = node-a hub(`127.0.0.1:11001`) · ★C `tourchat_C` = node-b hub(`11002`) · B 는 ③에서 끊고 ④에서 새 세션(B2)으로 다시 붙는다 | `TOUR-20` · 세 사람 모두 웹 SDK |
 | 공간 | `qa_tourchat_space_20261118135239` · 멤버 A · B · C | 회차마다 새로 만든다(`chat_seed`). 개발 저장소가 회차를 넘어 남기 때문이다 |
 | 채팅 저장소 | `[chat] db` 값의 꼴이 고른다 — `memory:`(프로세스 메모리 · 재기동하면 사라짐) · `sqlite:<경로>`(파일 하나) · `postgres://…`(PostgreSQL · 연결 풀 `db_pool` 기본 16). 이 회차는 `sqlite:` 파일 하나(`/tmp/oxlens/chat.db`)를 개발 형상 세 node 가 함께 쓴다 | 계약은 세 꼴이 같고 잠금만 다르다(§4-5). 비밀번호는 설정에 싣지 않는다(`PGPASSWORD` · `~/.pgpass`) |
 | op 여섯 | `MESSAGE`(0x0501 · 양방향) · `SPACE_HISTORY`(0x0502) · `SPACE_LIST`(0x0503) · `SPACE_VIEW`(0x0504) · `CATCHUP`(0x0505) · `MESSAGES`(0x0506 · 서버 → 클라 통지 — 따라잡기 묶음 · 혼잡할 때 묶인 실시간 `live:true`) | 모두 데이터 단(lane 2)이다. 방 · 트랙 통지는 1 단이다. 단은 달라도 연결 · 송신 창은 같이 쓴다 |

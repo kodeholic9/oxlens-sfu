@@ -988,7 +988,7 @@ mod wire_test {
 
     #[test]
     fn the_one_transport_takes_the_publish_creds() {
-        let i: ServerConfigIce = serde_json::from_value(serde_json::json!({ "ip": "127.0.0.1", "port": 19750, "publish_ufrag": "pubA", "publish_pwd": "pwA", "subscribe_ufrag": "subB", "subscribe_pwd": "pwB", "tcp_port": 0 })).expect("ice");
+        let i: ServerConfigIce = serde_json::from_value(serde_json::json!({ "ip": "127.0.0.1", "port": 11101, "publish_ufrag": "pubA", "publish_pwd": "pwA", "subscribe_ufrag": "subB", "subscribe_pwd": "pwB", "tcp_port": 0 })).expect("ice");
         let c = publish_creds(&i);
         assert_eq!((c.ufrag.as_str(), c.pwd.as_str()), ("pubA", "pwA"), "SDK:RULE-PLAT-SERVER 1pc 서버마다 전송 하나 · 발행 자격(구독 자격은 쓰지 않는다 — ICE_RESTART 응답에도 없다)");
     }

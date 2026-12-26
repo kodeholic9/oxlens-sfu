@@ -371,6 +371,6 @@ async fn the_file_port_of_our_own_tls_hub_is_reached_with_the_hub_ca() {
     let up = Uploader { root: r.clone(), node: "n1".into(), local: local.clone(), bases, account: Account { key: "k".into(), secret: "s".into() }, ladder: vec![20] };
     let got = tokio::time::timeout(Duration::from_secs(8), run_line(&up, closed(&r, b"OggS-tls"))).await;
     assert_eq!((got.map(|g| g.0.len()).unwrap_or(0), counts(&seen).0), (1, 1), "S-sym-IMPL-OPS-REC-UNIT-13① — the file port of our own hub is trusted like the hub itself");
-    let six = oxtapd::upload::bases_of("https://[::1]:1982/media", "https://[::1]:1974/media", &Hub { host: "::1".into(), port: 1974, path: "/media".into(), tls: local.tls.clone() }).expect("v6");
-    assert_eq!((six[0].host.as_str(), six[0].port, six[0].path.as_str(), six[0].tls.is_some()), ("::1", 1982, "/media", true), "brackets come off");
+    let six = oxtapd::upload::bases_of("https://[::1]:11002/media", "https://[::1]:11001/media", &Hub { host: "::1".into(), port: 11001, path: "/media".into(), tls: local.tls.clone() }).expect("v6");
+    assert_eq!((six[0].host.as_str(), six[0].port, six[0].path.as_str(), six[0].tls.is_some()), ("::1", 11002, "/media", true), "brackets come off");
 }

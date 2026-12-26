@@ -1215,7 +1215,7 @@ fn a_missing_postgres_is_red_not_skipped() {
 
 #[test]
 fn the_banner_hides_the_password_in_chat_db() {
-    let min = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n";
+    let min = "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\n";
     let s = System::parse(&format!("{min}[chat]\ndb = \"postgres://oxlens:s3cret@db.example:5433/oxlens_chat\"\n")).expect("parse");
     let shown = s.banner_fields().into_iter().find(|(k, _)| k == "chat.db").map(|(_, v)| v).expect("chat.db");
     assert_eq!(shown, "postgres://oxlens:***@db.example:5433/oxlens_chat", "S-sym-IMPL-CHAT-STORE-FORMS-4 — 비밀번호만 *** · 꼴 · 사용자 · 호스트 · DB 이름은 그대로");

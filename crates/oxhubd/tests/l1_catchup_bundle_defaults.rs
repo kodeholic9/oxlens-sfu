@@ -6,7 +6,7 @@ use common::system::System;
 
 #[test]
 fn the_catchup_bundle_caps_default_to_one_hundred_messages_and_half_a_megabyte() {
-    let min = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n[chat]\ndb = \"sqlite:/tmp/oxlens-l1-defaults.db\"\n";
+    let min = "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\n[chat]\ndb = \"sqlite:/tmp/oxlens-l1-defaults.db\"\n";
     let s = System::parse(min).expect("stand check — a minimal system file parses");
     let c = s.chat.expect("stand check — the chat section");
     assert_eq!((c.catchup_bundle_max_msgs, c.catchup_bundle_max_bytes), (100, 524_288), "CP-OP-MESSAGES① the default bundle caps are 100 messages and 512 KB");

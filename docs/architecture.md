@@ -67,7 +67,7 @@ flowchart LR
 
     OTHER["다른 node 의 hub"]
 
-    SIG <-->|"WS :1974 /media"| WS
+    SIG <-->|"WS :11001 /media"| WS
     HTTP --- WS
     MED <-->|"UDP 한 포트<br/>또는 ICE-TCP"| MEDIA
     DC <-->|"SCTP over DTLS<br/>(같은 UDP/TCP 위)"| MEDIA

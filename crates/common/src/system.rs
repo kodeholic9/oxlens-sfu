@@ -910,7 +910,7 @@ impl System {
 mod tests {
     use super::*;
 
-    const MIN: &str = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7447\"]\n";
+    const MIN: &str = "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:11201\"]\n";
 
     #[test]
     fn strict_and_fixed() {
@@ -939,7 +939,7 @@ mod tests {
             let k = key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default();
             format!("[[unit]]\nid = \"u-{role}\"\nkind = \"process\"\norder = 3\nrole = \"{role}\"\ncmd = [\"x\"]\n{k}")
         };
-        let data = "[data]\nroot = \"/d\"\nfile_base = [\"http://store-1:1974\"]\n";
+        let data = "[data]\nroot = \"/d\"\nfile_base = [\"http://store-1:11001\"]\n";
         let ok = System::parse(&format!("{MIN}{}{}{data}", acct("[1]", true), unit("rec", Some("ox_k_rec")))).expect("정:IMPL-CFG-SYSTEM-FILE rec 유닛 칸 api_key = 녹음 계정");
         assert_eq!(ok.rec_account().map(|a| (a.key.as_str(), a.secret.as_str())), Some(("ox_k_rec", "rec-secret")), "정:IMPL-OPS-REC-UNIT 신원 — 유닛은 같은 파일의 계정 목록에서 그 key 의 secret 을 찾는다");
         assert!(ok.banner_fields().iter().any(|(k, v)| k == "unit[0].api_key" && v == "ox_k_rec"), "정:RULE-CFG-THREE-PLACES 배너 전량 — unit[i].api_key");
@@ -1019,12 +1019,12 @@ mod tests {
             ("max_bytes 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_bytes = 0\n")),
             ("max_uploads 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_uploads = 0\n")),
             ("max_downloads 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nmax_downloads = 0\n")),
-            ("listen 이 주소:포트가 아님", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"1982\"\n")),
-            ("listen 이 본 포트와 같음", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"127.0.0.1:1974\"\n")),
+            ("listen 이 주소:포트가 아님", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"11002\"\n")),
+            ("listen 이 본 포트와 같음", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nlisten = \"127.0.0.1:11001\"\n")),
             ("rec_keep_days 0", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nrec_keep_days = 0\n")),
             ("모르는 키", format!("{MIN}{chat}[file]\ndriver = \"local\"\nbase = \"/f\"\nsize = 1\n")),
             ("rec 유닛 · file_base 없음 · [file] 없음", format!("{MIN}{rec}")),
-            ("file_base 가 http(s) 아님", format!("{MIN}{rec}file_base = [\"store-1:1974\"]\n")),
+            ("file_base 가 http(s) 아님", format!("{MIN}{rec}file_base = [\"store-1:11001\"]\n")),
         ] {
             assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 파일 기능의 기동 실패 — {why}");
         }
@@ -1049,9 +1049,9 @@ mod tests {
         assert!(System::parse(&slash_plain).is_ok(), "형상 — 구독 없는 계정 키는 보지 않는다");
         assert!(System::parse(&format!("{MIN}{}", acct("subscribe = [\"\"]\n"))).is_err(), "정:IMPL-CFG-SYSTEM-FILE — [chat] 없이 subscribe");
         assert!(System::parse(&format!("{MIN}{}", acct("subscribe = []\n"))).is_ok(), "정:IMPL-CFG-SYSTEM-FILE — 빈 배열은 없는 것과 같다");
-        let z = "[hook]\nzenoh_listen = \"tls/0.0.0.0:7447\"\nzenoh_cert = \"c.pem\"\nzenoh_key = \"k.pem\"\nzenoh_ca = \"ca.pem\"\n";
+        let z = "[hook]\nzenoh_listen = \"tls/0.0.0.0:11301\"\nzenoh_cert = \"c.pem\"\nzenoh_key = \"k.pem\"\nzenoh_ca = \"ca.pem\"\n";
         let zs = System::parse(&format!("{MIN}{z}{chat}")).unwrap();
-        assert_eq!(zs.zenoh_listen(), Some("tls/0.0.0.0:7447"));
+        assert_eq!(zs.zenoh_listen(), Some("tls/0.0.0.0:11301"));
         assert!(zs.banner_fields().iter().any(|(k, v)| k == "hook.zenoh_ca" && v == "ca.pem"));
         assert!(System::parse(&format!("{MIN}{z}")).is_ok(), "정:IMPL-CFG-SYSTEM-FILE · 정:RULE-HOOK-DIRECT — [chat] 없이 zenoh 입구가 선다(사실 구독 · 현황 · 제어)");
         assert!(System::parse(&format!("{MIN}{}{chat}", z.replace("tls/", "tcp/"))).is_err(), "정:IMPL-CFG-SYSTEM-FILE — tls/ 꼴만");
@@ -1106,7 +1106,7 @@ mod tests {
             ("send_queue_max_bytes 0", MIN.replace("[bus]", "send_queue_max_bytes = 0\n[bus]")),
             ("계정 key 겹침", format!("{MIN}{}{}", acct("k", false, ""), acct("k", false, ""))),
             ("participant_types 7", format!("{MIN}{}", acct("k", false, "participant_types = [7]\n"))),
-            ("process 유닛인데 bus.listen 없음", format!("{}{}", MIN.replace("listen = [\"tcp/127.0.0.1:7447\"]\n", ""), unit("n1", "process", "sfu"))),
+            ("process 유닛인데 bus.listen 없음", format!("{}{}", MIN.replace("listen = [\"tcp/127.0.0.1:11201\"]\n", ""), unit("n1", "process", "sfu"))),
         ];
         for (why, text) in bad {
             assert!(System::parse(&text).is_err(), "정:IMPL-CFG-SYSTEM-FILE 값의 기동 실패 — {why}");
@@ -1130,7 +1130,7 @@ mod tests {
         assert!(e.contains("role = log 유닛이 둘 이상"), "S-sym-IMPL-CFG-SYSTEM-FILE-1② log 유닛 둘(정:RULE-OPS-LOGGER 한 node 에 하나): {e:?}");
         assert!(System::parse(&format!("{MIN}{}", unit("l", "inproc", "log").replace("cmd = [\"a\"]\n", ""))).is_ok(), "positive control — log inproc");
         assert!(System::parse(&format!("{MIN}{}", acct("k", false, "participant_types = [0, 1, 2]\n"))).is_ok(), "positive control — known participant types");
-        assert!(System::parse(&MIN.replace("listen = [\"tcp/127.0.0.1:7447\"]\n", "")).is_ok(), "no child unit — bus.listen may be empty");
+        assert!(System::parse(&MIN.replace("listen = [\"tcp/127.0.0.1:11201\"]\n", "")).is_ok(), "no child unit — bus.listen may be empty");
     }
 
     #[test]

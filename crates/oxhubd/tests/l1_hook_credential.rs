@@ -27,7 +27,7 @@ struct Rig {
 
 async fn rig() -> Rig {
     let sys = common::system::System::parse(concat!(
-        "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"hc\"\n",
+        "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"hc\"\n",
         "[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"acme-secret\"\nhook_allowed = true\n",
         "[[hub.auth.api_keys]]\nkey = \"op\"\nsecret = \"op-secret\"\nops_allowed = true\n",
     ))

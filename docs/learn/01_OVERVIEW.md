@@ -39,12 +39,12 @@ flowchart LR
 |---|---|---|---|
 | 웹 SDK `oxlens-sdk-web` | 브라우저 안 클라. 판단은 규격에서 생성한 상태기가, 집행은 손 코드가 한다 | Chromium 153 · Firefox 155 부터 1pc(능력표) | [02](02_CONNECT_JOIN.md) · [15](15_SDK_INSIDE.md) |
 | oxpeer `oxlens-sdk-peer` | Rust 서버사이드 SDK. 녹음 · 녹화 · 에이전트가 보통 클라와 같은 계약으로 방에 든다 | `2pc` · `source_tag true` · 2층 24 판 빨강 0 | [16](16_OXPEER.md) |
-| 시그널링 게이트웨이 `oxhubd`(hub) | 클라가 붙는 관문. 세션 · 방 위치 표 · oxmesh router 를 든다 | node-a `127.0.0.1:1974` · 하트비트 `10000`ms · 재개 창 `60000`ms | [02](02_CONNECT_JOIN.md) · [10](10_RECOVERY.md) · [13](13_MULTI_NODE.md) |
-| SFU `oxsfud` | 방 · 발행 · `mline_table` · 전달 · floor control · RTCP 종단 | node-a `sfu_id` `d6c9ad052c4a12ae` · UDP `20000` · `media-workers=2` | [02](02_CONNECT_JOIN.md) · [04](04_PACKET_PATH.md) |
-| oxmesh | node 사이 버스 — router 풀 메시 · liveliness token 선언 · 우선순위 큐 | router listen `7447` · `7448` · `7449` · lease `10000`ms | [14](14_OXMESH.md) |
+| 시그널링 게이트웨이 `oxhubd`(hub) | 클라가 붙는 관문. 세션 · 방 위치 표 · oxmesh router 를 든다 | node-a `127.0.0.1:11001` · 하트비트 `10000`ms · 재개 창 `60000`ms | [02](02_CONNECT_JOIN.md) · [10](10_RECOVERY.md) · [13](13_MULTI_NODE.md) |
+| SFU `oxsfud` | 방 · 발행 · `mline_table` · 전달 · floor control · RTCP 종단 | node-a `sfu_id` `d6c9ad052c4a12ae` · UDP `11101` · `media-workers=2` | [02](02_CONNECT_JOIN.md) · [04](04_PACKET_PATH.md) |
+| oxmesh | node 사이 버스 — router 풀 메시 · liveliness token 선언 · 우선순위 큐 | router listen `11201` · `11202` · `11203` · lease `10000`ms | [14](14_OXMESH.md) |
 | 채팅 모듈(hub 안) | 공간 · 멤버 · 메시지 저장 · 실시간 통지 · 따라잡기. SFU 를 지나지 않고, `[chat]` 설정이 없으면 꺼진다 | 저장소 `sqlite:/tmp/oxlens/chat.db`(세 node 가 함께 씀 · 꼴은 `memory:` · `sqlite:` · `postgres://` 셋) · 실시간 도달은 보낸 쪽 응답 뒤 0 ~ 1ms(`TOUR-20` · 다른 node 도 같은 ms) | [20](20_CHAT.md) |
 | 녹음 유닛 `oxtapd` | node 마다 하나 · SFU 와 다른 프로세스(hub 가 띄움). `record:true` 방에 녹화 참가자로 들어 발언마다 녹취 파일을 남기고 발언 기록에 잇는다. 준비 상태(ready)에 세지 않는다 | 방이 생기고 1.2ms 에 듦 · 녹취 링크는 끝 갱신 0.57 ~ 0.60초 뒤(20261119 손 측정) | [21](21_TALK_RECORD.md) |
-| node | hub + SFU 한 벌. 개발 형상은 한 기계 위 셋(node-a · b · c) | 방 `qa_tournode_p1` 은 HRW 로 node-b · UDP `20001` | [13](13_MULTI_NODE.md) |
+| node | hub + SFU 한 벌. 개발 형상은 한 기계 위 셋(node-a · b · c) | 방 `qa_tournode_p1` 은 HRW 로 node-b · UDP `11102` | [13](13_MULTI_NODE.md) |
 | 접속의 일생(§3-2)의 사람 | A `tour_A` 받기만 · B `tour_B` 마이크 · 카메라. 둘 다 1pc | 방 `qa_tour_p4` · node-a · A 의 세션 지문 `6a851f47` | [02](02_CONNECT_JOIN.md) · [03](03_PUBLISH_SUBSCRIBE.md) |
 
 ## 3. 정상 길
@@ -78,7 +78,7 @@ sequenceDiagram
   Note over S: 50.162 Peer 생성 · 방 목록 seq 1
   H-->>A: 50.165 ok · server_config · mline_table arev 1
   Note over A: SDK 가 서버 쪽 SDP 를 지어 넣는다
-  A->>S: ICE · DTLS · UDP 20000
+  A->>S: ICE · DTLS · UDP 11101
   Note over S: 50.168 트랜스포트 준비 · 50.227 지명 66ms
   A->>H: 50.275 READY arev 1
   Note over S: 50.275 PTT 슬롯 m-line 32 · 33 Created → Active
@@ -265,7 +265,7 @@ sequenceDiagram
 
 <details><summary>1. 클라는 node-a 의 hub 에 붙었고 방은 node-b 에 있다. 요청 · 통지 · 미디어는 각각 어느 선으로 어디를 지나나?</summary>
 
-요청은 ① WS 로 hub-a 에 간다. hub-a 는 ② oxmesh 로 hub-b 에 넘기고, hub-b 가 gRPC 로 SFU-b 에 넘긴다. 통지는 SFU-b 가 버스에 직접 낸다. 그 방에 관심을 선언한 hub-a 가 받아 WS 로 내린다. 미디어는 ③ UDP 로 브라우저에서 SFU-b(`20001`)로 곧장 간다. hub 를 지나지 않는다([13](13_MULTI_NODE.md)).
+요청은 ① WS 로 hub-a 에 간다. hub-a 는 ② oxmesh 로 hub-b 에 넘기고, hub-b 가 gRPC 로 SFU-b 에 넘긴다. 통지는 SFU-b 가 버스에 직접 낸다. 그 방에 관심을 선언한 hub-a 가 받아 WS 로 내린다. 미디어는 ③ UDP 로 브라우저에서 SFU-b(`11102`)로 곧장 간다. hub 를 지나지 않는다([13](13_MULTI_NODE.md)).
 </details>
 
 <details><summary>2. A 의 화면에 B 의 영상이 뜰 때, A 가 받은 패킷의 SSRC 는 B 의 카메라 SSRC 인가?</summary>

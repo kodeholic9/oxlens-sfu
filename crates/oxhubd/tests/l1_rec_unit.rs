@@ -50,8 +50,8 @@ fn a_rec_unit_that_is_not_running_does_not_fail_ready() {
 #[test]
 fn the_hub_base_is_the_listen_and_base_path_with_loopback_for_any() {
     use oxhubd::cfg::hub_base;
-    assert_eq!(hub_base("0.0.0.0:1974", "/media", false), "http://127.0.0.1:1974/media", "정:IMPL-CFG-SYSTEM-FILE --hub-base — 모든 주소면 같은 갈래의 루프백");
-    assert_eq!(hub_base("[::]:1974", "/media", true), "https://[::1]:1974/media", "[hub.tls] 면 https");
+    assert_eq!(hub_base("0.0.0.0:11001", "/media", false), "http://127.0.0.1:11001/media", "정:IMPL-CFG-SYSTEM-FILE --hub-base — 모든 주소면 같은 갈래의 루프백");
+    assert_eq!(hub_base("[::]:11001", "/media", true), "https://[::1]:11001/media", "[hub.tls] 면 https");
     assert_eq!(hub_base("10.0.0.5:8443", "/", true), "https://10.0.0.5:8443", "listen · base_path 그대로");
 }
 
@@ -60,7 +60,7 @@ fn the_gateway_hands_the_rec_unit_its_system_file_and_no_token() {
     let dir = std::env::temp_dir().join(format!("oxhubd-l1-rec-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
-    let text = "[hub]\nlisten = \"127.0.0.1:1974\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\nfile_base = [\"http://store-1:1974\"]\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7447\"]\n";
+    let text = "[hub]\nlisten = \"127.0.0.1:11001\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\nfile_base = [\"http://store-1:11001\"]\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:11201\"]\n";
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
     let cfg = oxhubd::cfg::HubCfg::load(vec!["--system".into(), sys.display().to_string(), "--policy".into(), policy.display().to_string()]).expect("load");

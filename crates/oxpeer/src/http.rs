@@ -106,9 +106,9 @@ mod tests {
 
     #[test]
     fn base_split() {
-        let b = split_base("http://127.0.0.1:19745/media").unwrap();
-        assert_eq!((b.secure, b.auth.as_str(), b.prefix.as_str()), (false, "127.0.0.1:19745", "/media"));
-        assert_eq!(b.ws_url(), "ws://127.0.0.1:19745/media/ws");
+        let b = split_base("http://127.0.0.1:11001/media").unwrap();
+        assert_eq!((b.secure, b.auth.as_str(), b.prefix.as_str()), (false, "127.0.0.1:11001", "/media"));
+        assert_eq!(b.ws_url(), "ws://127.0.0.1:11001/media/ws");
         let b = split_base("https://hub/").unwrap();
         assert_eq!((b.secure, b.auth.as_str(), b.prefix.as_str()), (true, "hub:443", ""));
         assert_eq!(b.ws_url(), "wss://hub:443/ws");

@@ -17,7 +17,7 @@
 //! `--raw DIR` — 녹음 원시 기록(`Config.record` · SDK:RULE-PLAT-REC-TAP)을 켠다. 받는 줄 전부의 정리층 출구 RTP · `gap` · `ctl/track` 을 `DIR/<user>-NNNN.mcap` 에 적는다(기능 `record` 로 지은 것만).
 //! `file` — 진짜 코덱 표본을 되풀이해 전이중으로 낸다(`--opus a.ogg` · `--h264 v.h264` 또는 `--vp8 v.ivf` · 영상 30fps) · 키프레임 요청이 오면 다음 키프레임으로 건너뛴다(3층 — 브라우저가 실제로 디코드하나).
 //!
-//!   cargo run -p oxpeer --example agent_echo -- --base http://127.0.0.1:1974/media --room ch-1 [--secs 30] [--user agent-1] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 ch-2] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--raw DIR]
+//!   cargo run -p oxpeer --example agent_echo -- --base http://127.0.0.1:11001/media --room ch-1 [--secs 30] [--user agent-1] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 ch-2] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--raw DIR]
 //!
 //! ★모르는 인자는 종료 코드 2 로 거절한다(틀린 값과 같은 길 — 조용히 무시하면 판이 뜻과 다른 꼴로 돈다). 연결 모드는 늘 `1pc` 다(SDK:RULE-PLAT-SERVER `pc_mode` · 앱 설정 없음) · 요약 `session_pc_mode` 는 서버가 확정한 값이다.
 //! 끝나면 표준 출력에 한 줄 JSON(되울림마다 · 발언권 사건 · 키프레임 요청 · 보내는 쪽 계수)을 쓴다 — 2층 시험이 읽는다.

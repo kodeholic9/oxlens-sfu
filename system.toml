@@ -1,5 +1,5 @@
 [hub]
-listen = "0.0.0.0:1974"
+listen = "0.0.0.0:11001"
 base_path = "/media"
 
 [hub.auth]
@@ -28,10 +28,10 @@ id = "node-a"
 kind = "process"
 order = 1
 role = "sfu"
-addr = "127.0.0.1:50061"
-cmd = ["./target/debug/oxsfud", "--grpc-listen", "127.0.0.1:50061", "--udp-port", "20000", "--policy", "policy.toml", "--public-ip", "auto"]
+addr = "127.0.0.1:11401"
+cmd = ["./target/debug/oxsfud", "--grpc-listen", "127.0.0.1:11401", "--udp-port", "11101", "--policy", "policy.toml", "--public-ip", "auto"]
 
 [bus]
-listen = ["tcp/127.0.0.1:7447"]
+listen = ["tcp/127.0.0.1:11201"]
 connect = []
 namespace = "ox"

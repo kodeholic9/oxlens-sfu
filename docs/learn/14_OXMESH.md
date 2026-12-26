@@ -9,15 +9,15 @@
 ```mermaid
 flowchart LR
   subgraph NA["node-a"]
-    HA["hub = router node-a<br/>listen 7447"]
+    HA["hub = router node-a<br/>listen 11201"]
     SA["sfud = client<br/>node-a.sfud"] --> HA
   end
   subgraph NB["node-b"]
-    HB["router node-b<br/>listen 7448"]
+    HB["router node-b<br/>listen 11202"]
     SB["client node-b.sfud"] --> HB
   end
   subgraph NC["node-c"]
-    HC["router node-c<br/>listen 7449"]
+    HC["router node-c<br/>listen 11203"]
     SC["client node-c.sfud"] --> HC
   end
   HA === HB
@@ -35,15 +35,15 @@ flowchart LR
 
 | 이름 | 실측 값 | 무엇 |
 |---|---|---|
-| router | `node-a` · `node-b` · `node-c` — `mesh open router=true listen=127.0.0.1:7447 connect=127.0.0.1:7448,127.0.0.1:7449 lease_ms=10000` | hub 프로세스 안에 연다. `connect` 는 시드(seed — 처음 붙을 주소)다 |
-| client | `node-a.sfud` … — `mesh open router=false connect=127.0.0.1:7447` | 제 node 의 router 하나에만 붙는다 |
+| router | `node-a` · `node-b` · `node-c` — `mesh open router=true listen=127.0.0.1:11201 connect=127.0.0.1:11202,127.0.0.1:11203 lease_ms=10000` | hub 프로세스 안에 연다. `connect` 는 시드(seed — 처음 붙을 주소)다 |
+| client | `node-a.sfud` … — `mesh open router=false connect=127.0.0.1:11201` | 제 node 의 router 하나에만 붙는다 |
 | 이름 공간 | `namespace oxdev` → 키 앞 `ox/oxdev/int/` | 배포마다 다르다(`[bus] namespace` · sfud `--bus-namespace`) |
 | 기동 신원 `inst`(hub) | node-a `eff8787d068d2d93` · node-b `3b3213523ee5e834` · node-c `b32a5ead350dc2ba`(run-all 첫 기동 · `live view` 줄) | hub 기동마다 새 값. `node` 토큰 키에 들어간다 |
 | 기동 신원 `epoch`(sfud) | node-a `f4a9d527380df6f8`(run-all 첫 기동) | `room` 토큰 키에 들어간다. `sfu_id` 와 같은 값이다 |
 | 시간 값 | lease 10,000ms · keepalive = lease/4 · 눈금 100ms · 핸드셰이크 시한 5s · dial 재시도 100ms 부터 두 배 · 상한 250ms(`oxmesh/src/core.rs` · `api.rs`) | — |
 | 디바운스 | 1,000ms(`view.rs` `SETTLE_MS` — 규격 말 「가라앉기」) · 판정 고리 200ms | — |
 | node grace | `node-grace-secs=30`(sfud 기동 줄) | 배치 후보 · 홈 잃음 축출(eviction)에 같은 값 |
-| 설정 | hub `[bus] listen` · `connect`(시드) · `advertise`(비면 listen) · `namespace` · sfud `--bus-connect` · `--bus-namespace` | hub 가 유닛을 띄울 때 넘긴다. 기동 줄 `bus-namespace=oxdev bus-connect=tcp/127.0.0.1:7448`(node-b). — 알리는 주소 |
+| 설정 | hub `[bus] listen` · `connect`(시드) · `advertise`(비면 listen) · `namespace` · sfud `--bus-connect` · `--bus-namespace` | hub 가 유닛을 띄울 때 넘긴다. 기동 줄 `bus-namespace=oxdev bus-connect=tcp/127.0.0.1:11202`(node-b). — 알리는 주소 |
 | 큐 상한 | 데이터 8,192 프레임 · 요청 4,096(`session.rs` `DATA_CAP` · `REQ_CAP`) · 프레임 16 KiB · 메시지 64 MiB | — |
 
 | 선언(liveliness token — 키뿐 · 값 없음) | 누가 | 키 | 누가 본다 |
@@ -63,7 +63,7 @@ sequenceDiagram
   participant HB as router node-b
   participant HC as router node-c
   participant SB as sfud node-b
-  Note over HA: 16.295 mesh open · 시드 7448 · 7449 로 dial 시작<br/>상대가 아직 없어 실패 · 재시도
+  Note over HA: 16.295 mesh open · 시드 11202 · 11203 으로 dial 시작<br/>상대가 아직 없어 실패 · 재시도
   Note over HB: 16.611 mesh open
   HB->>HA: 16.612 시드 dial · session up dialer=node-b sno=1
   Note over SB: 16.688 sfud boot · 16.695 mesh open router=false
@@ -84,7 +84,7 @@ sequenceDiagram
 13:23:16.897990 node-b hub  mesh session down peer=node-a dialer=node-b sno=1 reason=duplicate
 13:23:16.898275 node-b hub  mesh session up   peer=node-a dialer=node-a sno=7 addr=127.0.0.1:59316 role=Router
 13:23:17.014836 node-b hub  mesh session down peer=node-c dialer=node-c sno=2 reason=duplicate
-13:23:17.015129 node-b hub  mesh session up   peer=node-c dialer=node-b sno=4 addr=127.0.0.1:7449 role=Router
+13:23:17.015129 node-b hub  mesh session up   peer=node-c dialer=node-b sno=4 addr=127.0.0.1:11203 role=Router
 ```
 
 - **시드는 방향 규칙을 따르지 않는다.** 평소에는 `node_id` 가 작은 쪽만 dial 한다. 설정의 `connect` 는 처음 붙을 주소라 양쪽이 다 건다. 그래서 같은 쌍에 세션이 둘 선다.
@@ -102,7 +102,7 @@ sequenceDiagram
 node        "node-a"
 inst        "eff8787d068d2d93"
 namespace   "oxdev"
-listen      127.0.0.1:7447          connect  127.0.0.1:7448, 127.0.0.1:7449
+listen      127.0.0.1:11201          connect  127.0.0.1:11202, 127.0.0.1:11203
 peers       node-a.sfud  client  dialer node-a.sfud · sno 1
             node-b       router  dialer node-a · sno 7
             node-c       router  dialer node-a · sno 9
@@ -175,7 +175,7 @@ dump  room_state since_leave_s=8.04 present=true placed=true  ·  since_leave_s=
 13:25:35.741016 node-b hub  SV-STATE-UNIT-STATE unit=node-b from=Running to=Down cause=kill
 13:25:35.943623 node-b hub  … from=Down to=Starting cause=backoff
 13:25:35.955306 node-b sfu  sfud boot … (옛 epoch 02955d05f80b8c78 → 새 epoch dd40d45e57a8d690)
-13:25:35.958671 node-b sfu  mesh open router=false connect=127.0.0.1:7448
+13:25:35.958671 node-b sfu  mesh open router=false connect=127.0.0.1:11202
 13:25:35.960603 node-b hub  mesh session up peer=node-b.sfud … role=Client
 13:25:36.051477 node-b hub  … from=Starting to=Running cause=hello                     ← 310ms · node token declared 줄 없음
 13:25:36.699082 node-a sfu  room=shut98302 msg="room removed (ttl)"                    ← 상관없는 방이 TTL 로 사라짐

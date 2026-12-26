@@ -88,13 +88,13 @@ mod tests {
     #[test]
     fn strict_and_banner() {
         let a = Args::parse(
-            ["--id", "n1", "--udp-port=20000"].iter().map(|s| s.to_string()),
+            ["--id", "n1", "--udp-port=11101"].iter().map(|s| s.to_string()),
             &["id", "udp-port", "build"],
             &["version"],
         )
         .unwrap();
         assert_eq!(a.get("id"), Some("n1"));
-        assert_eq!(a.parse_num::<u16>("udp-port").unwrap(), Some(20000));
+        assert_eq!(a.parse_num::<u16>("udp-port").unwrap(), Some(11101));
         assert_eq!(a.banner_fields()[2], ("build".to_string(), "-".to_string()));
         assert!(Args::parse(["--nope", "1"].iter().map(|s| s.to_string()), &["id"], &[]).is_err());
     }

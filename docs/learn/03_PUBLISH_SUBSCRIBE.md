@@ -125,7 +125,7 @@ sequenceDiagram
 
 SDK 가 그 표로 지은 m-line 35(구독 m-line):
 ```
-m=video 20000 UDP/TLS/RTP/SAVPF 108 109
+m=video 11101 UDP/TLS/RTP/SAVPF 108 109
 a=mid:35                                  ← 표의 mid 그대로(연:RULE-LINK-SDP-ORDER-SUB)
 a=sendonly
 a=rtpmap:108 H264/90000                   ← 표의 pt

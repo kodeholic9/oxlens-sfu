@@ -1,5 +1,5 @@
 [hub]
-listen = "127.0.0.1:1976"
+listen = "127.0.0.1:11003"
 base_path = "/media"
 log_dir = "/tmp/oxlens/node-c"
 log_socket = "/tmp/oxlens/node-c/log.sock"
@@ -75,16 +75,16 @@ id = "node-c"
 kind = "process"
 order = 1
 role = "sfu"
-addr = "127.0.0.1:50063"
-cmd = ["./target/debug/oxsfud", "--grpc-listen", "127.0.0.1:50063", "--udp-port", "20002", "--tcp-port", "20002", "--policy", "policy.toml", "--public-ip", "auto"]
+addr = "127.0.0.1:11403"
+cmd = ["./target/debug/oxsfud", "--grpc-listen", "127.0.0.1:11403", "--udp-port", "11103", "--tcp-port", "11103", "--policy", "policy.toml", "--public-ip", "auto"]
 
 [[unit]]
 id = "rec-node-c"
 kind = "process"
 order = 3
 role = "rec"
-addr = "127.0.0.1:50163"
-cmd = ["./target/debug/oxtapd", "--grpc-listen", "127.0.0.1:50163"]
+addr = "127.0.0.1:11503"
+cmd = ["./target/debug/oxtapd", "--grpc-listen", "127.0.0.1:11503"]
 api_key = "ox_k_rec"
 
 [[unit]]
@@ -92,29 +92,29 @@ id = "bot-node-c"
 kind = "process"
 order = 3
 role = "bot"
-addr = "127.0.0.1:50263"
-cmd = ["./target/debug/oxbotd", "--grpc-listen", "127.0.0.1:50263"]
+addr = "127.0.0.1:11603"
+cmd = ["./target/debug/oxbotd", "--grpc-listen", "127.0.0.1:11603"]
 api_key = "ox_k_bot"
 
 [data]
 root = "/tmp/oxlens/data"
-file_base = ["http://127.0.0.1:1974/media"]
+file_base = ["http://127.0.0.1:11001/media"]
 
 [bus]
-listen = ["tcp/127.0.0.1:7449"]
-connect = ["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"]
+listen = ["tcp/127.0.0.1:11203"]
+connect = ["tcp/127.0.0.1:11201", "tcp/127.0.0.1:11202"]
 namespace = "oxdev"
 
 [chat]
 db = "sqlite:/tmp/oxlens/chat.db"
 
 [hook]
-zenoh_listen = "tls/127.0.0.1:7549"
+zenoh_listen = "tls/127.0.0.1:11303"
 zenoh_cert = "dev/pki/hub.pem"
 zenoh_key = "dev/pki/hub.key"
 zenoh_ca = "dev/pki/ca.pem"
 
 [[hook.webhooks]]
-url = "http://127.0.0.1:19790/hook"
+url = "http://127.0.0.1:11901/hook"
 secret = "whsec_b3hsZW5zLWRldi13ZWJob29rLXNlY3JldC0zMmJ5dGU="
 key = "ox_hook"

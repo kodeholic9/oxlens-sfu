@@ -13,7 +13,7 @@ flowchart LR
   HB -- "gRPC Call" --> SB["SFU sfud node-b<br/>방 qa_tournode_p1"]
   SB -. "③ 통지 put ev/room · ev/user<br/>제 router hub-b 를 거쳐" .-> HA
   HA -. "WS 통지" .-> A
-  A == "④ 미디어 — UDP 20001 직접" ==> SB
+  A == "④ 미디어 — UDP 11102 직접" ==> SB
 ```
 
 - **요청은 세션을 든 hub 를 지난다.** 클라는 node-a 의 hub 하나만 안다. hub-a 가 방 위치 표에서 node-b 를 찾는다. hub-a 는 oxmesh 로 hub-b 에 넘기고, hub-b 가 제 sfud 를 gRPC 로 부른다.
@@ -28,8 +28,8 @@ flowchart LR
 |---|---|---|
 | A · B | `tournode_A`(세션 지문 `83e581a6`) · `tournode_B`(`a2f498df`) · 둘 다 1pc | 둘 다 node-a 의 hub 에 `BIND` 했다. `SES.S.bind_new` 줄이 node-a 로그에 있다 |
 | 방 | `qa_tournode_p1` | node-b 에 놓인다. 탐침이 서버와 같은 HRW 식을 돌려, node-b 로 떨어지는 첫 이름을 골랐다(`…_p0` 는 다른 node 로 간다) |
-| hub(시그널링 게이트웨이 `oxhubd`) | node-a — 개발 형상 `127.0.0.1:1974` | 세션을 든 쪽. 이 장에서 node-a 의 sfud 는 하는 일이 없다 |
-| sfud(SFU `oxsfud`) | node-b — `sfu_id` = epoch `5d26606f733fe9f7` · UDP · TCP `20001` | 방을 든 쪽. 이 유닛은 14:16:35.54 에 떴다(탐침 회차 앞에서 세 node 를 다시 띄운 때) |
+| hub(시그널링 게이트웨이 `oxhubd`) | node-a — 개발 형상 `127.0.0.1:11001` | 세션을 든 쪽. 이 장에서 node-a 의 sfud 는 하는 일이 없다 |
+| sfud(SFU `oxsfud`) | node-b — `sfu_id` = epoch `5d26606f733fe9f7` · UDP · TCP `11102` | 방을 든 쪽. 이 유닛은 14:16:35.54 에 떴다(탐침 회차 앞에서 세 node 를 다시 띄운 때) |
 | node-c | 탐침 창 안 0줄 | 구경꾼. 방이 사라질 때 방 토큰 Delete 만 받는다(§3-5) |
 | 로그 갈림 | node-a 16줄 · node-b 50줄 · node-c 0줄 | 탐침이 자른 서버 로그(`13.json` 의 `log`) |
 | A 의 m-line | PTT 슬롯 mid `32`(SSRC `3355657681`) · `33`(`2929453362`) · B 의 소리 mid `34`(다운링크 SSRC `4287872912`) | m-line 표(`mline_table`)는 [03](03_PUBLISH_SUBSCRIBE.md) 이 집. 서버가 지은 SSRC 셋 모두 `0x80000000` 이상이다(20261109 고침 · 집은 [02](02_CONNECT_JOIN.md)) |
@@ -76,7 +76,7 @@ sequenceDiagram
   HA->>HB: oxmesh get q/node/node-b/call
   HB->>SB: gRPC Call 같은 봉투
   Note over SB: 24.212009 PEER-STATE -→Alive peer_created<br/>SUB -→Created ×2 · PARTICIPANT_EVENT seq=1
-  SB-->>HB: ok · server_config(ice 20001 · sfu_id)
+  SB-->>HB: ok · server_config(ice 11102 · sfu_id)
   HB-->>HA: Reply
   Note over HA: 24.213224 SV.rooms · CP-OP-ROOM-JOIN ok
   HA-->>A: 24.214 ROOM_JOIN ok · mline_table arev 1
@@ -128,9 +128,9 @@ sequenceDiagram
 ### 3-4. 미디어 — 곧장 node-b 로
 
 ```
-ROOM_JOIN ok  server_config.ice = {"ip":"<서버 IP>","port":20001,"tcp_port":20001,"publish_ufrag":"awY1OBok",…}
+ROOM_JOIN ok  server_config.ice = {"ip":"<서버 IP>","port":11102,"tcp_port":11102,"publish_ufrag":"awY1OBok",…}
               server_config.sfu_id = "5d26606f733fe9f7"
-14:37:24.214  pc0 remote answer  m=audio 20001 UDP/TLS/RTP/SAVPF 111 | a=mid:0 | … | m=application 20001 …
+14:37:24.214  pc0 remote answer  m=audio 11102 UDP/TLS/RTP/SAVPF 111 | a=mid:0 | … | m=application 11102 …
 14:37:24.216982 node=node-b proc=sfu spec=SV-RULE-LINK-TRANSPORT user=tournode_A msg="transport ready (dtls+srtp) publish"
 14:37:24.327  A pc0 track {"kind":"audio","mid":"34","streams":["ox-m34"]}
 14:37:24.411978 node=node-b proc=sfu spec=SV-STATE-PUBLISH-STATE user=tournode_B key=t8a5a17f255383c30 from=Intended to=Active cause=first_rtp
@@ -138,7 +138,7 @@ ROOM_JOIN ok  server_config.ice = {"ip":"<서버 IP>","port":20001,"tcp_port":20
 ```
 
 - 서버가 SDP 를 짓지 않고 클라가 `server_config` 로 서버 SDP 를 짓는다. 그 이야기는 [02](02_CONNECT_JOIN.md) 가 집이다.
-- 여기서 볼 것은 하나다. 포트 `20001` 이 node-b 의 것이다. hub-a 는 미디어 길에 없다.
+- 여기서 볼 것은 하나다. 포트 `11102` 가 node-b 의 것이다. hub-a 는 미디어 길에 없다.
 - SDK 는 PeerConnection 을 `sfu_id` 를 키로 든다(`LinkCore.adopt` · [연:RULE-LINK-PER-SERVER-UNITS](../protocol/09-link.md#RULE-LINK-PER-SERVER-UNITS)). 처음 보는 서버면 새로 세우고, 이미 붙은 서버면 그것을 쓴다.
 - 이 회차 SDK 전이 `LINK 5d26606f733fe9f7 … SDK.link_new` 가 그 순간이다. 다른 node 의 방을 하나 더 들으면 PeerConnection 이 하나 더 생긴다. 같은 서버 안의 이야기는 [08](08_SLOT_SPEAKER.md) 이 집이다.
 

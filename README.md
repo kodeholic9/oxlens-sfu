@@ -87,14 +87,14 @@ cd oxlens-sfu && cargo build
 ./target/debug/oxhubd --system system.toml --policy policy.toml
 ```
 
-The hub starts the media server unit listed in `system.toml` (`./target/debug/oxsfud`, gRPC `127.0.0.1:50061`, media UDP `20000`), opens HTTP / WebSocket on `0.0.0.0:1974`, and runs the oxmesh bus on `127.0.0.1:7447`. In another shell:
+The hub starts the media server unit listed in `system.toml` (`./target/debug/oxsfud`, gRPC `127.0.0.1:11401`, media UDP `11101`), opens HTTP / WebSocket on `0.0.0.0:11001`, and runs the oxmesh bus on `127.0.0.1:11201`. In another shell:
 
 ```bash
-curl http://127.0.0.1:1974/healthz/ready
+curl http://127.0.0.1:11001/healthz/ready
 ```
 
 ```bash
-./target/debug/oxadmin --hub 127.0.0.1:1974 sfus
+./target/debug/oxadmin --hub 127.0.0.1:11001 sfus
 ```
 
 From loopback, `/admin/*` needs no operator token. From anywhere else, pass `--api-key` and `--api-secret`. `oxadmin` with no arguments prints every command (rooms · users · `user <id>` · snapshot · drops · bus · unit control · cut · reap · destroy · log-level).

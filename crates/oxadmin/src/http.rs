@@ -32,7 +32,7 @@ struct OpsClaims<'a> {
     exp: u64,
 }
 
-pub const DEFAULT_HUB: &str = "http://127.0.0.1:1974";
+pub const DEFAULT_HUB: &str = "http://127.0.0.1:11001";
 pub const TOKEN_TTL_SECS: u64 = 60;
 
 fn now_secs() -> u64 {
@@ -235,10 +235,10 @@ mod tests {
 
     #[test]
     fn resolve_forms() {
-        let h = Hub::resolve_with(Some("127.0.0.1:1975"), None, None).unwrap();
-        assert_eq!((h.url.as_str(), h.source, h.port), ("http://127.0.0.1:1975", "--hub", 1975));
-        let h = Hub::resolve_with(None, Some("http://10.0.0.2:1974/".into()), None).unwrap();
-        assert_eq!((h.url.as_str(), h.source), ("http://10.0.0.2:1974", "OXADMIN_URL"));
+        let h = Hub::resolve_with(Some("127.0.0.1:11002"), None, None).unwrap();
+        assert_eq!((h.url.as_str(), h.source, h.port), ("http://127.0.0.1:11002", "--hub", 11002));
+        let h = Hub::resolve_with(None, Some("http://10.0.0.2:11001/".into()), None).unwrap();
+        assert_eq!((h.url.as_str(), h.source), ("http://10.0.0.2:11001", "OXADMIN_URL"));
         let h = Hub::resolve_with(None, None, None).unwrap();
         assert_eq!(h.source, "기본값");
         assert!(h.loopback());
@@ -246,12 +246,12 @@ mod tests {
 
     #[test]
     fn an_https_hub_is_spoken_to_over_tls_pinned_or_by_system_roots() {
-        let h = Hub::resolve_with(Some("https://127.0.0.1:1974"), None, None).expect("운영:RULE-TOOL-CONTRACT — https hub 도 붙는다(시스템 신뢰 저장소)");
-        assert!(h.tls.is_some() && h.port == 1974 && h.url == "https://127.0.0.1:1974");
+        let h = Hub::resolve_with(Some("https://127.0.0.1:11001"), None, None).expect("운영:RULE-TOOL-CONTRACT — https hub 도 붙는다(시스템 신뢰 저장소)");
+        assert!(h.tls.is_some() && h.port == 11001 && h.url == "https://127.0.0.1:11001");
         let h = Hub::resolve_with(Some("https://hub.example"), None, None).expect("기본 포트");
         assert_eq!(h.port, 443);
-        assert!(Hub::resolve_with(Some("https://127.0.0.1:1974"), None, Some(b"not a pem")).is_err(), "--hub-ca 에 인증서가 없으면 거절");
-        assert!(Hub::resolve_with(Some("127.0.0.1:1974"), None, Some(b"x")).is_err(), "--hub-ca 는 https 에만");
+        assert!(Hub::resolve_with(Some("https://127.0.0.1:11001"), None, Some(b"not a pem")).is_err(), "--hub-ca 에 인증서가 없으면 거절");
+        assert!(Hub::resolve_with(Some("127.0.0.1:11001"), None, Some(b"x")).is_err(), "--hub-ca 는 https 에만");
         assert!(Hub::resolve_with(Some("ftp://h:1"), None, None).is_err());
     }
 

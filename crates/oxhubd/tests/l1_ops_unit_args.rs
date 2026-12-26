@@ -13,7 +13,7 @@ fn load_with(listen: Option<&str>, base: Option<&[&str]>) -> (oxhubd::cfg::HubCf
     let dir = std::env::temp_dir().join(format!("oxhubd-l1-unit-args-{}-{}-{}", std::process::id(), listen.unwrap_or("file").replace(':', "_"), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).expect("dir");
     let sys = dir.join("system.toml");
-    let text = "[hub]\nlisten = \"0.0.0.0:19810\"\nbase_path = \"/media\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\nfile_base = \"FILE_BASE\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:7810\"]\n";
+    let text = "[hub]\nlisten = \"0.0.0.0:11001\"\nbase_path = \"/media\"\n[[hub.auth.api_keys]]\nkey = \"ox_k_rec\"\nsecret = \"s\"\nparticipant_types = [1]\nhidden_allowed = true\n[[unit]]\nid = \"n1\"\nkind = \"process\"\norder = 1\nrole = \"sfu\"\ncmd = [\"x\"]\n[[unit]]\nid = \"r1\"\nkind = \"process\"\norder = 3\nrole = \"rec\"\ncmd = [\"x\"]\napi_key = \"ox_k_rec\"\n[data]\nroot = \"/d\"\nfile_base = \"FILE_BASE\"\n[bus]\nnamespace = \"ox\"\nlisten = [\"tcp/127.0.0.1:11201\"]\n";
     let text = text.replace("file_base = \"FILE_BASE\"\n", &base.map(|b| format!("file_base = [{}]\n", b.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", "))).unwrap_or_default()).replace("[bus]", if base.is_none() { "[chat]\ndb = \"memory:\"\n[file]\ndriver = \"local\"\nbase = \"/f\"\n[bus]" } else { "[bus]" });
     std::fs::write(&sys, text).expect("write");
     let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy.toml");
@@ -30,17 +30,17 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 #[test]
 fn the_hub_base_handed_to_room_units_is_where_the_hub_listens() {
-    let (cfg, _) = load(Some("127.0.0.1:19811"));
+    let (cfg, _) = load(Some("127.0.0.1:11002"));
     for ru in RoomUnit::ALL {
         let args = cfg.unit_args(ru);
         assert_eq!(
             (cfg.listen.as_str(), arg(&args, "--hub-base").as_deref()),
-            ("127.0.0.1:19811", Some("http://127.0.0.1:19811/media")),
+            ("127.0.0.1:11002", Some("http://127.0.0.1:11002/media")),
             "정:IMPL-CFG-SYSTEM-FILE ↔ 운영:RULE-BOOT-ARGS — --listen 이 파일값을 덮으면 {ru:?} 유닛의 --hub-base 도 hub 가 실제로 듣는 그 주소다(아니면 녹음 방이 201 로 서도 녹음이 안 된다)"
         );
     }
     let (cfg, _) = load(None);
-    assert_eq!(arg(&cfg.unit_args(RoomUnit::Rec), "--hub-base").as_deref(), Some("http://127.0.0.1:19810/media"), "대조 — 덮지 않으면 파일의 [hub] listen(모든 주소면 루프백)");
+    assert_eq!(arg(&cfg.unit_args(RoomUnit::Rec), "--hub-base").as_deref(), Some("http://127.0.0.1:11001/media"), "대조 — 덮지 않으면 파일의 [hub] listen(모든 주소면 루프백)");
 }
 
 #[test]
@@ -58,8 +58,8 @@ fn room_units_get_the_policy_file_the_hub_read() {
 
 #[test]
 fn the_rec_unit_gets_the_file_base_or_its_own_hub() {
-    let (cfg, _) = load_with(None, Some(&["http://store-1:1974/media", "http://store-2:1974/media"]));
-    assert_eq!(arg(&cfg.unit_args(RoomUnit::Rec), "--file-base").as_deref(), Some("http://store-1:1974/media,http://store-2:1974/media"), "정:IMPL-CFG-SYSTEM-FILE — --file-base is [data] file_base joined with commas");
+    let (cfg, _) = load_with(None, Some(&["http://store-1:11001/media", "http://store-2:11001/media"]));
+    assert_eq!(arg(&cfg.unit_args(RoomUnit::Rec), "--file-base").as_deref(), Some("http://store-1:11001/media,http://store-2:11001/media"), "정:IMPL-CFG-SYSTEM-FILE — --file-base is [data] file_base joined with commas");
     assert_eq!(arg(&cfg.unit_args(RoomUnit::Bot), "--file-base"), None, "the bot unit does not upload");
     let (own, _) = load(None);
     assert_eq!(arg(&own.unit_args(RoomUnit::Rec), "--file-base"), arg(&own.unit_args(RoomUnit::Rec), "--hub-base"), "정:IMPL-CFG-SYSTEM-FILE — no file_base and [file] on this node: the rec unit uploads to its own hub");

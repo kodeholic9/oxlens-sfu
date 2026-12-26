@@ -33,7 +33,7 @@ flowchart LR
 | SFU 신원 | `sfu_id` = `d6c9ad052c4a12ae` | 응답 `server_config.sfu_id` 와 `version.epoch` 가 같다 |
 | 세션(A, 1pc) | `session_id` `cb59eebc…`(32자) · 로그 지문 `6a851f47` | 지문 = `SHA-256(session_id)` 앞 8자([연:RULE-SES-FINGERPRINT](../protocol/03-ses.md#RULE-SES-FINGERPRINT) · 읽는 법은 [17](17_OPERATIONS.md)) |
 | BIND 응답 | `heartbeat_interval 10000` · `resume_window_ms 60000` · `server_ver 1` · `source_tag false` | 재개 창은 [10](10_RECOVERY.md) |
-| 서버 ICE(1pc A) | `publish_ufrag` = `subscribe_ufrag` = `2dVzgEv1` · `port 20000` · `tcp_port 20000` | [연:LINK.type.ServerConfig](../protocol/09-link.md#LINK.type.ServerConfig) |
+| 서버 ICE(1pc A) | `publish_ufrag` = `subscribe_ufrag` = `2dVzgEv1` · `port 11101` · `tcp_port 11101` | [연:LINK.type.ServerConfig](../protocol/09-link.md#LINK.type.ServerConfig) |
 | 서버 ICE(2pc A) | `publish_ufrag RTdPiHEz` · `subscribe_ufrag SPb0kr7S` | 두 벌 |
 | DTLS | `setup passive` · 지문 `sha-256 …` | 서버가 passive, 브라우저가 active |
 
@@ -107,7 +107,7 @@ sequenceDiagram
   S-->>H: server_config · mline_table arev 1 · tracks
   SDK->>BR: .164 remote answer 3691B 첫 협상 확정본
   H-->>SDK: .165 ROOM_JOIN ok 2369B
-  BR->>S: .165 ICE checking UDP 20000
+  BR->>S: .165 ICE checking UDP 11101
   SDK->>BR: .167 remote offer 5462B · mid 32 33 PTT 슬롯 m-line 추가
   Note over S: .168 transport ready dtls+srtp
   BR-->>SDK: .174 DataChannel open · SDK.first_up
@@ -122,7 +122,7 @@ sequenceDiagram
 
 | 칸 | 이 회차 값 | 무엇에 쓰나 |
 |---|---|---|
-| `server_config.ice` | ip `<서버 IP>` · port 20000 · tcp_port 20000 · ufrag `2dVzgEv1` · pwd 22자 | 서버 쪽 SDP 의 `a=candidate` · `a=ice-ufrag` · `a=ice-pwd` |
+| `server_config.ice` | ip `<서버 IP>` · port 11101 · tcp_port 11101 · ufrag `2dVzgEv1` · pwd 22자 | 서버 쪽 SDP 의 `a=candidate` · `a=ice-ufrag` · `a=ice-pwd` |
 | `server_config.dtls` | `sha-256 …` · `passive` | `a=fingerprint` · `a=setup` |
 | `server_config.extmap` | mid 1 · audio-level 4 · abs-send-time 5 · twcc 6 · rid 10 · repaired-rid 11 | 2pc 구독 SDP 의 확장 번호(1pc 는 PT 매핑을 쓴다 — §3-5) |
 | `server_config.codecs` | opus · VP8 · H264 와 각 `rtcp_fb` | 서버가 정하는 것은 코덱 이름과 받고 싶은 RTCP 피드백뿐이다([연:RULE-ROOM-JOIN-PROC](../protocol/04-room.md#RULE-ROOM-JOIN-PROC)) |
@@ -163,14 +163,14 @@ sequenceDiagram
 
 SDK 가 지은 서버 쪽 SDP 한 절이다(1pc A, m-line 34). 서버 값이 그대로 들어간다:
 ```
-m=audio 20000 UDP/TLS/RTP/SAVPF 111
+m=audio 11101 UDP/TLS/RTP/SAVPF 111
 a=ice-ufrag:2dVzgEv1              ← server_config.ice
 a=fingerprint:sha-256 …           ← server_config.dtls
 a=setup:passive                   ← 서버가 passive
 a=mid:34                          ← m-line 표의 mid 그대로
 a=sendonly                        ← 서버가 보낸다(서버 시각)
 a=ssrc:3663402885 cname:ox-sfu    ← m-line 표의 다운링크 SSRC
-a=candidate:1 1 udp 2113937151 <서버 IP> 20000 typ host
+a=candidate:1 1 udp 2113937151 <서버 IP> 11101 typ host
 a=end-of-candidates
 ```
 - 열 탐침 회차(02 ~ 13) 전부에서 `rollback` 은 0 이었다. SDK 전이 `renego_queued` 는 27번이었다.
@@ -205,7 +205,7 @@ a=end-of-candidates
 
 ### 3-6. UDP 와 TCP(`02T`)
 
-`server_config.ice` 에는 `tcp_port 20000` 이 온다. 상용 웹은 UDP 후보 한 줄만 낸다. TCP passive 후보는 안드로이드의 폴백이다([연:RULE-LINK-SDP-COMMON](../protocol/09-link.md#RULE-LINK-SDP-COMMON) `a=candidate` 행). 탐침은 QA 스위치로 두 형상을 쟀다.
+`server_config.ice` 에는 `tcp_port 11101` 이 온다. 상용 웹은 UDP 후보 한 줄만 낸다. TCP passive 후보는 안드로이드의 폴백이다([연:RULE-LINK-SDP-COMMON](../protocol/09-link.md#RULE-LINK-SDP-COMMON) `a=candidate` 행). 탐침은 QA 스위치로 두 형상을 쟀다.
 
 | | A — 후보 둘(UDP + TCP passive) | B — TCP 후보만 |
 |---|---|---|
@@ -311,7 +311,7 @@ sequenceDiagram
 | 첫 접속 왕복 | LiveKit v1 `join_request` 가 첫 offer 와 AddTrack 을 함께 싣는다(상한 1MB · `livekit §3-1`) | 1pc 는 PT 매핑만 싣는다(2459B). offer 는 안 싣는다 | 서버가 SDP 를 읽지 않아도 된다 | PT 매핑이라는 우리만의 재료가 생겼다 |
 | PeerConnection 수 | LiveKit 기본 2개(subscriber 가 primary) · v1 경로는 1개(`livekit §0` · `§3-1`) / Janus 는 반드시 분리 — 소스 주석 「하나의 PC 로 송수신을 겸하면 재협상 시 문제가 불가피」(`Janus §6-1`) | 1pc 지향 · 2pc 기준선 | 트랜스포트 한 벌 | Janus 가 피한 재협상 위험을 큐 하나 · 무중단 불변으로 떠안았다 |
 | 동시 offer | LiveKit — 협상 상태기(None → Remote → Retry)로 offer 폭주를 막는다(`livekit §7-2`) | 시작하는 쪽이 늘 클라 · PeerConnection 마다 큐 | 상태로 막을 필요 자체가 없다(rollback 0) | 1pc 는 큐가 하나라 지연 |
-| 포트 · 트랜스포트 식별 | mediasoup `WebRtcServer` 가 포트를 공유하고 STUN ufrag 로 가른다(`mediasoup §8-3`) | 같은 결론 — UDP 20000 하나 · 사람마다 ufrag | 방화벽 규칙 하나 | — |
+| 포트 · 트랜스포트 식별 | mediasoup `WebRtcServer` 가 포트를 공유하고 STUN ufrag 로 가른다(`mediasoup §8-3`) | 같은 결론 — UDP 11101 하나 · 사람마다 ufrag | 방화벽 규칙 하나 | — |
 | ICE · TCP | LiveKit 폴백 사다리 UDP → ICE/TCP → TURN/TLS(`livekit §7-3`) / Janus 는 ICE 표면이 넓다(`Janus §1-3`) | ICE-lite · host 후보 하나 · TCP passive 는 안드로이드 폴백 · TURN 없음 | 서버 ICE 가 응답만 한다 | 런타임 폴백 사다리가 없다 · UDP 가 막힌 웹은 못 붙는다 |
 | 시그널링에서 SDP 를 뺐나 | Discord — SDP 협상을 자체 JSON opcode 로 바꿨다. 입장 교환 약 1000바이트(공식 블로그 인용 · 2차) | 같은 결론(SDP 를 wire 에서 뺐다) — 단 ICE · DTLS 는 남겼다 | 브라우저를 그대로 쓴다 | keepalive 를 못 줄인다([09](09_MIC_COST.md)) |
 

@@ -181,7 +181,7 @@ fn facts_have_no_room_scope() {
     let all = vec!["r1".to_string(), "r2".to_string(), "r9".to_string()];
     assert_eq!(rooms("named"), all, "S-rule-RULE-HOOK-FACTS-SUB-2④ — 방 범위 칸이 없다: 이름 목록 계정도 배포의 모든 방 사실을 받는다");
     assert_eq!(rooms("all"), all, "S-rule-RULE-HOOK-FACTS-SUB-2④ — \"*\" 계정도 배포의 모든 방 사실을 받는다");
-    let base = "[hub]\nlisten = \"0.0.0.0:1974\"\n[bus]\nnamespace = \"ox\"\n[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"s\"\nhook_allowed = true\nfacts = [\"*\"]\n";
+    let base = "[hub]\nlisten = \"0.0.0.0:11001\"\n[bus]\nnamespace = \"ox\"\n[[hub.auth.api_keys]]\nkey = \"acme\"\nsecret = \"s\"\nhook_allowed = true\nfacts = [\"*\"]\n";
     assert!(common::system::System::parse(base).is_ok(), "positive control — 사실 구독 계정이 선다");
     for extra in ["rooms = [\"r1\"]\n", "facts_rooms = [\"r1\"]\n", "room = \"r1\"\n"] {
         assert!(
