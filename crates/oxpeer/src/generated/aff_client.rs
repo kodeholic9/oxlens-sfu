@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 89a445a4dbfa3691 · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 3007f8e04023de4e · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -63,14 +63,15 @@ pub enum SeamFx {
     #[cfg_attr(feature = "serde", serde(rename = "floor.pub_select"))] floor_pub_select,
     #[cfg_attr(feature = "serde", serde(rename = "pub.move_in"))] pub_move_in,
     #[cfg_attr(feature = "serde", serde(rename = "pub.move_out"))] pub_move_out,
+    #[cfg_attr(feature = "serde", serde(rename = "pub.no_room"))] pub_no_room,
 }
 impl SeamFx {
-    pub const ALL: &'static [SeamFx] = &[SeamFx::floor_pub_away, SeamFx::floor_pub_select, SeamFx::pub_move_in, SeamFx::pub_move_out];
+    pub const ALL: &'static [SeamFx] = &[SeamFx::floor_pub_away, SeamFx::floor_pub_select, SeamFx::pub_move_in, SeamFx::pub_move_out, SeamFx::pub_no_room];
     pub fn as_str(self) -> &'static str {
-        match self { SeamFx::floor_pub_away => "floor.pub_away", SeamFx::floor_pub_select => "floor.pub_select", SeamFx::pub_move_in => "pub.move_in", SeamFx::pub_move_out => "pub.move_out", }
+        match self { SeamFx::floor_pub_away => "floor.pub_away", SeamFx::floor_pub_select => "floor.pub_select", SeamFx::pub_move_in => "pub.move_in", SeamFx::pub_move_out => "pub.move_out", SeamFx::pub_no_room => "pub.no_room", }
     }
     pub fn parse(s: &str) -> Option<SeamFx> {
-        match s { "floor.pub_away" => Some(SeamFx::floor_pub_away), "floor.pub_select" => Some(SeamFx::floor_pub_select), "pub.move_in" => Some(SeamFx::pub_move_in), "pub.move_out" => Some(SeamFx::pub_move_out), _ => None }
+        match s { "floor.pub_away" => Some(SeamFx::floor_pub_away), "floor.pub_select" => Some(SeamFx::floor_pub_select), "pub.move_in" => Some(SeamFx::pub_move_in), "pub.move_out" => Some(SeamFx::pub_move_out), "pub.no_room" => Some(SeamFx::pub_no_room), _ => None }
     }
 }
 
@@ -147,7 +148,7 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_pub_away, "FLR", &["CAway"]), (SeamFx::floor_pub_select, "FLR", &["CPubSel"]), (SeamFx::pub_move_in, "PUB", &["CMoveIn"]), (SeamFx::pub_move_out, "PUB", &["CMoveOut"])];
+pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_pub_away, "FLR", &["CAway"]), (SeamFx::floor_pub_select, "FLR", &["CPubSel"]), (SeamFx::pub_move_in, "PUB", &["CMoveIn"]), (SeamFx::pub_move_out, "PUB", &["CMoveOut"]), (SeamFx::pub_no_room, "PUB", &["CNoRoom"])];
 pub const REACTS: &[(&str, &[&str])] = &[("implicit", &["ROOM:aff.implicit"]), ("left", &["ROOM:aff.leave"]), ("down", &["ROOM:aff.down"]), ("join_failed", &["ROOM:aff.join_failed"])];
 pub const READS: &[(&str, &[&str])] = &[("res.p_in", &["ROOM.rs"]), ("implicit.p_in", &["ROOM.rs"])];
 
@@ -200,6 +201,9 @@ pub fn res(s: &St, ok: bool, p: &String, on_pub: bool, on_want: bool, p_in: bool
     if !ok && s.wait == AffWait::DESELECT && s.want != "NONE" {
         return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.switch_out_fail", vec![], vec![Fx::app_aff_failed], vec![Seam { fx: SeamFx::pub_move_in, to: "PUB", at: "all" }], vec![]);
     }
+    if !ok && s.r#pub == "NONE" && s.back == "NONE" {
+        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.NOPUB.fail", vec![], vec![Fx::app_aff_failed], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
+    }
     if !ok {
         return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.any.fail", vec![], vec![Fx::app_aff_failed], vec![], vec![]);
     }
@@ -207,7 +211,7 @@ pub fn res(s: &St, ok: bool, p: &String, on_pub: bool, on_want: bool, p_in: bool
         return done(s, St { wait: AffWait::SELECT, want: s.from.clone(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.res_gone_back", vec![Tx::Affiliation { pub_select: Some(s.from.clone()), pub_deselect: None }], vec![Fx::app_aff_failed], vec![], vec![]);
     }
     if *p != "NONE" && !p_in {
-        return done(s, St { r#pub: "NONE".to_string(), wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.res_gone", vec![], vec![Fx::app_affiliation, Fx::app_aff_failed], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }], vec![]);
+        return done(s, St { r#pub: "NONE".to_string(), wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.res_gone", vec![], vec![Fx::app_affiliation, Fx::app_aff_failed], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }, Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     if s.wait == AffWait::DESELECT && s.want != "NONE" && !on_want && *p == "NONE" {
         return done(s, St { r#pub: "NONE".to_string(), wait: AffWait::SELECT, ..s.clone() }, "AFF.C.PUB.switch_in", vec![Tx::Affiliation { pub_select: Some(s.want.clone()), pub_deselect: None }], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }], vec![]);
@@ -224,8 +228,14 @@ pub fn res(s: &St, ok: bool, p: &String, on_pub: bool, on_want: bool, p_in: bool
     if *p != "NONE" && s.r#pub != *p {
         return done(s, St { r#pub: p.clone(), wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.res_moved", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }, Seam { fx: SeamFx::floor_pub_select, to: "FLR", at: "room" }], vec![]);
     }
+    if *p == "NONE" && on_pub && s.r#pub != "NONE" && s.from != "NONE" {
+        return done(s, St { r#pub: "NONE".to_string(), wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.res_away_nowhere", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }, Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
+    }
     if *p == "NONE" && on_pub && s.r#pub != "NONE" {
         return done(s, St { r#pub: "NONE".to_string(), wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.res_away", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }], vec![]);
+    }
+    if *p == "NONE" && s.wait != AffWait::NONE && s.r#pub == "NONE" && s.back == "NONE" {
+        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.NOPUB.res_nowhere", vec![], vec![], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.any.res_same", vec![], vec![], vec![], vec![])
 }
@@ -251,7 +261,7 @@ pub fn implicit(s: &St, r: &String, sel: bool, p: &String, on_pub: bool, p_in: b
         return done(s, St { r#pub: p.clone(), wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.implicit_joined", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_select, to: "FLR", at: "room" }, Seam { fx: SeamFx::pub_move_out, to: "PUB", at: "all" }, Seam { fx: SeamFx::pub_move_in, to: "PUB", at: "all" }], vec![]);
     }
     if sel && s.wait == AffWait::JOIN && s.want == *r {
-        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.implicit_join_unselected", vec![], vec![Fx::app_aff_failed], vec![], vec![]);
+        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.implicit_join_unselected", vec![], vec![Fx::app_aff_failed], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     if s.wait != AffWait::NONE {
         return done(s, s.clone(), "AFF.C.any.implicit_busy", vec![], vec![], vec![], vec![]);
@@ -273,13 +283,13 @@ pub fn left(s: &St, r: &String) -> Step {
         return done(s, St { r#pub: "NONE".to_string(), from: if s.from == *r { "NONE".to_string() } else { s.from.clone() }, ..s.clone() }, "AFF.C.any.left", vec![], vec![Fx::app_affiliation], vec![], vec![]);
     }
     if s.back != "NONE" && s.back == *r {
-        return done(s, St { back: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_back", vec![], vec![], vec![], vec![]);
+        return done(s, St { back: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_back", vec![], vec![], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     if s.from != "NONE" && s.from == *r {
         return done(s, St { from: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_from", vec![], vec![], vec![], vec![]);
     }
     if s.wait == AffWait::JOIN && s.want == *r {
-        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_join", vec![], vec![Fx::app_aff_failed], vec![], vec![]);
+        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_join", vec![], vec![Fx::app_aff_failed], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     if s.want != "NONE" && s.want == *r {
         return done(s, St { want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.left_want", vec![], vec![], vec![], vec![]);
@@ -302,10 +312,10 @@ pub fn down(s: &St, r: &String) -> Step {
 
 pub fn join_failed(s: &St, r: &String) -> Step {
     if s.back != "NONE" && s.back == *r {
-        return done(s, St { back: "NONE".to_string(), ..s.clone() }, "AFF.C.any.join_failed_back", vec![], vec![], vec![], vec![]);
+        return done(s, St { back: "NONE".to_string(), ..s.clone() }, "AFF.C.any.join_failed_back", vec![], vec![], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     if s.wait == AffWait::JOIN && s.want == *r {
-        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.join_failed", vec![], vec![Fx::app_aff_failed], vec![], vec![]);
+        return done(s, St { wait: AffWait::NONE, want: "NONE".to_string(), ..s.clone() }, "AFF.C.any.join_failed", vec![], vec![Fx::app_aff_failed], vec![Seam { fx: SeamFx::pub_no_room, to: "PUB", at: "all" }], vec![]);
     }
     done(s, s.clone(), "AFF.C.any.join_failed_other", vec![], vec![], vec![], vec![])
 }

@@ -32,6 +32,8 @@ use super::pcmode::{URI_AUDIO_LEVEL, URI_MID, URI_REPAIR_RID, URI_RID, URI_TWCC,
 const SSRC_COLLISION: i64 = 3008;
 const MID_EXHAUSTED: &str = "MID_EXHAUSTED";
 const LINK_LOST: &str = "LINK_LOST";
+const NO_SPEAKING_ROOM: &str = "STATE_NO_SPEAKING_ROOM";
+const ENDED_NOWHERE: &str = "no_speaking_room";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SsrcTry {
@@ -422,6 +424,7 @@ impl Core {
     fn pub_apply(&mut self, id: u64, step: pc::Step, cause: &str) {
         let Some(t) = self.pubs.get(&id) else { return };
         let prev = t.st.ps;
+        let nowhere = step.fx.contains(&pc::Fx::app_stopped);
         let plan = pbd::plan(step);
         let half_away = left_half(&t.st, &plan);
         let label = plan.label;
@@ -478,11 +481,13 @@ impl Core {
                     }
                     if !waited && err.name == LINK_LOST {
                         self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: "link_lost".into() });
+                    } else if !waited && err.name == NO_SPEAKING_ROOM {
+                        self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: ENDED_NOWHERE.into() });
                     } else {
                         self.emit(Event::PublishFailed { room, error: err });
                     }
                 }
-                pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: "revoked".into() }),
+                pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() }),
                 pbd::PubEvent::DuplexApplied => {
                     for w in t.dup_waiters.drain(..) {
                         let _ = w.send(Ok(()));
@@ -700,10 +705,36 @@ impl Core {
         }
     }
 
-    pub(super) fn pub_room_gone(&mut self, room: &str, by_app: bool) {
+    pub(super) fn pub_room_gone(&mut self, room: &str, by_app: bool, again: bool) {
+        let cause = match (by_app, again) {
+            (true, _) => "leave",
+            (false, true) => "room_down",
+            (false, false) => "room_gone",
+        };
         let ids: Vec<u64> = self.pubs.values().filter(|t| t.room == room).map(|t| t.id).collect();
         for id in ids {
-            self.pub_enter(id, "roomGone", |s| Some(pc::room_gone(s, by_app)), if by_app { "leave" } else { "room_gone" });
+            self.pub_nowhere(id, |s| Some(pc::room_gone(s, by_app, again)), "roomGone", cause);
+        }
+    }
+
+    fn pub_no_room(&mut self) {
+        let ids: Vec<u64> = self.pubs.keys().copied().collect();
+        for id in ids {
+            self.pub_nowhere(id, |s| Some(pc::no_room(s)), "noRoom", "affiliation");
+        }
+    }
+
+    fn pub_nowhere(&mut self, id: u64, f: impl Fn(&pc::St) -> Option<pc::Step>, entry: &'static str, cause: &str) {
+        let Some(t) = self.pubs.get(&id) else { return };
+        let server = t.io.server.lock().map(|s| s.clone()).unwrap_or_default();
+        let inside = self.rooms.values().any(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(server.as_str()));
+        let why = if inside { Error::sdk(NO_SPEAKING_ROOM, Category::State) } else { Error::closed("CLOSED") };
+        if let Some(t) = self.pubs.get_mut(&id) {
+            t.fault = Some(why);
+        }
+        self.pub_enter(id, entry, f, cause);
+        if let Some(t) = self.pubs.get_mut(&id) {
+            t.fault = None;
         }
     }
 
@@ -892,6 +923,7 @@ impl Core {
                         self.pub_enter(id, "moveIn", |s| Some(pc::move_in(s, gone)), "affiliation");
                     }
                 }
+                ac::SeamFx::pub_no_room => self.pub_no_room(),
             }
         }
         for e in &plan.events {

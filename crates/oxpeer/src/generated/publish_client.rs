@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 89a445a4dbfa3691 · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 3007f8e04023de4e · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -129,17 +129,18 @@ pub enum Fx {
     #[cfg_attr(feature = "serde", serde(rename = "app.publish_failed"))] app_publish_failed,
     #[cfg_attr(feature = "serde", serde(rename = "app.publishing"))] app_publishing,
     #[cfg_attr(feature = "serde", serde(rename = "app.revoked"))] app_revoked,
+    #[cfg_attr(feature = "serde", serde(rename = "app.stopped"))] app_stopped,
     #[cfg_attr(feature = "serde", serde(rename = "track.attach"))] track_attach,
     #[cfg_attr(feature = "serde", serde(rename = "track.detach"))] track_detach,
     #[cfg_attr(feature = "serde", serde(rename = "transceiver.inactive"))] transceiver_inactive,
 }
 impl Fx {
-    pub const ALL: &'static [Fx] = &[Fx::app_duplex, Fx::app_duplex_failed, Fx::app_publish_failed, Fx::app_publishing, Fx::app_revoked, Fx::track_attach, Fx::track_detach, Fx::transceiver_inactive];
+    pub const ALL: &'static [Fx] = &[Fx::app_duplex, Fx::app_duplex_failed, Fx::app_publish_failed, Fx::app_publishing, Fx::app_revoked, Fx::app_stopped, Fx::track_attach, Fx::track_detach, Fx::transceiver_inactive];
     pub fn as_str(self) -> &'static str {
-        match self { Fx::app_duplex => "app.duplex", Fx::app_duplex_failed => "app.duplex_failed", Fx::app_publish_failed => "app.publish_failed", Fx::app_publishing => "app.publishing", Fx::app_revoked => "app.revoked", Fx::track_attach => "track.attach", Fx::track_detach => "track.detach", Fx::transceiver_inactive => "transceiver.inactive", }
+        match self { Fx::app_duplex => "app.duplex", Fx::app_duplex_failed => "app.duplex_failed", Fx::app_publish_failed => "app.publish_failed", Fx::app_publishing => "app.publishing", Fx::app_revoked => "app.revoked", Fx::app_stopped => "app.stopped", Fx::track_attach => "track.attach", Fx::track_detach => "track.detach", Fx::transceiver_inactive => "transceiver.inactive", }
     }
     pub fn parse(s: &str) -> Option<Fx> {
-        match s { "app.duplex" => Some(Fx::app_duplex), "app.duplex_failed" => Some(Fx::app_duplex_failed), "app.publish_failed" => Some(Fx::app_publish_failed), "app.publishing" => Some(Fx::app_publishing), "app.revoked" => Some(Fx::app_revoked), "track.attach" => Some(Fx::track_attach), "track.detach" => Some(Fx::track_detach), "transceiver.inactive" => Some(Fx::transceiver_inactive), _ => None }
+        match s { "app.duplex" => Some(Fx::app_duplex), "app.duplex_failed" => Some(Fx::app_duplex_failed), "app.publish_failed" => Some(Fx::app_publish_failed), "app.publishing" => Some(Fx::app_publishing), "app.revoked" => Some(Fx::app_revoked), "app.stopped" => Some(Fx::app_stopped), "track.attach" => Some(Fx::track_attach), "track.detach" => Some(Fx::track_detach), "transceiver.inactive" => Some(Fx::transceiver_inactive), _ => None }
     }
 }
 
@@ -275,7 +276,7 @@ pub struct Step {
 }
 
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::link_pub_lost, "LINK", &["CPubLost"]), (SeamFx::sdp_rebuild, "LINK", &["CRenego"])];
-pub const REACTS: &[(&str, &[&str])] = &[("nego", &["LINK:pub.nego_ok", "LINK:pub.nego_fail"]), ("revoked", &["TRK:pub.revoked"]), ("reregister", &["LINK:pub.reregister_server", "SES:pub.reregister_all"]), ("floor_open", &["FLR:mic.open"]), ("floor_close", &["FLR:mic.close"]), ("resume_check", &["SES:pub.resume_check"]), ("drop_server", &["LINK:pub.drop_server"]), ("link_lost", &["LINK:pub.link_lost"]), ("room_gone", &["ROOM:pub.room_gone", "ROOM:pub.room_left"]), ("move_out", &["AFF:pub.move_out"]), ("move_in", &["AFF:pub.move_in"])];
+pub const REACTS: &[(&str, &[&str])] = &[("nego", &["LINK:pub.nego_ok", "LINK:pub.nego_fail"]), ("revoked", &["TRK:pub.revoked"]), ("reregister", &["LINK:pub.reregister_server", "SES:pub.reregister_all"]), ("floor_open", &["FLR:mic.open"]), ("floor_close", &["FLR:mic.close"]), ("resume_check", &["SES:pub.resume_check"]), ("drop_server", &["LINK:pub.drop_server"]), ("link_lost", &["LINK:pub.link_lost"]), ("room_gone", &["ROOM:pub.room_gone", "ROOM:pub.room_left", "ROOM:pub.room_down"]), ("move_out", &["AFF:pub.move_out"]), ("move_in", &["AFF:pub.move_in"]), ("no_room", &["AFF:pub.no_room"])];
 pub const READS: &[(&str, &[&str])] = &[("on.gone", &["LINK.ls"]), ("move_out.here", &["AFF.pub", "AFF.want", "ROOM.sfu"]), ("move_in.gone", &["LINK.ls"])];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
@@ -401,7 +402,7 @@ pub fn floor_close(s: &St) -> Step {
 
 pub fn resume_check(s: &St, listed: bool, shalf: bool) -> Step {
     if s.lost && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) && !listed {
-        return done(s, St { lost: false, ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.any.resume_lost_drop", vec![], vec![Fx::track_detach], vec![], vec![]);
+        return done(s, St { lost: false, ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.any.resume_lost_drop", vec![], vec![Fx::track_detach, Fx::app_stopped], vec![], vec![]);
     }
     if s.lost && !s.dset && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) {
         return done(s, St { lost: false, half: shalf, ps: if shalf { PubSt::REGISTERED } else { s.ps }, ..s.clone() }, "PUB.C.any.resume_lost_keep", vec![], vec![Fx::track_detach, Fx::app_duplex], vec![], vec![]);
@@ -447,7 +448,13 @@ pub fn link_lost(s: &St) -> Step {
     done(s, St { want: false, ..s.clone() }, "PUB.C.IDLE.link_lost", vec![], vec![], vec![], vec![])
 }
 
-pub fn room_gone(s: &St, self_: bool) -> Step {
+pub fn room_gone(s: &St, self_: bool, again: bool) -> Step {
+    if again && !s.half && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) {
+        return done(s, St { ps: PubSt::IDLE, nego: false, lost: false, ..s.clone() }, "PUB.C.any.room_down", vec![], vec![Fx::track_detach], vec![], vec![]);
+    }
+    if again && !s.half && s.ps == PubSt::STAGED {
+        return done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.STAGED.room_down", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+    }
     if self_ && s.dset && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) {
         return done(s, St { lost: true, ..s.clone() }, "PUB.C.any.room_gone_pending", vec![], vec![], vec![], vec![]);
     }
@@ -455,10 +462,13 @@ pub fn room_gone(s: &St, self_: bool) -> Step {
         return done(s, St { lost: true, ..s.clone() }, "PUB.C.any.room_gone_kicked_pending", vec![], vec![], vec![], vec![]);
     }
     if !s.half && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) {
-        return done(s, St { ps: PubSt::IDLE, nego: false, lost: false, ..s.clone() }, "PUB.C.any.room_gone", vec![], vec![Fx::track_detach], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, nego: false, lost: false, want: false, ..s.clone() }, "PUB.C.any.room_gone", vec![], vec![Fx::track_detach, Fx::app_stopped], vec![], vec![]);
     }
     if !s.half && s.ps == PubSt::STAGED {
-        return done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.STAGED.room_gone", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.room_gone", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+    }
+    if !s.half && s.ps == PubSt::IDLE && s.want && !s.mv {
+        return done(s, St { want: false, lost: false, ..s.clone() }, "PUB.C.IDLE.room_gone", vec![], vec![], vec![], vec![]);
     }
     done(s, St { lost: false, ..s.clone() }, "PUB.C.any.room_gone_other", vec![], vec![], vec![], vec![])
 }
@@ -495,6 +505,28 @@ pub fn move_in(s: &St, gone: bool) -> Step {
     done(s, s.clone(), "PUB.C.any.move_in_other", vec![], vec![], vec![], vec![])
 }
 
+pub fn no_room(s: &St) -> Step {
+    if s.half || s.lost {
+        return done(s, s.clone(), "PUB.C.any.no_room_other", vec![], vec![], vec![], vec![]);
+    }
+    if s.ps == PubSt::SENDING {
+        return done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.SENDING.no_room", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![Fx::track_detach, Fx::app_stopped], vec![], vec![]);
+    }
+    if s.ps == PubSt::REGISTERED {
+        return done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.REGISTERED.no_room", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![Fx::app_stopped], vec![], vec![]);
+    }
+    if s.ps == PubSt::STAGED && !s.nego {
+        return done(s, St { want: false, ..s.clone() }, "PUB.C.STAGED.no_room_sent", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+    }
+    if s.ps == PubSt::STAGED {
+        return done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.no_room", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+    }
+    if s.want {
+        return done(s, St { mv: false, want: false, ..s.clone() }, "PUB.C.IDLE.no_room", vec![], vec![Fx::app_stopped], vec![], vec![]);
+    }
+    done(s, St { mv: false, ..s.clone() }, "PUB.C.IDLE.no_room_off", vec![], vec![], vec![], vec![])
+}
+
 pub fn req_expired(s: &St) -> Option<Step> {
     if !(s.ps == PubSt::STAGED && !s.nego || s.dset) {
         return None;
@@ -523,7 +555,7 @@ pub fn set_duplex_res(s: &St, m: &SetDuplexResMsg) -> Step {
         return done(s, St { dset: false, lost: false, ..s.clone() }, "PUB.C.any.set_res_gone", vec![], vec![Fx::app_duplex_failed], vec![], vec![]);
     }
     if s.lost && (m.part == Part::res && m.duplex == Some(Duplex::full) || m.part != Part::res && (!s.half || m.code == 3005)) {
-        return done(s, St { dset: false, lost: false, ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.any.set_lost_drop", vec![], vec![Fx::track_detach, Fx::app_duplex_failed], vec![], vec![]);
+        return done(s, St { dset: false, lost: false, ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.any.set_lost_drop", vec![], vec![Fx::track_detach, Fx::app_duplex_failed, Fx::app_stopped], vec![], vec![]);
     }
     if m.part != Part::res {
         return done(s, St { dset: false, lost: false, ..s.clone() }, "PUB.C.any.set_fail", vec![], vec![Fx::app_duplex_failed], vec![], vec![]);
@@ -561,9 +593,10 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
         "resumeCheck" => Some(resume_check(s, arg::<bool>(a, 0)?, arg::<bool>(a, 1)?)),
         "dropServer" => Some(drop_server(s)),
         "linkLost" => Some(link_lost(s)),
-        "roomGone" => Some(room_gone(s, arg::<bool>(a, 0)?)),
+        "roomGone" => Some(room_gone(s, arg::<bool>(a, 0)?, arg::<bool>(a, 1)?)),
         "moveOut" => Some(move_out(s, arg::<bool>(a, 0)?)),
         "moveIn" => Some(move_in(s, arg::<bool>(a, 0)?)),
+        "noRoom" => Some(no_room(s)),
         "reqExpired" => req_expired(s),
         "setDuplex" => set_duplex(s, arg::<Duplex>(a, 0)?),
         "setDuplexRes" => Some(set_duplex_res(s, &arg::<SetDuplexResMsg>(a, 0)?)),

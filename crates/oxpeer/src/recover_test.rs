@@ -37,7 +37,9 @@ struct World {
     renewed: AtomicBool,
     cut_leaves: AtomicUsize,
     lost: AtomicBool,
+    stuck: AtomicBool,
     seats: Mutex<Vec<String>>,
+    speaking: Mutex<Option<String>>,
 }
 
 impl World {
@@ -77,6 +79,12 @@ impl World {
         }
     }
 
+    fn moved(&self, op: Op, b: &Value) {
+        if op == Op::Affiliation {
+            *self.speaking.lock().expect("발언 방") = b["pub_select"].as_str().map(str::to_string);
+        }
+    }
+
     fn answer(&self, op: Op, b: &Value) -> Option<(Kind, Value)> {
         let room = b["room_id"].as_str().unwrap_or("").to_string();
         Some(match op {
@@ -97,6 +105,8 @@ impl World {
                 let snap = |r: &str| (r.to_string(), json!({ "participants": [], "me": me(), "tracks": [], "version": { "epoch": "E1", "seq": 1 } }));
                 (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": [], "mline_tables": [] }))
             }
+            Op::RoomJoin if room == "shut" => (Kind::Fail, json!({ "code": 3001, "name": "ROOM_NOT_FOUND", "permanent": true })),
+            Op::PublishTracks if self.stuck.load(Ordering::SeqCst) => return None,
             Op::RoomJoin => {
                 let n = self.joins.fetch_add(1, Ordering::SeqCst);
                 self.seats.lock().expect("차례").push("join".into());
@@ -121,6 +131,7 @@ impl World {
             Op::IceRestart => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
             Op::PublishTracks if b["action"] == "add" => (Kind::Ok, json!({ "tracks": [{ "track_id": "T-1", "mid": b["tracks"][0]["mid"] }] })),
             Op::Leave => return None,
+            Op::Affiliation => (Kind::Ok, json!({ "sub_rooms": self.rooms(), "pub_room": *self.speaking.lock().expect("발언 방"), "cause": "user" })),
             _ => (Kind::Ok, Value::Null),
         })
     }
@@ -154,6 +165,7 @@ impl World {
                         }
                         return;
                     }
+                    self.moved(op, &f.body);
                     if let Some((kind, body)) = self.answer(op, &f.body)
                         && tx.send(Message::Binary(frame::encode(kind, f.op, f.pid, &body))).await.is_err()
                     {
@@ -624,6 +636,60 @@ async fn a_lost_link_leaves_the_session_and_the_room_alone() {
     within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
     enter(&c, "r1").await;
     until(&mut ev, 3, "나갔다 들어오면 다시 선다", |e| link(e, LinkState::Connecting)).await;
+}
+
+fn ended(e: &Event) -> Option<String> {
+    if let Event::TrackEnded { reason, .. } = e { Some(reason.clone()) } else { None }
+}
+
+#[tokio::test]
+async fn leaving_the_room_a_track_goes_to_ends_the_track_and_nothing_brings_it_back() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    enter(&c, "r2").await;
+    let _track = within(3_000, "발행", c.publish("r1", voice())).await.expect("발행");
+    within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
+    assert_eq!(until(&mut ev, 3, "SD-EFFECT-PUB-APP-STOPPED 갈 방이 없으면 끝난다", ended).await, "no_speaking_room");
+    let before = w.sent(Op::PublishTracks).len();
+    enter(&c, "r1").await;
+    pause(300).await;
+    let s = c.snapshot().await.expect("지금 값");
+    assert_eq!((w.sent(Op::PublishTracks).len(), s.rooms.iter().map(|r| r.published.len()).sum::<usize>()), (before, 0), "스스로 다시 켜지지 않는다");
+}
+
+#[tokio::test]
+async fn a_failed_speaking_join_with_nowhere_to_go_takes_the_track_down() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let _track = within(3_000, "발행", c.publish("r1", voice())).await.expect("발행");
+    let e = within(3_000, "입장 거절", c.join_speaking("shut")).await.err().map(|e| e.name);
+    assert_eq!(e.as_deref(), Some("ROOM_NOT_FOUND"));
+    assert_eq!(until(&mut ev, 3, "SD-ENTRY-PUB-NO-ROOM", ended).await, "no_speaking_room");
+    pause(200).await;
+    let removes: Vec<(Value, Value)> = w.sent(Op::PublishTracks).iter().filter(|b| b["action"] == "remove").map(|b| (b["room_id"].clone(), b["track_ids"].clone())).collect();
+    assert_eq!(removes, vec![(json!("r1"), json!(["T-1"]))], "서버에서도 내린다");
+}
+
+#[tokio::test]
+async fn a_publish_still_waiting_says_why_when_its_room_goes() {
+    for (other, want) in [(true, "STATE_NO_SPEAKING_ROOM"), (false, "CLOSED")] {
+        let (base, w) = hub().await;
+        let ((c, _ev, _m, _f), _calls) = opened(&base).await;
+        enter(&c, "r1").await;
+        if other {
+            enter(&c, "r2").await;
+        }
+        w.stuck.store(true, Ordering::SeqCst);
+        let a = c.clone();
+        let waiting = tokio::spawn(async move { a.publish("r1", voice()).await.err().map(|e| e.name) });
+        pause(200).await;
+        let b = c.clone();
+        let _leave = tokio::spawn(async move { b.leave("r1").await });
+        let got = within(3_000, "기다리던 발행이 끝난다", waiting).await.expect("일");
+        assert_eq!(got.as_deref(), Some(want), "다른 방이 남았나 {other}");
+    }
 }
 
 #[tokio::test]

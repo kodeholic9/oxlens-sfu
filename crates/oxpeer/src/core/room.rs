@@ -695,8 +695,9 @@ impl Core {
                 let r = id.to_string();
                 self.aff_enter("joinFailed", |s| Some(crate::generated::aff_client::join_failed(s, &r)), label);
             }
-            rc::SeamFx::pub_room_gone => self.pub_room_gone(id, false),
-            rc::SeamFx::pub_room_left => self.pub_room_gone(id, true),
+            rc::SeamFx::pub_room_down => self.pub_room_gone(id, false, true),
+            rc::SeamFx::pub_room_gone => self.pub_room_gone(id, false, false),
+            rc::SeamFx::pub_room_left => self.pub_room_gone(id, true, false),
         }
     }
 

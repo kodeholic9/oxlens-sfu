@@ -20,7 +20,7 @@ impl PubAction {
     }
 }
 
-pub const FED: &[&str] = &["on", "nego", "pubRes", "attach", "off", "revoked", "reregister", "floorOpen", "floorClose", "resumeCheck", "dropServer", "linkLost", "roomGone", "moveOut", "moveIn", "setDuplex", "reqExpired", "setDuplexRes"];
+pub const FED: &[&str] = &["on", "nego", "pubRes", "attach", "off", "revoked", "reregister", "floorOpen", "floorClose", "resumeCheck", "dropServer", "linkLost", "roomGone", "noRoom", "moveOut", "moveIn", "setDuplex", "reqExpired", "setDuplexRes"];
 pub const NOT_FED: &[&str] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub fn effect(f: F::Fx) -> Effect {
         F::Fx::app_publishing => Effect { event: Some(PubEvent::Published), action: None, seam: None },
         F::Fx::app_publish_failed => Effect { event: Some(PubEvent::PublishFailed), action: None, seam: None },
         F::Fx::app_revoked => Effect { event: Some(PubEvent::Ended), action: None, seam: None },
+        F::Fx::app_stopped => Effect { event: Some(PubEvent::Ended), action: None, seam: None },
         F::Fx::app_duplex => Effect { event: Some(PubEvent::DuplexApplied), action: None, seam: None },
         F::Fx::app_duplex_failed => Effect { event: Some(PubEvent::DuplexFailed), action: None, seam: None },
         F::Fx::track_attach => Effect { event: None, action: Some(PubAction::GateOpen), seam: None },
