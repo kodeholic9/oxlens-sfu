@@ -40,6 +40,7 @@ struct World {
     stuck: AtomicBool,
     seats: Mutex<Vec<String>>,
     speaking: Mutex<Option<String>>,
+    seqs: Mutex<std::collections::BTreeMap<String, u64>>,
 }
 
 impl World {
@@ -79,10 +80,28 @@ impl World {
         }
     }
 
-    fn moved(&self, op: Op, b: &Value) {
-        if op == Op::Affiliation {
-            *self.speaking.lock().expect("발언 방") = b["pub_select"].as_str().map(str::to_string);
+    fn listing(&self, action: &str, room: &str) -> Value {
+        let mut g = self.seqs.lock().expect("차례 수");
+        let seq = g.entry(room.to_string()).or_insert(1);
+        *seq += 1;
+        json!({ "action": action, "room_id": room, "tracks": [{ "type": "individual", "room_id": room, "track_id": "T-1", "kind": "audio", "user_id": "u1" }], "version": { "epoch": "E1", "seq": *seq } })
+    }
+
+    fn moved(&self, op: Op, b: &Value) -> Vec<Value> {
+        if op != Op::Affiliation {
+            return Vec::new();
         }
+        let to = b["pub_select"].as_str().map(str::to_string);
+        let was = std::mem::replace(&mut *self.speaking.lock().expect("발언 방"), to.clone());
+        let Some(was) = was.filter(|w| to.as_ref() != Some(w)) else { return Vec::new() };
+        if !self.sent(Op::PublishTracks).iter().any(|p| p["action"] == "add") {
+            return Vec::new();
+        }
+        let mut out = vec![self.listing("remove", &was)];
+        if let Some(to) = to {
+            out.push(self.listing("add", &to));
+        }
+        out
     }
 
     fn answer(&self, op: Op, b: &Value) -> Option<(Kind, Value)> {
@@ -165,7 +184,11 @@ impl World {
                         }
                         return;
                     }
-                    self.moved(op, &f.body);
+                    for body in self.moved(op, &f.body) {
+                        if tx.send(Message::Binary(frame::encode(Kind::Msg, Op::TrackEvent.as_u16(), PUSH_PID, &body))).await.is_err() {
+                            return;
+                        }
+                    }
                     if let Some((kind, body)) = self.answer(op, &f.body)
                         && tx.send(Message::Binary(frame::encode(kind, f.op, f.pid, &body))).await.is_err()
                     {
@@ -656,6 +679,29 @@ async fn leaving_the_room_a_track_goes_to_ends_the_track_and_nothing_brings_it_b
     pause(300).await;
     let s = c.snapshot().await.expect("지금 값");
     assert_eq!((w.sent(Op::PublishTracks).len(), s.rooms.iter().map(|r| r.published.len()).sum::<usize>()), (before, 0), "스스로 다시 켜지지 않는다");
+}
+
+#[tokio::test]
+async fn moving_the_speaking_room_on_one_server_keeps_the_track_and_a_real_revocation_ends_it() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    enter(&c, "r2").await;
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    let _track = within(3_000, "발행", c.publish("r1", voice())).await.expect("발행");
+    for to in ["r2", "r1"] {
+        within(3_000, "옮기기", c.set_speaking_room(to)).await.expect("옮기기");
+        pause(200).await;
+        let s = c.snapshot().await.expect("지금 값");
+        assert_eq!((s.speaking_room.as_deref(), s.rooms.iter().map(|r| r.published.len()).sum::<usize>()), (Some(to), 1), "RULE-PUB-REVOKED 4 — 옮긴 뒤에도 산다");
+        while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(50), ev.next()).await {
+            assert_eq!(ended(&e), None, "RULE-PUB-REVOKED 4 — 옛 방의 빠짐은 회수가 아니다");
+        }
+    }
+    assert_eq!(w.sent(Op::PublishTracks).len(), 1, "재발행 0");
+    let gone = w.listing("remove", "r1");
+    w.push(Op::TrackEvent, &gone);
+    assert_eq!(until(&mut ev, 3, "진짜 회수는 끝난다", ended).await, "revoked");
 }
 
 #[tokio::test]

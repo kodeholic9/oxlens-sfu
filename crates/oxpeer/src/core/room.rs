@@ -866,7 +866,7 @@ impl Core {
                 for t in list {
                     let mine = self.rooms[id].own(&t, me.as_deref());
                     let m = tc::TrackEventMsg { action, t: tc::TrackEventMsgT::TRACK_EVENT, tracks: tc::TrackEventMsgTracks { active: t.active.unwrap_or(true), muted: t.muted.unwrap_or(false), track_id: t.track_id.clone() } };
-                    let s = tc::track_event(&self.rooms[id].trk, &m, mine);
+                    let s = tc::track_event(&self.rooms[id].trk, &m, mine, self.aff.r#pub == id, self.aff.wait != crate::generated::aff_client::AffWait::NONE);
                     self.trk_step(id, "trackEvent", s, "TRACK_EVENT", Some((t.track_id.clone(), Some(t))));
                 }
             }

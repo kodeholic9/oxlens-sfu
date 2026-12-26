@@ -1,8 +1,26 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/trk/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 3007f8e04023de4e · 영역 TRK 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 2c39050d96962cc8 · 영역 TRK 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AffWait {
+    NONE,
+    SELECT,
+    DESELECT,
+    JOIN,
+}
+impl AffWait {
+    pub const ALL: &'static [AffWait] = &[AffWait::NONE, AffWait::SELECT, AffWait::DESELECT, AffWait::JOIN];
+    pub fn as_str(self) -> &'static str {
+        match self { AffWait::NONE => "NONE", AffWait::SELECT => "SELECT", AffWait::DESELECT => "DESELECT", AffWait::JOIN => "JOIN", }
+    }
+    pub fn parse(s: &str) -> Option<AffWait> {
+        match s { "NONE" => Some(AffWait::NONE), "SELECT" => Some(AffWait::SELECT), "DESELECT" => Some(AffWait::DESELECT), "JOIN" => Some(AffWait::JOIN), _ => None }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -172,7 +190,7 @@ pub struct Step {
 
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::pub_revoked, "PUB", &["CRevoked"])];
 pub const REACTS: &[(&str, &[&str])] = &[("track_event", &["ROOM:trk.delta"]), ("track_state", &["ROOM:trk.delta"]), ("snapshot", &["ROOM:trk.snapshot"]), ("store_drop", &["ROOM:store.drop"])];
-pub const READS: &[(&str, &[&str])] = &[];
+pub const READS: &[(&str, &[&str])] = &[("track_event.here", &["AFF.pub"]), ("track_event.moving", &["AFF.wait"])];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
     match t {}
@@ -196,12 +214,15 @@ pub fn armed(s: &St) -> Vec<TimerName> {
     on
 }
 
-pub fn track_event(s: &St, m: &TrackEventMsg, mine: bool) -> Option<Step> {
+pub fn track_event(s: &St, m: &TrackEventMsg, mine: bool, here: bool, moving: bool) -> Option<Step> {
     if !(m.t == TrackEventMsgT::TRACK_EVENT) {
         return None;
     }
-    if mine && m.action == TrackAction::remove {
+    if mine && m.action == TrackAction::remove && here && !moving {
         return Some(done(s, s.clone(), "TRK.C.any.mine_removed", vec![], vec![], vec![Seam { fx: SeamFx::pub_revoked, to: "PUB", at: "sameRoom" }], vec![]));
+    }
+    if mine && m.action == TrackAction::remove {
+        return Some(done(s, s.clone(), "TRK.C.any.mine_moved", vec![], vec![], vec![], vec![]));
     }
     if mine {
         return Some(done(s, s.clone(), "TRK.C.any.mine_other", vec![], vec![], vec![], vec![]));
@@ -236,7 +257,7 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
         serde_json::from_value(a.get(i).cloned().unwrap_or(serde_json::Value::Null)).map_err(|e| format!("인자 {i}: {e}"))
     }
     Ok(match entry {
-        "trackEvent" => track_event(s, &arg::<TrackEventMsg>(a, 0)?, arg::<bool>(a, 1)?),
+        "trackEvent" => track_event(s, &arg::<TrackEventMsg>(a, 0)?, arg::<bool>(a, 1)?, arg::<bool>(a, 2)?, arg::<bool>(a, 3)?),
         "trackState" => track_state(s, &arg::<TrackStateMsg>(a, 0)?),
         "snapshot" => Some(snapshot(s, &arg::<Rec<Layer>>(a, 0)?, &arg::<Rec<bool>>(a, 1)?)),
         "storeDrop" => Some(store_drop(s)),
