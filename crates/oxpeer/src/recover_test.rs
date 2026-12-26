@@ -35,6 +35,9 @@ struct World {
     inside: Mutex<BTreeSet<String>>,
     media: std::sync::OnceLock<u16>,
     renewed: AtomicBool,
+    cut_leaves: AtomicUsize,
+    lost: AtomicBool,
+    seats: Mutex<Vec<String>>,
 }
 
 impl World {
@@ -96,6 +99,7 @@ impl World {
             }
             Op::RoomJoin => {
                 let n = self.joins.fetch_add(1, Ordering::SeqCst);
+                self.seats.lock().expect("차례").push("join".into());
                 self.inside.lock().expect("방").insert(room.clone());
                 let renewed = self.renewed.load(Ordering::SeqCst);
                 let sfu = if room == "far" { "sfu-2" } else if renewed { "sfu-1b" } else { "sfu-1" };
@@ -107,7 +111,11 @@ impl World {
                 }))
             }
             Op::RoomLeave => {
-                self.inside.lock().expect("방").remove(&room);
+                if !self.inside.lock().expect("방").remove(&room) {
+                    self.seats.lock().expect("차례").push("leave:3002".into());
+                    return Some((Kind::Fail, json!({ "code": 3002, "name": "NOT_IN_ROOM", "permanent": false })));
+                }
+                self.seats.lock().expect("차례").push("leave".into());
                 (Kind::Ok, json!({ "room_id": room, "affiliation": { "sub_rooms": self.rooms(), "pub_room": null } }))
             }
             Op::IceRestart => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
@@ -138,6 +146,12 @@ impl World {
                     let Some(op) = Op::from_u16(f.op) else { continue };
                     self.socks.lock().expect("기록")[n].push((f.op, f.body.clone()));
                     if op == Op::RoomJoin && self.cut_joins.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |k| k.checked_sub(1)).is_ok() {
+                        return;
+                    }
+                    if op == Op::RoomLeave && self.cut_leaves.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |k| k.checked_sub(1)).is_ok() {
+                        if self.lost.load(Ordering::SeqCst) {
+                            self.answer(op, &f.body);
+                        }
                         return;
                     }
                     if let Some((kind, body)) = self.answer(op, &f.body)
@@ -386,6 +400,18 @@ async fn two_http_401_share_one_token_call() {
 }
 
 #[tokio::test]
+async fn a_token_that_never_comes_ends_as_retryable() {
+    let (base, w) = hub().await;
+    let calls = Calls::default();
+    let (c, mut ev, _m, _f) = Client::open(Config::new(&base, numbered(&calls, |n| if n == 1 { always(1) } else { Err("백엔드 500".into()) }))).await.expect("접속");
+    enter(&c, "r1").await;
+    w.refuse(2003, "TOKEN_EXPIRED");
+    w.cut();
+    let (name, retryable) = until(&mut ev, 100, "포기", closed).await;
+    assert_eq!((name.as_str(), retryable, count(&calls) > 2), ("TOKEN_FAILED", true, true), "SDK:IMPL-SES-API closed 끝내 못 구하면 다시 해 볼 수 있는 끝이다");
+}
+
+#[tokio::test]
 async fn ten_failures_give_up_and_close_and_nothing_comes_back_by_itself() {
     let (base, w) = hub().await;
     let ((c, mut ev, _m, _f), calls) = opened(&base).await;
@@ -470,6 +496,46 @@ async fn joining_while_cut_waits_and_can_be_taken_back() {
     within(10_000, "붙은 뒤 든다", kept).await.expect("일").expect("입장");
     let rooms: Vec<Value> = w.sent(Op::RoomJoin).iter().map(|b| b["room_id"].clone()).collect();
     assert_eq!(rooms, vec![json!("r2")], "거둔 방에는 들어가지 않는다");
+}
+
+async fn leave_then_join_while_cut(how: &str) -> Vec<String> {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.seats.lock().expect("차례").clear();
+    w.deny.store(true, Ordering::SeqCst);
+    w.cut();
+    until(&mut ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    within(500, "퇴장", c.leave("r1")).await.expect("퇴장");
+    let a = c.clone();
+    let again = tokio::spawn(async move { a.join("r1").await });
+    pause(50).await;
+    match how {
+        "cut_again" => w.cut_leaves.store(1, Ordering::SeqCst),
+        "lost" => {
+            w.lost.store(true, Ordering::SeqCst);
+            w.cut_leaves.store(1, Ordering::SeqCst);
+        }
+        "fresh" => w.refuse(2003, "TOKEN_EXPIRED"),
+        _ => {}
+    }
+    w.deny.store(false, Ordering::SeqCst);
+    within(20_000, "붙은 뒤 다시 든다", again).await.expect("일").expect("입장");
+    pause(500).await;
+    let log = w.seats.lock().expect("차례").clone();
+    let rooms: Vec<(String, bool)> = c.snapshot().await.expect("지금 값").rooms.into_iter().map(|r| (r.room, r.joined)).collect();
+    assert_eq!((w.rooms(), rooms), (vec!["r1".to_string()], vec![("r1".to_string(), true)]), "{how} — 서버도 SDK 도 끝에는 방 안이다: {log:?}");
+    assert_eq!((log.iter().filter(|x| *x == "join").count(), log.last().map(String::as_str)), (1, Some("join")), "{how} — 퇴장이 모두 입장보다 먼저 닿는다: {log:?}");
+    log
+}
+
+#[tokio::test]
+async fn leaving_and_joining_again_while_cut_ends_inside() {
+    for how in ["same", "cut_again", "lost"] {
+        let log = leave_then_join_while_cut(how).await;
+        assert_eq!(log.first().map(String::as_str), Some("leave"), "DEV-ROOM-LEAVE-OFFLINE {how}");
+    }
+    assert_eq!(leave_then_join_while_cut("fresh").await, vec!["join".to_string()], "연:RULE-TRN-REQ-LIFE 4 새 세션이면 받아 둔 퇴장을 버린다");
 }
 
 #[tokio::test]
