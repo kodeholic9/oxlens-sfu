@@ -38,6 +38,10 @@ struct World {
     cut_leaves: AtomicUsize,
     lost: AtomicBool,
     stuck: AtomicBool,
+    hush: AtomicBool,
+    refuse_set: AtomicBool,
+    keep: AtomicBool,
+    unanswered: Mutex<Vec<(u32, Value)>>,
     seats: Mutex<Vec<String>>,
     speaking: Mutex<Option<String>>,
     seqs: Mutex<std::collections::BTreeMap<String, u64>>,
@@ -68,6 +72,18 @@ impl World {
         if let Some(o) = self.out.lock().expect("보냄").as_ref() {
             let _ = o.send(Some(frame::encode(Kind::Msg, op.as_u16(), PUSH_PID, body)));
         }
+    }
+
+    fn answer_late(&self) {
+        for (pid, b) in self.unanswered.lock().expect("안 한 답").drain(..) {
+            if let Some(o) = self.out.lock().expect("보냄").as_ref() {
+                let _ = o.send(Some(frame::encode(Kind::Ok, Op::TrackSet.as_u16(), pid, &set_ok(&b))));
+            }
+        }
+    }
+
+    fn mutes(&self) -> Vec<bool> {
+        self.sent(Op::TrackSet).iter().filter_map(|b| b["muted"].as_bool()).collect()
     }
 
     fn suspect(&self, sfu: &str) {
@@ -122,7 +138,7 @@ impl World {
             },
             Op::Resume => {
                 let snap = |r: &str| (r.to_string(), json!({ "participants": [], "me": me(), "tracks": [], "version": { "epoch": "E1", "seq": 1 } }));
-                (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": [], "mline_tables": [] }))
+                (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": if self.keep.load(Ordering::SeqCst) { json!([{ "track_id": "T-1", "mid": self.sent(Op::PublishTracks)[0]["tracks"][0]["mid"], "room_id": "r1", "kind": "audio", "duplex": "full", "codec": "opus", "simulcast": false }]) } else { json!([]) }, "mline_tables": [] }))
             }
             Op::RoomJoin if room == "shut" => (Kind::Fail, json!({ "code": 3001, "name": "ROOM_NOT_FOUND", "permanent": true })),
             Op::PublishTracks if self.stuck.load(Ordering::SeqCst) => return None,
@@ -150,6 +166,8 @@ impl World {
             Op::IceRestart => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
             Op::PublishTracks if b["action"] == "add" => (Kind::Ok, json!({ "tracks": [{ "track_id": "T-1", "mid": b["tracks"][0]["mid"] }] })),
             Op::Leave => return None,
+            Op::TrackSet if self.refuse_set.load(Ordering::SeqCst) => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
+            Op::TrackSet => (Kind::Ok, set_ok(b)),
             Op::Affiliation => (Kind::Ok, json!({ "sub_rooms": self.rooms(), "pub_room": *self.speaking.lock().expect("발언 방"), "cause": "user" })),
             _ => (Kind::Ok, Value::Null),
         })
@@ -175,6 +193,10 @@ impl World {
                     }
                     let Some(op) = Op::from_u16(f.op) else { continue };
                     self.socks.lock().expect("기록")[n].push((f.op, f.body.clone()));
+                    if op == Op::TrackSet && self.hush.load(Ordering::SeqCst) {
+                        self.unanswered.lock().expect("안 한 답").push((f.pid, f.body.clone()));
+                        continue;
+                    }
                     if op == Op::RoomJoin && self.cut_joins.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |k| k.checked_sub(1)).is_ok() {
                         return;
                     }
@@ -219,6 +241,16 @@ impl World {
         let _ = s.write_all(format!("HTTP/1.1 {st}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
         let _ = s.shutdown().await;
     }
+}
+
+fn set_ok(b: &Value) -> Value {
+    let mut r = json!({ "ssrc": 1 });
+    for k in ["muted", "duplex"] {
+        if !b[k].is_null() {
+            r[k] = b[k].clone();
+        }
+    }
+    r
 }
 
 fn me() -> Value {
@@ -811,4 +843,141 @@ async fn a_lost_link_stays_closed_when_the_server_comes_back_under_a_new_id() {
     within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장");
     enter(&c, "r1").await;
     until(&mut ev, 3, "나갔다 들어오면 다시 선다", |e| link(e, LinkState::Connecting)).await;
+}
+
+type Call = tokio::task::JoinHandle<Result<(), String>>;
+
+fn call(t: &Arc<crate::LocalTrack>, muted: bool) -> Call {
+    let t = t.clone();
+    tokio::spawn(async move { t.set_muted(muted).await.map_err(|e| e.name) })
+}
+
+async fn soon(h: &mut Call) -> Option<Result<(), String>> {
+    tokio::time::timeout(Duration::from_millis(300), h).await.ok().map(|r| r.expect("일꾼"))
+}
+
+async fn flows(c: &Client, t: &crate::LocalTrack) -> bool {
+    let was = c.stats().await.frames_sent;
+    t.write(crate::OutFrame { data: bytes::Bytes::from_static(&[0xfc, 0, 0]), duration: Duration::from_millis(20), keyframe: false, audio_level: None, rtp_time: None }).await.expect("프레임");
+    t.drain().await;
+    c.stats().await.frames_sent > was
+}
+
+async fn muted_and_answered(w: &World, t: &crate::LocalTrack) {
+    within(3_000, "음소거", t.set_muted(true)).await.expect("음소거");
+    pause(100).await;
+    assert_eq!(w.mutes(), vec![true], "판정 불가 — 음소거를 알렸다");
+}
+
+async fn talking() -> (Arc<World>, Client, Events, Arc<crate::LocalTrack>, (Media, Frames)) {
+    let (base, w) = hub().await;
+    w.keep.store(true, Ordering::SeqCst);
+    let ((c, ev, m, f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    let t = Arc::new(within(3_000, "발행", c.publish("r1", voice())).await.expect("발행"));
+    assert!(flows(&c, &t).await, "판정 불가 — 발행하면 프레임이 나간다");
+    (w, c, ev, t, (m, f))
+}
+
+#[tokio::test]
+async fn mute1_a_mute_stops_the_frames_at_once_even_if_the_server_never_answers() {
+    let (w, c, _ev, t, _k) = talking().await;
+    w.hush.store(true, Ordering::SeqCst);
+    let mut m = call(&t, true);
+    let r = soon(&mut m).await;
+    assert_eq!((flows(&c, &t).await, r, w.mutes()), (false, Some(Ok(())), vec![true]), "멎음 · 호출 끝 · 알림 하나");
+}
+
+#[tokio::test]
+async fn mute1b_a_mute_the_server_took_stops_the_frames() {
+    let (w, c, _ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    assert_eq!((flows(&c, &t).await, w.mutes()), (false, vec![true]));
+    within(3_000, "풀기", t.set_muted(false)).await.expect("풀기");
+    assert_eq!((flows(&c, &t).await, w.mutes()), (true, vec![true, false]));
+}
+
+#[tokio::test]
+async fn mute2_an_unmute_lost_with_the_session_fails_and_the_track_stays_muted() {
+    let (w, c, mut ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    w.hush.store(true, Ordering::SeqCst);
+    let mut u = call(&t, false);
+    assert_eq!((soon(&mut u).await, flows(&c, &t).await), (None, false), "풀기는 답을 기다린다");
+    w.keep.store(false, Ordering::SeqCst);
+    w.push(Op::Leave, &json!({ "code": 2009, "name": "SESSION_REVOKED", "permanent": false }));
+    w.cut();
+    w.hush.store(false, Ordering::SeqCst);
+    until(&mut ev, 20, "새 세션", |e| matches!(e, Event::Rebuilt).then_some(())).await;
+    pause(1_500).await;
+    assert_eq!((soon(&mut u).await.map(|r| r.is_err()), flows(&c, &t).await, w.mutes().last().copied()), (Some(true), false, Some(true)), "풀기는 오류 · 음소거 그대로 · 다시 알린다");
+}
+
+#[tokio::test]
+async fn mute2b_an_unmute_that_ran_out_of_time_fails_and_the_mute_is_told_again() {
+    let (w, c, mut ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    w.hush.store(true, Ordering::SeqCst);
+    let u = call(&t, false);
+    until(&mut ev, 45, "기한 초과로 끊는다", |e| session(e, SessionState::Resuming)).await;
+    w.hush.store(false, Ordering::SeqCst);
+    until(&mut ev, 20, "같은 세션으로 다시 붙는다", |e| session(e, SessionState::Active)).await;
+    pause(500).await;
+    let r = within(1_000, "풀기가 끝난다", u).await.expect("일꾼");
+    assert_eq!((r, flows(&c, &t).await, w.mutes()), (Err("REQ_EXPIRED".into()), false, vec![true, false, true]));
+}
+
+#[tokio::test]
+async fn mute3_a_mute_overtakes_an_unmute_that_is_waiting() {
+    let (w, c, _ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    w.hush.store(true, Ordering::SeqCst);
+    let mut u = call(&t, false);
+    assert_eq!(soon(&mut u).await, None, "판정 불가 — 풀기가 답을 기다린다");
+    let mut m = call(&t, true);
+    assert_eq!(soon(&mut m).await, Some(Ok(())), "앞 조작의 답을 기다리지 않는다");
+    w.hush.store(false, Ordering::SeqCst);
+    w.answer_late();
+    pause(300).await;
+    assert_eq!((flows(&c, &t).await, w.mutes()), (false, vec![true, false, true]), "늦은 답이 열지 않는다 · 다시 음소거를 알린다");
+}
+
+#[tokio::test]
+async fn mute4_a_refused_mute_still_holds_on_the_device() {
+    let (w, c, _ev, t, _k) = talking().await;
+    w.refuse_set.store(true, Ordering::SeqCst);
+    let mut m = call(&t, true);
+    assert_eq!((soon(&mut m).await, flows(&c, &t).await), (Some(Ok(())), false));
+}
+
+#[tokio::test]
+async fn mute5_a_mute_during_a_switch_to_half_stops_at_once_and_leaves_nothing_behind() {
+    let (w, c, _ev, t, _k) = talking().await;
+    w.hush.store(true, Ordering::SeqCst);
+    let t2 = t.clone();
+    let d = tokio::spawn(async move { t2.set_duplex(Duplex::Half).await.map_err(|e| e.name) });
+    pause(100).await;
+    let _m = call(&t, true);
+    pause(100).await;
+    assert!(!flows(&c, &t).await, "전환을 기다리지 않고 멎는다");
+    w.hush.store(false, Ordering::SeqCst);
+    w.answer_late();
+    assert_eq!(within(1_000, "전환", d).await.expect("일꾼"), Ok(()));
+    within(3_000, "다시 전이중", t.set_duplex(Duplex::Full)).await.expect("전이중");
+    assert_eq!((flows(&c, &t).await, w.mutes()), (true, vec![]), "막음이 남지 않는다 · 반이중에 음소거를 보내지 않는다");
+}
+
+#[tokio::test]
+async fn mute3b_an_unmute_answered_after_a_resume_opens_and_no_stale_mute_follows() {
+    let (w, c, mut ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    w.hush.store(true, Ordering::SeqCst);
+    let mut u = call(&t, false);
+    assert_eq!(soon(&mut u).await, None, "판정 불가 — 풀기가 답을 기다린다");
+    w.cut();
+    w.hush.store(false, Ordering::SeqCst);
+    until(&mut ev, 20, "같은 세션으로 다시 붙는다", |e| session(e, SessionState::Active)).await;
+    let r = within(3_000, "풀기가 끝난다", u).await.expect("일꾼");
+    pause(200).await;
+    assert_eq!((r, flows(&c, &t).await, w.mutes().last().copied()), (Ok(()), true, Some(false)), "열렸으면 서버도 풀림으로 안다");
 }

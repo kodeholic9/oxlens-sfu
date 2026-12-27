@@ -90,11 +90,37 @@ const SR_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) struct TrackIo {
     pub gate: AtomicBool,
+    pub muted: AtomicBool,
     pub fresh: AtomicBool,
     pub gated: AtomicU64,
     pub sent: AtomicU64,
     pub qa_dropped: AtomicU64,
     pub server: Mutex<String>,
+}
+
+struct Unmute {
+    presses: u64,
+    tx: oneshot::Sender<Result<(), Error>>,
+}
+
+struct Mute {
+    presses: u64,
+    told: Option<bool>,
+    seq: u64,
+    waits: HashMap<u64, Unmute>,
+}
+
+impl Default for Mute {
+    fn default() -> Mute {
+        Mute { presses: 0, told: Some(false), seq: 0, waits: HashMap::new() }
+    }
+}
+
+impl Mute {
+    fn fresh(&mut self) {
+        self.seq += 1;
+        self.told = Some(false);
+    }
 }
 
 pub(crate) struct PubTrack {
@@ -117,7 +143,7 @@ pub(crate) struct PubTrack {
     fault: Option<Error>,
     dup_waiters: Vec<oneshot::Sender<Result<(), Error>>>,
     dup_fault: Option<Error>,
-    mute_waiters: std::collections::VecDeque<oneshot::Sender<Result<(), Error>>>,
+    mute: Mute,
     pacers: Vec<AbortHandle>,
     nego_wait: bool,
     tried: SsrcTry,
@@ -163,7 +189,7 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
                 let base = *t0.get_or_insert(due);
                 next = Some(due + f.duration);
                 queued = !rx.is_empty();
-                if !io.gate.load(Ordering::Acquire) {
+                if !io.gate.load(Ordering::Acquire) || io.muted.load(Ordering::Acquire) {
                     io.gated.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -269,7 +295,7 @@ impl Core {
         self.pub_seq += 1;
         let id = self.pub_seq;
         let picks: Vec<u32> = (0..frames.len()).map(|_| self.pub_ssrc(&server, spec.simulcast)).collect();
-        let io = Arc::new(TrackIo { gate: AtomicBool::new(false), fresh: AtomicBool::new(false), gated: AtomicU64::new(0), sent: AtomicU64::new(0), qa_dropped: AtomicU64::new(0), server: Mutex::new(server) });
+        let io = Arc::new(TrackIo { gate: AtomicBool::new(false), muted: AtomicBool::new(false), fresh: AtomicBool::new(false), gated: AtomicU64::new(0), sent: AtomicU64::new(0), qa_dropped: AtomicU64::new(0), server: Mutex::new(server) });
         let mut ssrcs = Vec::new();
         let mut pacers = Vec::new();
         let mut rtx = None;
@@ -310,7 +336,7 @@ impl Core {
             fault: None,
             dup_waiters: Vec::new(),
             dup_fault: None,
-            mute_waiters: std::collections::VecDeque::new(),
+            mute: Mute::default(),
             pacers,
             nego_wait: false,
             tried: SsrcTry::First,
@@ -489,6 +515,8 @@ impl Core {
                 }
                 pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() }),
                 pbd::PubEvent::DuplexApplied => {
+                    t.io.muted.store(false, Ordering::Release);
+                    t.mute.fresh();
                     for w in t.dup_waiters.drain(..) {
                         let _ = w.send(Ok(()));
                     }
@@ -587,6 +615,9 @@ impl Core {
             Outcome::Ok(b) => {
                 if let Some(t) = self.pubs.get_mut(&id) {
                     let mid = t.slot.map(|m| m.to_string()).unwrap_or_default();
+                    if t.st.req == pid {
+                        t.mute.fresh();
+                    }
                     t.track_id = b.get("tracks").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("mid").and_then(Value::as_str) == Some(mid.as_str()))).and_then(|x| x.get("track_id")).and_then(Value::as_str).map(str::to_string);
                 }
                 pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid }
@@ -610,9 +641,11 @@ impl Core {
             Outcome::Transport | Outcome::Closed => return,
         };
         self.pub_enter(id, "pubRes", |s| Some(pc::pub_res(s, &m)), if m.part == pc::Part::res { "PUBLISH_TRACKS.res" } else { "PUBLISH_TRACKS.fail" });
+        self.mute_tell(id);
     }
 
     pub(super) fn track_set_reply(&mut self, id: u64, o: Outcome) {
+        let same_session = !matches!(o, Outcome::Transport);
         let m = match o {
             Outcome::Ok(b) => pc::SetDuplexResMsg {
                 code: 0,
@@ -628,43 +661,101 @@ impl Core {
             }
             Outcome::Expired => {
                 self.pub_enter(id, "reqExpired", pc::req_expired, "T-req");
+                self.mute_tell(id);
                 return;
             }
-            Outcome::Transport | Outcome::Closed => return,
+            Outcome::Transport => {
+                if let Some(t) = self.pubs.get_mut(&id) {
+                    t.dup_fault = Some(Error::closed("TRANSPORT"));
+                }
+                pc::SetDuplexResMsg { code: 0, duplex: None, noop: false, part: pc::Part::fail }
+            }
+            Outcome::Closed => return,
         };
         self.pub_enter(id, "setDuplexRes", |s| Some(pc::set_duplex_res(s, &m)), "TRACK_SET");
+        if same_session {
+            self.mute_tell(id);
+        }
     }
 
     pub(super) fn set_muted(&mut self, id: u64, muted: bool, tx: oneshot::Sender<Result<(), Error>>) {
-        let Some(t) = self.pubs.get(&id) else {
-            let _ = tx.send(Err(Error::sdk("NO_TRACK", Category::State)));
-            return;
+        let refused = match self.pubs.get(&id) {
+            None => Some("NO_TRACK"),
+            Some(t) if t.half => Some("STATE_HALF_DUPLEX_NO_MUTE"),
+            Some(t) if t.track_id.is_none() => Some("NOT_PUBLISHED"),
+            Some(_) => None,
         };
-        if t.half {
-            let _ = tx.send(Err(Error::sdk("STATE_HALF_DUPLEX_NO_MUTE", Category::State)));
-            return;
+        if let Some(name) = refused {
+            let _ = tx.send(Err(Error::sdk(name, Category::State)));
+        } else if muted {
+            self.mute_now(id);
+            let _ = tx.send(Ok(()));
+        } else {
+            self.unmute(id, tx);
         }
-        let (Some(tid), Some(join_id)) = (t.track_id.clone(), self.rooms.get(&t.room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string)) else {
+    }
+
+    fn mute_now(&mut self, id: u64) {
+        if let Some(t) = self.pubs.get_mut(&id) {
+            t.mute.presses += 1;
+            t.io.muted.store(true, Ordering::Release);
+        }
+        self.mute_tell(id);
+    }
+
+    fn unmute(&mut self, id: u64, tx: oneshot::Sender<Result<(), Error>>) {
+        let Some(seq) = self.mute_send(id, false) else {
             let _ = tx.send(Err(Error::sdk("NOT_PUBLISHED", Category::State)));
             return;
         };
-        let req = TrackSetReq { room_id: t.room.clone(), join_id, track_id: Some(tid), ssrc: None, muted: Some(muted), duplex: None };
         if let Some(t) = self.pubs.get_mut(&id) {
-            t.mute_waiters.push_back(tx);
+            t.mute.waits.insert(seq, Unmute { presses: t.mute.presses, tx });
         }
-        self.request(Op::TrackSet, super::to_body(&req), Purpose::Mute { track: id });
     }
 
-    pub(super) fn mute_reply(&mut self, id: u64, o: Outcome) {
+    fn mute_tell(&mut self, id: u64) {
+        let Some(t) = self.pubs.get(&id) else { return };
+        let want = t.io.muted.load(Ordering::Acquire);
+        let published = matches!(t.st.ps, pc::PubSt::REGISTERED | pc::PubSt::SENDING);
+        let opening = t.mute.waits.values().any(|w| w.presses == t.mute.presses);
+        if published && !t.half && !t.st.dset && !opening && t.mute.told != Some(want) {
+            self.mute_send(id, want);
+        }
+    }
+
+    fn mute_send(&mut self, id: u64, muted: bool) -> Option<u64> {
+        let t = self.pubs.get(&id)?;
+        let track_id = t.track_id.clone()?;
+        let join_id = self.rooms.get(&t.room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string)?;
+        let req = TrackSetReq { room_id: t.room.clone(), join_id, track_id: Some(track_id), ssrc: None, muted: Some(muted), duplex: None };
+        let t = self.pubs.get_mut(&id)?;
+        t.mute.seq += 1;
+        t.mute.told = Some(muted);
+        let seq = t.mute.seq;
+        self.request(Op::TrackSet, super::to_body(&req), Purpose::Mute { track: id, seq });
+        Some(seq)
+    }
+
+    pub(super) fn mute_reply(&mut self, id: u64, seq: u64, o: Outcome) {
         let r = match o {
             Outcome::Ok(_) => Ok(()),
             Outcome::Fail(b) => Err(Error::from_failure(&b)),
             Outcome::Expired => Err(Error::sdk("REQ_EXPIRED", Category::State)),
-            Outcome::Transport | Outcome::Closed => Err(Error::closed("CLOSED")),
+            Outcome::Transport => Err(Error::closed("TRANSPORT")),
+            Outcome::Closed => Err(Error::closed("CLOSED")),
         };
-        if let Some(w) = self.pubs.get_mut(&id).and_then(|t| t.mute_waiters.pop_front()) {
-            let _ = w.send(r);
+        let Some(t) = self.pubs.get_mut(&id) else { return };
+        if r.is_err() && seq == t.mute.seq {
+            t.mute.told = None;
         }
+        if let Err(e) = &r {
+            self.log.emit(crate::log::Line::new(crate::log::Kind::Diag).spec("SD-IMPL-PUB-API").key("in.publish", id).key("in.name", &e.name).msg("mute notice failed - told again after the session is back"));
+        }
+        let Some(w) = t.mute.waits.remove(&seq) else { return };
+        if r.is_ok() && w.presses == t.mute.presses {
+            t.io.muted.store(false, Ordering::Release);
+        }
+        let _ = w.tx.send(r);
     }
 
     pub(super) fn set_duplex(&mut self, id: u64, half: bool, tx: oneshot::Sender<Result<(), Error>>) {
@@ -827,6 +918,7 @@ impl Core {
             .collect();
         for (id, listed, shalf) in ids {
             self.pub_enter(id, "resumeCheck", |s| Some(pc::resume_check(s, listed, shalf)), "RESUME");
+            self.mute_tell(id);
         }
     }
 

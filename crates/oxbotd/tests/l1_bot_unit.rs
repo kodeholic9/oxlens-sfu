@@ -169,3 +169,27 @@ fn only_the_cameras_of_others_are_echoed_and_the_layer_cap_fits_the_track() {
     let one = entry("a", Kind::Video, T::Individual, Some(S::Camera), None, None);
     assert_eq!((echo::cap_for(&sim, 0), echo::cap_for(&sim, 1), echo::cap_for(&sim, 2), echo::cap_for(&one, 0)), (Some(0), Some(1), Some(2), None), "연:RULE-ROOM-BOT-METHODS set_layer — 고정 번호 그대로(l 0 · m 1 · h 2 — 연:RULE-PUB-RID-TO-SPATIAL) · 시뮬캐스트가 아니면 걸지 않는다");
 }
+
+fn refusal(name: &str) -> oxpeer::Error {
+    oxpeer::Error { code: 0, name: name.into(), category: oxpeer::Category::Closed, permanent: false, message: None, details: None, cause: None }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_echo_unmute_is_asked_again_until_it_is_taken_and_stops_when_the_track_is_gone() {
+    for (last, want) in [(None, true), (Some("NO_TRACK"), false), (Some("CLOSED"), false)] {
+        let asked = std::cell::Cell::new(0);
+        let t0 = tokio::time::Instant::now();
+        let opened = echo::until_open(|| {
+            asked.set(asked.get() + 1);
+            let r = match (asked.get(), last) {
+                (1, _) => Err(refusal("REQ_EXPIRED")),
+                (2, _) => Err(refusal("TRANSPORT")),
+                (_, Some(n)) => Err(refusal(n)),
+                (_, None) => Ok(()),
+            };
+            async move { r }
+        })
+        .await;
+        assert_eq!((opened, asked.get(), t0.elapsed()), (want, 3, echo::REOPEN_WAIT * 2), "정:IMPL-OPS-BOT-UNIT 에코 영상 — 풀기가 실패하면 다시 하고 트랙이 끝났으면 그친다");
+    }
+}

@@ -1,14 +1,15 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.14 · 정:IMPL-OPS-BOT-UNIT · 연:RULE-ROOM-BOT-ROOM · 연:RULE-TRK-CSRC · 연:RULE-SUB-LAYER-PROC · 연:RULE-ROOM-MEDIA-CODECS · 연:PUB.op.TRACK_SET · 정:IMPL-ROOM-STALL · 연:DEV-LINK-GIVE-UP · model: claude-opus-5-6
-//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다 · RTP 시각은 받은 프레임의 원본 시각 차로 잇는다 — oxpeer `RtpTime`) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다 · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 세션이 닫혔거나 미디어를 포기해 끝난 트랙은 방에 다시 든 뒤 새로 낸다(음성은 입장 때 · 영상은 카메라 목록이 설 때) · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
+//! 종류 `echo` — 음성: 무전 슬롯 음성 가운데 출처가 봇이 아닌 패킷을 화자가 있는 동안 받아 두었다가(한 번에 35초까지 · 빈 페이로드 거름) 화자가 비면 발언권을 요청해 허가(5초까지) 뒤 받은 간격(RTP 시각 차 · 20ms ~ 1초)대로 다시 인코딩 없이 보내고 Opus 무음 다섯 · DTX 표지(TOC 한 바이트) 하나로 끝맺어 다 나간 뒤 놓는다 · 영상: 사람의 전이중 카메라 트랙마다 봇 전이중 영상 트랙 하나(층 하나 · 수명을 같이) — 조립 프레임을 받는 대로 곧바로 보낸다(다시 인코딩 없음 · 송신 시계가 기다리게 하지 않는다 · RTP 시각은 받은 프레임의 원본 시각 차로 잇는다 — oxpeer `RtpTime`) · 받는 층 상한을 두지 않는다 · 봇 트랙에 온 키프레임 요청은 원천 트랙에 잇는다 · 원천의 음소거를 봇 트랙에 옮긴다(풀기가 실패하면 원천이 다시 음소거하거나 트랙이 끝날 때까지 다시 하고 · 풀리면 원천에 키프레임을 청한다) · 진단 — 되울림 시작 · 끝 · 버림 · 영상 발행 · 해제 · 음소거 · 명령을 사건으로 · 세션이 닫혔거나 미디어를 포기해 끝난 트랙은 방에 다시 든 뒤 새로 낸다(음성은 입장 때 · 영상은 카메라 목록이 설 때) · 봇 쪽 상태(되울림 · 되돌린 영상 계수 · VP8 키프레임 크기 · 층 상한)를 100ms 마다 진단에 넘긴다.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use oxpeer::{Client, Duplex, Event, Kind, Layer, LocalTrack, MediaFrame, MediaPacket, OutFrame, RtpTime, TrackEntry, TrackEntryType, TrackSource, TrackSpec, Unit};
+use oxpeer::{Client, Duplex, Error, Event, Kind, Layer, LocalTrack, MediaFrame, MediaPacket, OutFrame, RtpTime, TrackEntry, TrackEntryType, TrackSource, TrackSpec, Unit};
 use oxsig::{Code, Failure};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::{BotKind, Command, Method, Params, RoomRun, RoomSession, SPEC};
@@ -25,6 +26,7 @@ pub const TAIL_DTX: [u8; 1] = [0xF8];
 pub const TAIL: [&[u8]; TAIL_SILENCE_FRAMES + 1] = [&TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_SILENCE, &TAIL_DTX];
 pub const SILENT_LEVEL: u8 = 127;
 const TICK: Duration = Duration::from_millis(100);
+pub const REOPEN_WAIT: Duration = Duration::from_secs(1);
 
 pub struct Echo;
 
@@ -157,6 +159,26 @@ pub struct Relayed {
 struct Mirror {
     track: Arc<LocalTrack>,
     seen: Relayed,
+    opening: JoinSet<()>,
+}
+
+pub fn track_gone(e: &Error) -> bool {
+    matches!(e.name.as_str(), "NO_TRACK" | "CLOSED")
+}
+
+pub async fn until_open<F, R>(ask: F) -> bool
+where
+    F: Fn() -> R,
+    R: Future<Output = Result<(), Error>>,
+{
+    loop {
+        match ask().await {
+            Ok(()) => return true,
+            Err(e) if track_gone(&e) => return false,
+            Err(e) => tracing::warn!(kind = "diag", spec = SPEC, "echo video unmute not carried: {e} — tried again"),
+        }
+        tokio::time::sleep(REOPEN_WAIT).await;
+    }
 }
 
 pub fn vp8_key_size(f: &[u8]) -> Option<(u16, u16)> {
@@ -310,7 +332,8 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                         let want: BTreeMap<String, ()> = cameras.keys().map(|k| (k.clone(), ())).collect();
                         let gone: Vec<String> = mirrors.keys().filter(|k| !want.contains_key(*k)).cloned().collect();
                         for src in gone {
-                            if let Some(m) = mirrors.remove(&src) {
+                            if let Some(mut m) = mirrors.remove(&src) {
+                                m.opening.shutdown().await;
                                 origin.retain(|_, s| *s != src);
                                 if let Ok(t) = Arc::try_unwrap(m.track) {
                                     t.unpublish();
@@ -327,7 +350,7 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                                     origin.insert(t.track_id.clone(), src.clone());
                                     tracing::info!(kind = "diag", spec = SPEC, room = %room, source = %src, track = %t.track_id, "echo video published");
                                     diag.note("video_published", detail(&[("source", serde_json::json!(src)), ("track", serde_json::json!(t.track_id))]));
-                                    mirrors.insert(src.clone(), Mirror { track: Arc::new(t), seen: Relayed::default() });
+                                    mirrors.insert(src.clone(), Mirror { track: Arc::new(t), seen: Relayed::default(), opening: JoinSet::new() });
                                     let _ = client.request_keyframe(src);
                                 }
                                 Err(e) => tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %src, "echo video not published: {e}"),
@@ -338,8 +361,16 @@ async fn echo_room(s: RoomSession) -> Result<(), String> {
                         if let Some(m) = mirrors.get_mut(&track_id) {
                             m.seen.muted = muted;
                             diag.note("video_muted", detail(&[("source", serde_json::json!(track_id)), ("muted", serde_json::json!(muted))]));
-                            if let Err(e) = m.track.set_muted(muted).await {
-                                tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %track_id, muted, "echo video mute not carried: {e}");
+                            m.opening.shutdown().await;
+                            if !muted {
+                                let (track, client) = (m.track.clone(), client.clone());
+                                m.opening.spawn(async move {
+                                    if until_open(|| track.set_muted(false)).await {
+                                        let _ = client.request_keyframe(track_id);
+                                    }
+                                });
+                            } else if let Err(e) = m.track.set_muted(true).await {
+                                tracing::warn!(kind = "diag", spec = SPEC, room = %room, source = %track_id, "echo video mute not carried: {e}");
                             }
                         }
                     }

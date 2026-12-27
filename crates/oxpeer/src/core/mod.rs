@@ -659,7 +659,7 @@ impl Core {
             Purpose::Publish { track, pid } => self.publish_reply(track, pid, o),
             Purpose::Unpublish => {}
             Purpose::TrackSet { track } => self.track_set_reply(track, o),
-            Purpose::Mute { track } => self.mute_reply(track, o),
+            Purpose::Mute { track, seq } => self.mute_reply(track, seq, o),
             Purpose::Affiliation { server } => self.affiliation_reply(server, o),
             Purpose::Message { id } => self.message_reply(id, o),
         }
