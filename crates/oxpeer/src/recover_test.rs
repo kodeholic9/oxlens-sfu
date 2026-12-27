@@ -41,7 +41,11 @@ struct World {
     hush: AtomicBool,
     refuse_set: AtomicBool,
     keep: AtomicBool,
-    unanswered: Mutex<Vec<(u32, Value)>>,
+    unanswered: Mutex<Vec<(u32, Op, Value)>>,
+    held: Mutex<BTreeSet<u16>>,
+    fresh: AtomicBool,
+    stood: AtomicUsize,
+    refuse_far: AtomicBool,
     seats: Mutex<Vec<String>>,
     speaking: Mutex<Option<String>>,
     seqs: Mutex<std::collections::BTreeMap<String, u64>>,
@@ -75,11 +79,44 @@ impl World {
     }
 
     fn answer_late(&self) {
-        for (pid, b) in self.unanswered.lock().expect("안 한 답").drain(..) {
-            if let Some(o) = self.out.lock().expect("보냄").as_ref() {
-                let _ = o.send(Some(frame::encode(Kind::Ok, Op::TrackSet.as_u16(), pid, &set_ok(&b))));
+        let late: Vec<(u32, Op, Value)> = self.unanswered.lock().expect("안 한 답").drain(..).collect();
+        for (pid, op, b) in late {
+            if let Some((kind, body)) = self.answer(op, &b)
+                && let Some(o) = self.out.lock().expect("보냄").as_ref()
+            {
+                let _ = o.send(Some(frame::encode(kind, op.as_u16(), pid, &body)));
             }
         }
+    }
+
+    fn hold(&self, op: Op) {
+        self.held.lock().expect("막음").insert(op.as_u16());
+    }
+
+    fn free(&self) {
+        self.held.lock().expect("막음").clear();
+        self.stuck.store(false, Ordering::SeqCst);
+        self.hush.store(false, Ordering::SeqCst);
+    }
+
+    fn adds(&self) -> usize {
+        self.sent(Op::PublishTracks).iter().filter(|b| b["action"] == "add").count()
+    }
+
+    fn removes(&self) -> Vec<String> {
+        let own = |b: &Value| self.sent(Op::RoomJoin).iter().any(|j| j["room_id"] == b["room_id"]) && b["join_id"].as_str().is_some_and(|j| !j.is_empty());
+        self.sent(Op::PublishTracks).iter().filter(|b| b["action"] == "remove").map(|b| format!("{}:{}{}", b["room_id"].as_str().unwrap_or(""), b["track_ids"][0].as_str().unwrap_or(""), if own(b) { "" } else { ":입장 없음" })).collect()
+    }
+
+    fn kick(&self, room: &str) {
+        self.inside.lock().expect("방").remove(room);
+        self.push(Op::RoomEvent, &json!({ "type": "affiliation", "room_id": room, "affiliation": { "sub_rooms": self.rooms(), "pub_room": null }, "cause": "kick" }));
+    }
+
+    fn revoke_session(&self) {
+        self.keep.store(false, Ordering::SeqCst);
+        self.push(Op::Leave, &json!({ "code": 2009, "name": "SESSION_REVOKED", "permanent": false }));
+        self.cut();
     }
 
     fn mutes(&self) -> Vec<bool> {
@@ -164,10 +201,15 @@ impl World {
                 (Kind::Ok, json!({ "room_id": room, "affiliation": { "sub_rooms": self.rooms(), "pub_room": null } }))
             }
             Op::IceRestart => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
-            Op::PublishTracks if b["action"] == "add" => (Kind::Ok, json!({ "tracks": [{ "track_id": "T-1", "mid": b["tracks"][0]["mid"] }] })),
+            Op::PublishTracks if b["action"] == "add" => {
+                let n = if self.fresh.load(Ordering::SeqCst) { self.stood.fetch_add(1, Ordering::SeqCst) + 1 } else { 1 };
+                (Kind::Ok, json!({ "tracks": [{ "track_id": format!("T-{n}"), "mid": b["tracks"][0]["mid"] }] }))
+            }
             Op::Leave => return None,
             Op::TrackSet if self.refuse_set.load(Ordering::SeqCst) => (Kind::Fail, json!({ "code": 5003, "name": "INTERNAL", "permanent": false })),
+            Op::TrackSet if !self.inside.lock().expect("방").contains(&room) => (Kind::Fail, json!({ "code": 3005, "name": "ROOM_NOT_JOINED", "permanent": false })),
             Op::TrackSet => (Kind::Ok, set_ok(b)),
+            Op::Affiliation if b["pub_select"] == "far" && self.refuse_far.load(Ordering::SeqCst) => (Kind::Fail, json!({ "code": 3005, "name": "ROOM_NOT_JOINED", "permanent": false })),
             Op::Affiliation => (Kind::Ok, json!({ "sub_rooms": self.rooms(), "pub_room": *self.speaking.lock().expect("발언 방"), "cause": "user" })),
             _ => (Kind::Ok, Value::Null),
         })
@@ -193,8 +235,8 @@ impl World {
                     }
                     let Some(op) = Op::from_u16(f.op) else { continue };
                     self.socks.lock().expect("기록")[n].push((f.op, f.body.clone()));
-                    if op == Op::TrackSet && self.hush.load(Ordering::SeqCst) {
-                        self.unanswered.lock().expect("안 한 답").push((f.pid, f.body.clone()));
+                    if (op == Op::TrackSet && self.hush.load(Ordering::SeqCst)) || self.held.lock().expect("막음").contains(&f.op) {
+                        self.unanswered.lock().expect("안 한 답").push((f.pid, op, f.body.clone()));
                         continue;
                     }
                     if op == Op::RoomJoin && self.cut_joins.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |k| k.checked_sub(1)).is_ok() {
@@ -752,7 +794,7 @@ async fn a_failed_speaking_join_with_nowhere_to_go_takes_the_track_down() {
 
 #[tokio::test]
 async fn a_publish_still_waiting_says_why_when_its_room_goes() {
-    for (other, want) in [(true, "STATE_NO_SPEAKING_ROOM"), (false, "CLOSED")] {
+    for other in [true, false] {
         let (base, w) = hub().await;
         let ((c, _ev, _m, _f), _calls) = opened(&base).await;
         enter(&c, "r1").await;
@@ -766,7 +808,7 @@ async fn a_publish_still_waiting_says_why_when_its_room_goes() {
         let b = c.clone();
         let _leave = tokio::spawn(async move { b.leave("r1").await });
         let got = within(3_000, "기다리던 발행이 끝난다", waiting).await.expect("일");
-        assert_eq!(got.as_deref(), Some(want), "다른 방이 남았나 {other}");
+        assert_eq!(got.as_deref(), Some("STATE_NO_SPEAKING_ROOM"), "다른 방이 남았나 {other}");
     }
 }
 
@@ -909,7 +951,7 @@ async fn mute2_an_unmute_lost_with_the_session_fails_and_the_track_stays_muted()
     w.cut();
     w.hush.store(false, Ordering::SeqCst);
     until(&mut ev, 20, "새 세션", |e| matches!(e, Event::Rebuilt).then_some(())).await;
-    pause(1_500).await;
+    pause(crate::generated::sdk_defaults::MASS_JITTER_MS as u64 + 500).await;
     assert_eq!((soon(&mut u).await.map(|r| r.is_err()), flows(&c, &t).await, w.mutes().last().copied()), (Some(true), false, Some(true)), "풀기는 오류 · 음소거 그대로 · 다시 알린다");
 }
 
@@ -980,4 +1022,301 @@ async fn mute3b_an_unmute_answered_after_a_resume_opens_and_no_stale_mute_follow
     let r = within(3_000, "풀기가 끝난다", u).await.expect("일꾼");
     pause(200).await;
     assert_eq!((r, flows(&c, &t).await, w.mutes().last().copied()), (Ok(()), true, Some(false)), "열렸으면 서버도 풀림으로 안다");
+}
+
+type Ending = Result<(), String>;
+
+fn named(e: crate::Error) -> String {
+    format!("{}:{}", e.category.as_str(), e.name)
+}
+
+async fn settled(h: tokio::task::JoinHandle<Ending>) -> Option<Ending> {
+    tokio::time::timeout(Duration::from_secs(2), h).await.ok().map(|r| r.expect("일꾼"))
+}
+
+async fn published(c: &Client) -> usize {
+    c.snapshot().await.map_or(0, |s| s.rooms.iter().map(|r| r.published.len()).sum())
+}
+
+async fn cut_off(how: &str, w: &World, c: &Client, ev: &mut Events) {
+    match how {
+        "expire" => {
+            until(ev, 45, "연:RULE-TRN-REQ-ABANDON 기한을 넘기면 끊는다", |e| session(e, SessionState::Resuming)).await;
+            w.free();
+            until(ev, 20, "같은 세션으로 다시 붙는다", |e| session(e, SessionState::Active)).await;
+        }
+        "new" => {
+            w.revoke_session();
+            w.free();
+            until(ev, 20, "새 세션", |e| matches!(e, Event::Rebuilt).then_some(())).await;
+            pause(crate::generated::sdk_defaults::MASS_JITTER_MS as u64).await;
+        }
+        "kick" => w.kick("r1"),
+        "leave" => {
+            let a = c.clone();
+            let l = tokio::spawn(async move { a.leave("r1").await });
+            pause(200).await;
+            w.free();
+            w.answer_late();
+            within(3_000, "퇴장", l).await.expect("일꾼").expect("퇴장");
+        }
+        "lost" => {
+            until(ev, 90, "DEV-LINK-GIVE-UP 미디어 연결을 포기한다", |e| link(e, LinkState::Lost)).await;
+        }
+        "close" => {
+            within(3_000, "닫기", c.close()).await;
+        }
+        _ => w.free(),
+    }
+    pause(1_000).await;
+}
+
+async fn publish_cut_by(how: &'static str, want: &str, removes: &[&str]) {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.hold(Op::PublishTracks);
+    w.keep.store(how == "expire", Ordering::SeqCst);
+    let a = c.clone();
+    let p = tokio::spawn(async move { a.publish("r1", voice()).await.map(|_| ()).map_err(named) });
+    pause(300).await;
+    assert_eq!(w.adds(), 1, "판정 불가 — 답을 기다리는 중");
+    cut_off(how, &w, &c, &mut ev).await;
+    assert_eq!((settled(p).await, published(&c).await), (Some(Err(want.into())), 0), "{how}");
+    assert_eq!(w.removes(), removes, "{how} · 서버에 남긴 발행");
+    if how != "close" && how != "new" {
+        cut_off("new", &w, &c, &mut ev).await;
+    }
+    assert_eq!((w.adds(), published(&c).await), (1, 0), "SD-EFFECT-PUB-APP-PUBLISH-FAILED② · {how} · 연:RULE-PUB-ONE-ROLLBACK 스스로 다시 켜지 않는다");
+}
+
+#[tokio::test]
+async fn ends_a_publish_out_of_time_and_the_leftover_is_removed() {
+    publish_cut_by("expire", "closed:REQ_EXPIRED", &["r1:T-1"]).await;
+}
+
+#[tokio::test]
+async fn ends_a_publish_with_the_name_of_what_happened() {
+    for (how, want) in [("new", "closed:TRANSPORT"), ("kick", "state:STATE_NO_SPEAKING_ROOM"), ("leave", "state:STATE_NO_SPEAKING_ROOM"), ("close", "closed:CLOSED")] {
+        publish_cut_by(how, want, &[]).await;
+    }
+}
+
+async fn duplex_cut_by(how: &'static str, want: &str, left: usize) {
+    let (w, c, mut ev, t, _k) = talking().await;
+    if how == "lost" {
+        w.suspect("sfu-1");
+        within(90_000, "포기하기 직전까지", async {
+            while w.sent(Op::IceRestart).len() < 10 {
+                pause(100).await;
+            }
+        })
+        .await;
+    }
+    w.hush.store(true, Ordering::SeqCst);
+    let d = tokio::spawn({
+        let t = t.clone();
+        async move { t.set_duplex(Duplex::Half).await.map_err(named) }
+    });
+    pause(200).await;
+    cut_off(how, &w, &c, &mut ev).await;
+    assert_eq!((settled(d).await, published(&c).await), (Some(Err(want.into())), left), "{how}");
+}
+
+#[tokio::test]
+async fn ends_a_switch_out_of_time() {
+    duplex_cut_by("expire", "closed:REQ_EXPIRED", 1).await;
+}
+
+#[tokio::test]
+async fn ends_a_switch_when_the_media_link_is_given_up() {
+    duplex_cut_by("lost", "closed:LINK_LOST", 0).await;
+}
+
+#[tokio::test]
+async fn ends_a_switch_with_the_name_of_what_happened() {
+    duplex_cut_by("new", "closed:TRANSPORT", 1).await;
+    duplex_cut_by("close", "closed:CLOSED", 0).await;
+}
+
+async fn switch_ends_with_its_room(two: bool, how: &'static str, want: Ending, ends: &[&str]) {
+    let (w, c, mut ev, t, _k) = talking().await;
+    if two {
+        enter(&c, "r2").await;
+    }
+    w.hush.store(true, Ordering::SeqCst);
+    w.hold(Op::RoomLeave);
+    let d = tokio::spawn({
+        let t = t.clone();
+        async move { t.set_duplex(Duplex::Half).await.map_err(named) }
+    });
+    pause(200).await;
+    if how.starts_with("leave") {
+        let a = c.clone();
+        tokio::spawn(async move { a.leave("r1").await });
+    } else {
+        w.kick("r1");
+    }
+    pause(500).await;
+    if how.ends_with("new") {
+        w.keep.store(false, Ordering::SeqCst);
+        w.revoke_session();
+        pause(500).await;
+    }
+    w.refuse_set.store(how.ends_with("refused"), Ordering::SeqCst);
+    w.free();
+    w.answer_late();
+    let mut got = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_millis(crate::generated::sdk_defaults::MASS_JITTER_MS as u64 + 500);
+    while let Ok(Some(e)) = tokio::time::timeout_at(end, ev.next()).await {
+        got.extend(ended(&e));
+    }
+    assert_eq!((settled(d).await, got.iter().map(String::as_str).collect::<Vec<_>>()), (Some(want), ends.to_vec()), "SD-ENTRY-PUB-DROP-SERVER③ {how} · 다른 방 {two}");
+}
+
+#[tokio::test]
+async fn ends_a_switch_and_its_track_once_when_the_room_goes() {
+    for two in [false, true] {
+        tokio::join!(
+            switch_ends_with_its_room(two, "kick", Err("closed:CLOSED".into()), &["no_speaking_room"]),
+            switch_ends_with_its_room(two, "kick · new", Err("closed:CLOSED".into()), &["no_speaking_room"]),
+            switch_ends_with_its_room(two, "leave", Ok(()), &[]),
+            switch_ends_with_its_room(two, "leave · refused", Err("closed:CLOSED".into()), &["no_speaking_room"]),
+            switch_ends_with_its_room(two, "leave · new", Err("closed:CLOSED".into()), &["no_speaking_room"]),
+        );
+    }
+}
+
+async fn unmute_cut_by(how: &'static str, want: &str) {
+    let (w, c, mut ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    w.hush.store(true, Ordering::SeqCst);
+    let u = tokio::spawn({
+        let t = t.clone();
+        async move { t.set_muted(false).await.map_err(named) }
+    });
+    pause(200).await;
+    cut_off(how, &w, &c, &mut ev).await;
+    assert_eq!(settled(u).await, Some(Err(want.into())), "{how}");
+}
+
+#[tokio::test]
+async fn ends_an_unmute_with_the_name_of_what_happened() {
+    tokio::join!(unmute_cut_by("expire", "closed:REQ_EXPIRED"), unmute_cut_by("new", "closed:TRANSPORT"), unmute_cut_by("close", "closed:CLOSED"));
+}
+
+async fn speaking_cut_by(how: &'static str, want: &str) {
+    let (base, w) = hub().await;
+    w.keep.store(false, Ordering::SeqCst);
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.hold(Op::Affiliation);
+    let a = c.clone();
+    let s = tokio::spawn(async move { a.set_speaking_room("r1").await.map_err(named) });
+    pause(200).await;
+    cut_off(how, &w, &c, &mut ev).await;
+    assert_eq!(settled(s).await, Some(Err(want.into())), "{how}");
+}
+
+#[tokio::test]
+async fn ends_a_speaking_room_change_with_the_name_of_what_happened() {
+    tokio::join!(speaking_cut_by("expire", "closed:REQ_EXPIRED"), speaking_cut_by("new", "closed:TRANSPORT"), speaking_cut_by("close", "closed:CLOSED"));
+}
+
+#[tokio::test]
+async fn ends_the_track_of_the_only_room_on_a_kick_or_when_the_room_is_gone_after_a_cut() {
+    for (how, two) in [("kick", false), ("kick", true), ("gone", false), ("gone", true)] {
+        let (w, c, mut ev, _t, _k) = talking().await;
+        if two {
+            enter(&c, "r2").await;
+        }
+        if how == "kick" {
+            w.kick("r1");
+        } else {
+            w.keep.store(false, Ordering::SeqCst);
+            w.inside.lock().expect("방").remove("r1");
+            w.cut();
+        }
+        assert_eq!(until(&mut ev, 20, "끝을 알린다", ended).await, "no_speaking_room", "{how} · 다른 방 {two}");
+        assert_eq!(published(&c).await, 0, "{how} · 다른 방 {two}");
+    }
+}
+
+#[tokio::test]
+async fn ends_a_revoked_track_for_good() {
+    let (w, c, mut ev, _t, _k) = talking().await;
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    for action in ["add", "remove"] {
+        let b = w.listing(action, "r1");
+        w.push(Op::TrackEvent, &b);
+    }
+    assert_eq!(until(&mut ev, 3, "회수", ended).await, "revoked");
+    cut_off("new", &w, &c, &mut ev).await;
+    assert_eq!((w.adds(), published(&c).await), (1, 0), "연:RULE-PUB-ONE-ROLLBACK 회수된 트랙을 재구축이 다시 켜지 않는다");
+}
+
+#[tokio::test]
+async fn ends_an_unpublish_out_of_time_by_asking_again_once() {
+    let (w, c, mut ev, t, _k) = talking().await;
+    w.stuck.store(true, Ordering::SeqCst);
+    Arc::try_unwrap(t).ok().expect("하나").unpublish();
+    pause(200).await;
+    assert_eq!(w.removes(), ["r1:T-1"]);
+    cut_off("expire", &w, &c, &mut ev).await;
+    assert_eq!((w.removes(), published(&c).await), (vec!["r1:T-1".to_string(), "r1:T-1".into()], 0), "연:RULE-TRN-REQ-ABANDON 끄기는 다시 보낸다");
+}
+
+#[tokio::test]
+async fn ends_nothing_that_is_still_waited_for_after_a_resume() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.hold(Op::PublishTracks);
+    w.keep.store(true, Ordering::SeqCst);
+    let a = c.clone();
+    let p: tokio::task::JoinHandle<Ending> = tokio::spawn(async move {
+        let t = a.publish("r1", voice()).await.map_err(named)?;
+        pause(3_000).await;
+        drop(t);
+        Ok(())
+    });
+    pause(200).await;
+    w.cut();
+    until(&mut ev, 20, "같은 세션으로 다시 붙는다", |e| session(e, SessionState::Active)).await;
+    pause(300).await;
+    assert_eq!((w.removes(), p.is_finished()), (vec![], false), "연:RULE-TRN-REQ-ABANDON 답을 기다리는 add 는 지우지 않는다");
+    w.free();
+    w.answer_late();
+    pause(300).await;
+    assert_eq!((w.removes(), published(&c).await), (vec![], 1));
+    assert_eq!(within(5_000, "발행", p).await.expect("일꾼"), Ok(()));
+}
+
+#[tokio::test]
+async fn ends_the_old_server_copy_of_a_publish_that_moved_while_waiting() {
+    for refused in [false, true] {
+        let (base, w) = hub().await;
+        w.fresh.store(true, Ordering::SeqCst);
+        w.refuse_far.store(refused, Ordering::SeqCst);
+        let ((c, _ev, _m, _f), _calls) = opened(&base).await;
+        enter(&c, "r1").await;
+        enter(&c, "far").await;
+        within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+        w.hold(Op::PublishTracks);
+        w.hold(Op::Affiliation);
+        let a = c.clone();
+        let p = tokio::spawn(async move { a.publish("r1", voice()).await.map(|t| t.track_id.clone()).map_err(named) });
+        pause(200).await;
+        let b = c.clone();
+        let m = tokio::spawn(async move { b.set_speaking_room("far").await.map_err(named) });
+        pause(200).await;
+        w.free();
+        w.answer_late();
+        let moved = settled(m).await.map(|r| r.is_ok());
+        let got = within(3_000, "발행", p).await.expect("일꾼");
+        pause(300).await;
+        let to: Vec<Value> = w.sent(Op::PublishTracks).iter().filter(|b| b["action"] == "add").map(|b| b["room_id"].clone()).collect();
+        assert_eq!((moved, w.removes(), to), (Some(!refused), vec!["r1:T-1".to_string()], vec![json!("r1"), json!(if refused { "r1" } else { "far" })]), "연:RULE-PUB-REMOVE-FORM 옮기기 거절 {refused}");
+        assert_eq!((got, published(&c).await), (Ok("T-2".into()), 1), "SD-ENTRY-PUB-PUB-RES② 새로 올린 발행은 지우지 않는다");
+    }
 }

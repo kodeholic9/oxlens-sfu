@@ -68,6 +68,7 @@ impl Core {
             return;
         }
         self.connect_waiters.push(tx);
+        self.closing = false;
         if self.ses.cs == sc::Conn::DISCONNECTED {
             self.failure = None;
         }
@@ -77,7 +78,12 @@ impl Core {
         }
     }
 
+    pub(super) fn drop_fault(&self) -> Error {
+        Error::closed(if self.closing { "CLOSED" } else { "TRANSPORT" })
+    }
+
     pub(super) fn close_for_app(&mut self) {
+        self.closing = true;
         self.reason = None;
         self.failure = None;
         let s = sc::disconnect(&self.ses);
@@ -102,8 +108,9 @@ impl Core {
         self.jobs.clear();
         self.talk_sources.clear();
         self.aff = crate::generated::aff_client::initial();
+        let why = self.drop_fault();
         for tx in self.aff_waiters.drain(..) {
-            let _ = tx.send(Err(Error::closed("CLOSED")));
+            let _ = tx.send(Err(why.clone()));
         }
         self.join_mode = None;
         self.sync_outs();

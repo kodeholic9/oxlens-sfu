@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 2c39050d96962cc8 · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 78a47ffdcb4bec7c · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -324,10 +324,16 @@ pub fn nego(s: &St, ok: bool) -> Option<Step> {
     if ok {
         return Some(done(s, St { nego: false, rid: s.rid + 1, req: s.rid + 1, ..s.clone() }, "PUB.C.STAGED.nego_ok", vec![Tx::PublishTracks { action: PublishTracksAction::add, duplex: Some(if s.half { PublishTracksDuplex::half } else { PublishTracksDuplex::full }) }], vec![], vec![], vec![]));
     }
-    Some(done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.STAGED.nego_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![]))
+    Some(done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.nego_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![]))
 }
 
 pub fn pub_res(s: &St, m: &PubResMsg) -> Step {
+    if s.ps == PubSt::IDLE && m.part == Part::res && m.action == Some(PubAction::add) && m.pid == s.req {
+        return done(s, s.clone(), "PUB.C.IDLE.pub_ok_late", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![], vec![], vec![]);
+    }
+    if s.ps == PubSt::STAGED && s.nego && m.part == Part::res && m.action == Some(PubAction::add) && m.pid == s.req {
+        return done(s, s.clone(), "PUB.C.STAGED.pub_ok_late", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![], vec![], vec![]);
+    }
     if s.ps != PubSt::STAGED || s.nego || m.part == Part::res && m.action == Some(PubAction::remove) || m.code == 3005 || m.pid != s.req {
         return done(s, s.clone(), "PUB.C.any.pub_res_other", vec![], vec![], vec![], vec![]);
     }
@@ -337,7 +343,7 @@ pub fn pub_res(s: &St, m: &PubResMsg) -> Step {
     if m.part == Part::res {
         return done(s, St { ps: PubSt::REGISTERED, ..s.clone() }, "PUB.C.STAGED.pub_ok", vec![], vec![], vec![], vec![]);
     }
-    done(s, St { ps: PubSt::IDLE, ..s.clone() }, "PUB.C.STAGED.pub_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![])
+    done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.STAGED.pub_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![])
 }
 
 pub fn attach(s: &St, ok: bool) -> Option<Step> {
@@ -350,7 +356,7 @@ pub fn attach(s: &St, ok: bool) -> Option<Step> {
     if ok {
         return Some(done(s, St { ps: PubSt::SENDING, ..s.clone() }, "PUB.C.REGISTERED.attach_ok", vec![], vec![Fx::track_attach, Fx::app_publishing], vec![], vec![]));
     }
-    Some(done(s, St { ps: PubSt::IDLE, ..s.clone() }, "PUB.C.REGISTERED.attach_fail", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![Fx::app_publish_failed], vec![], vec![]))
+    Some(done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.REGISTERED.attach_fail", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![Fx::app_publish_failed], vec![], vec![]))
 }
 
 pub fn off(s: &St) -> Step {
@@ -368,10 +374,10 @@ pub fn off(s: &St) -> Step {
 
 pub fn revoked(s: &St, m: &RevokedMsg) -> Step {
     if s.ps == PubSt::SENDING {
-        return done(s, St { ps: PubSt::IDLE, ..s.clone() }, "PUB.C.SENDING.revoked", vec![], vec![Fx::track_detach, Fx::transceiver_inactive, Fx::app_revoked], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.SENDING.revoked", vec![], vec![Fx::track_detach, Fx::transceiver_inactive, Fx::app_revoked], vec![], vec![]);
     }
     if s.ps == PubSt::REGISTERED {
-        return done(s, St { ps: PubSt::IDLE, ..s.clone() }, "PUB.C.REGISTERED.revoked", vec![], vec![Fx::track_detach, Fx::transceiver_inactive, Fx::app_revoked], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.REGISTERED.revoked", vec![], vec![Fx::track_detach, Fx::transceiver_inactive, Fx::app_revoked], vec![], vec![]);
     }
     done(s, s.clone(), "PUB.C.any.revoked_other", vec![], vec![], vec![], vec![])
 }
@@ -425,9 +431,12 @@ pub fn resume_check(s: &St, listed: bool, shalf: bool) -> Step {
     done(s, s.clone(), "PUB.C.any.resume_listed", vec![], vec![], vec![], vec![])
 }
 
-pub fn drop_server(s: &St) -> Step {
-    if s.ps == PubSt::STAGED {
-        return done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.STAGED.drop_server", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+pub fn drop_server(s: &St, waiting: bool) -> Step {
+    if s.ps == PubSt::STAGED && waiting {
+        return done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.drop_server", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+    }
+    if s.lost && !s.half {
+        return done(s, St { ps: PubSt::IDLE, nego: false, lost: false, want: false, ..s.clone() }, "PUB.C.any.drop_server_lost", vec![], vec![Fx::track_detach, Fx::app_stopped], vec![], vec![]);
     }
     done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.any.drop_server", vec![], vec![], vec![], vec![])
 }
@@ -453,7 +462,7 @@ pub fn room_gone(s: &St, self_: bool, again: bool) -> Step {
         return done(s, St { ps: PubSt::IDLE, nego: false, lost: false, ..s.clone() }, "PUB.C.any.room_down", vec![], vec![Fx::track_detach], vec![], vec![]);
     }
     if again && !s.half && s.ps == PubSt::STAGED {
-        return done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.STAGED.room_down", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.room_down", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
     }
     if self_ && s.dset && (s.ps == PubSt::REGISTERED || s.ps == PubSt::SENDING) {
         return done(s, St { lost: true, ..s.clone() }, "PUB.C.any.room_gone_pending", vec![], vec![], vec![], vec![]);
@@ -484,7 +493,7 @@ pub fn move_out(s: &St, here: bool) -> Step {
         return done(s, St { ps: PubSt::IDLE, mv: true, ..s.clone() }, "PUB.C.REGISTERED.move_out", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![], vec![], vec![]);
     }
     if s.ps == PubSt::STAGED && !s.nego {
-        return done(s, St { ps: PubSt::IDLE, mv: true, ..s.clone() }, "PUB.C.STAGED.move_out_sent", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![], vec![], vec![]);
+        return done(s, St { ps: PubSt::IDLE, mv: true, ..s.clone() }, "PUB.C.STAGED.move_out_sent", vec![], vec![], vec![], vec![]);
     }
     if s.ps == PubSt::STAGED {
         return done(s, St { ps: PubSt::IDLE, nego: false, mv: true, ..s.clone() }, "PUB.C.STAGED.move_out_nego", vec![], vec![], vec![], vec![]);
@@ -532,7 +541,7 @@ pub fn req_expired(s: &St) -> Option<Step> {
         return None;
     }
     if s.ps == PubSt::STAGED && !s.nego {
-        return Some(done(s, St { ps: PubSt::IDLE, req: 0, ..s.clone() }, "PUB.C.STAGED.expired", vec![], vec![Fx::app_publish_failed], vec![], vec![]));
+        return Some(done(s, St { ps: PubSt::IDLE, req: 0, want: false, ..s.clone() }, "PUB.C.STAGED.expired", vec![], vec![Fx::app_publish_failed], vec![], vec![]));
     }
     if s.lost {
         return Some(done(s, St { dset: false, ..s.clone() }, "PUB.C.any.expired_lost", vec![], vec![Fx::app_duplex_failed], vec![], vec![]));
@@ -591,7 +600,7 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
         "floorOpen" => Some(floor_open(s)),
         "floorClose" => Some(floor_close(s)),
         "resumeCheck" => Some(resume_check(s, arg::<bool>(a, 0)?, arg::<bool>(a, 1)?)),
-        "dropServer" => Some(drop_server(s)),
+        "dropServer" => Some(drop_server(s, arg::<bool>(a, 0)?)),
         "linkLost" => Some(link_lost(s)),
         "roomGone" => Some(room_gone(s, arg::<bool>(a, 0)?, arg::<bool>(a, 1)?)),
         "moveOut" => Some(move_out(s, arg::<bool>(a, 0)?)),

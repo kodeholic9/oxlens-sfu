@@ -24,7 +24,7 @@ use crate::generated::{aff_binding as ab, aff_client as ac, floor_client as fc, 
 use crate::link::depack::Codec;
 use crate::link::send::{ticks, ExtIds, OutFrame, SendTrack, Stamp};
 use crate::link::transport::PubOut;
-use crate::sig::{Outcome, Purpose};
+use crate::sig::{Outcome, PubAt, Purpose};
 
 use super::midpool::{Want, reseat};
 use super::pcmode::{URI_AUDIO_LEVEL, URI_MID, URI_REPAIR_RID, URI_RID, URI_TWCC, ext_id, pt_row};
@@ -32,6 +32,7 @@ use super::pcmode::{URI_AUDIO_LEVEL, URI_MID, URI_REPAIR_RID, URI_RID, URI_TWCC,
 const SSRC_COLLISION: i64 = 3008;
 const MID_EXHAUSTED: &str = "MID_EXHAUSTED";
 const LINK_LOST: &str = "LINK_LOST";
+const REQ_EXPIRED: &str = "REQ_EXPIRED";
 const NO_SPEAKING_ROOM: &str = "STATE_NO_SPEAKING_ROOM";
 const ENDED_NOWHERE: &str = "no_speaking_room";
 
@@ -54,8 +55,16 @@ pub(crate) fn on_pub_fail(code: i64, tried: SsrcTry, simulcast: bool) -> OnPubFa
     }
 }
 
-pub(crate) fn address_room<'a>(own: &'a str, speaking: &'a str, joined_on_server: &[&'a str]) -> Option<&'a str> {
-    [own, speaking].into_iter().find(|r| !r.is_empty() && joined_on_server.contains(r)).or_else(|| joined_on_server.first().copied())
+pub(crate) fn remove_room<'a>(at: &'a PubAt, stayed: bool, speaking: &'a str, joined_on_server: &[&'a str]) -> Option<&'a str> {
+    match (stayed, at.half) {
+        (true, _) => Some(&at.room),
+        (false, true) => joined_on_server.iter().find(|r| **r == speaking).or_else(|| joined_on_server.first()).copied(),
+        (false, false) => None,
+    }
+}
+
+fn standing(t: &PubTrack) -> PubAt {
+    PubAt { server: t.io.server.lock().map(|s| s.clone()).unwrap_or_default(), room: t.room.clone(), join: None, mid: t.slot.map(|m| m.to_string()).unwrap_or_default(), half: t.half }
 }
 
 pub(crate) fn forgets(st: &pc::St, waiting: bool) -> bool {
@@ -138,6 +147,7 @@ pub(crate) struct PubTrack {
     pub(crate) simulcast: bool,
     pub(crate) slot: Option<u8>,
     pub(crate) track_id: Option<String>,
+    undo: Option<(String, PubAt)>,
     pub(crate) io: Arc<TrackIo>,
     waiters: Vec<PublishReply>,
     fault: Option<Error>,
@@ -331,6 +341,7 @@ impl Core {
             simulcast: spec.simulcast,
             slot: Some(slot),
             track_id: None,
+            undo: None,
             io,
             waiters: vec![tx],
             fault: None,
@@ -423,12 +434,19 @@ impl Core {
     pub(super) fn pub_forget_all(&mut self) {
         let ids: Vec<u64> = self.pubs.keys().copied().collect();
         for id in ids {
-            self.pub_forget(id);
+            self.pub_forget(id, &self.drop_fault());
         }
     }
 
-    fn pub_forget(&mut self, id: u64) {
-        let Some(t) = self.pubs.remove(&id) else { return };
+    fn pub_forget(&mut self, id: u64, why: &Error) {
+        let Some(mut t) = self.pubs.remove(&id) else { return };
+        for w in t.waiters.drain(..) {
+            let _ = w.send(Err(why.clone()));
+        }
+        let unmutes = t.mute.waits.drain().map(|(_, w)| w.tx);
+        for tx in t.dup_waiters.drain(..).chain(unmutes) {
+            let _ = tx.send(Err(why.clone()));
+        }
         if let Ok(mut g) = self.sink.senders.write() {
             for s in &t.ssrcs {
                 g.remove(s);
@@ -513,7 +531,12 @@ impl Core {
                         self.emit(Event::PublishFailed { room, error: err });
                     }
                 }
-                pbd::PubEvent::Ended => self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() }),
+                pbd::PubEvent::Ended => {
+                    for w in t.dup_waiters.drain(..) {
+                        let _ = w.send(Err(Error::closed("CLOSED")));
+                    }
+                    self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() });
+                }
                 pbd::PubEvent::DuplexApplied => {
                     t.io.muted.store(false, Ordering::Release);
                     t.mute.fresh();
@@ -522,7 +545,12 @@ impl Core {
                     }
                 }
                 pbd::PubEvent::DuplexFailed => {
-                    let err = t.dup_fault.take().unwrap_or_else(|| Error::sdk("DUPLEX_FAILED", Category::State));
+                    let up = matches!(t.st.ps, pc::PubSt::REGISTERED | pc::PubSt::SENDING);
+                    let err = match t.dup_fault.take() {
+                        Some(f) if up || f.category == Category::Closed => f,
+                        None if up => Error::sdk("DUPLEX_FAILED", Category::State),
+                        _ => Error::closed("CLOSED"),
+                    };
                     for w in t.dup_waiters.drain(..) {
                         let _ = w.send(Err(err.clone()));
                     }
@@ -530,7 +558,7 @@ impl Core {
             }
         }
         if orphan {
-            self.pub_forget(id);
+            self.pub_end(id);
             return;
         }
         if plan.seams.iter().any(|s| s.fx == pc::SeamFx::sdp_rebuild) {
@@ -546,8 +574,13 @@ impl Core {
             self.pub_enter(id, "attach", |s| pc::attach(s, true), "pacer");
         }
         if self.pubs.get(&id).is_some_and(|t| forgets(&t.st, !t.waiters.is_empty())) {
-            self.pub_forget(id);
+            self.pub_end(id);
         }
+    }
+
+    fn pub_end(&mut self, id: u64) {
+        let why = self.pubs.get(&id).and_then(|t| t.fault.clone()).unwrap_or_else(|| Error::closed("CLOSED"));
+        self.pub_forget(id, &why);
     }
 
     fn send_publish(&mut self, id: u64) {
@@ -573,7 +606,7 @@ impl Core {
         };
         let body = PublishTracksReq::Add {
             action: Some(PublishTracksReqAddAction::Add),
-            join_id,
+            join_id: join_id.clone(),
             room_id: t.room.clone(),
             tracks: vec![track],
             twcc_extmap_id: twcc_ext,
@@ -584,21 +617,33 @@ impl Core {
             dd_extmap_id: None,
         };
         let pid = t.st.req;
+        let at = PubAt { join: Some(join_id), ..standing(t) };
         if let Ok(v) = serde_json::to_value(&body) {
-            self.request(Op::PublishTracks, v, Purpose::Publish { track: id, pid });
+            self.request(Op::PublishTracks, v, Purpose::Publish { track: id, pid, at });
         }
     }
 
     fn send_unpublish(&mut self, id: u64) {
-        let Some(t) = self.pubs.get(&id) else { return };
-        let Some(tid) = t.track_id.clone() else { return };
-        let server = t.io.server.lock().map(|s| s.clone()).unwrap_or_default();
-        let joined: Vec<&str> = self.rooms.values().filter(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(server.as_str())).map(|r| r.id.as_str()).collect();
-        let Some(room) = address_room(&t.room, &self.aff.r#pub, &joined).map(str::to_string) else { return };
-        let Some(join_id) = self.rooms.get(&room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string) else { return };
-        let body = PublishTracksReq::Remove { action: PublishTracksReqRemoveAction::Remove, room_id: room, join_id, track_ids: vec![tid] };
+        let Some(t) = self.pubs.get_mut(&id) else { return };
+        let Some((tid, at)) = t.undo.take().or_else(|| t.track_id.clone().map(|x| (x, standing(t)))) else { return };
+        self.unpublish_at(tid, at);
+    }
+
+    fn unpublish_at(&mut self, track_id: String, at: PubAt) {
+        let joined: Vec<&str> = self.rooms.values().filter(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(at.server.as_str())).map(|r| r.id.as_str()).collect();
+        let join_of = |room: &str| self.rooms.get(room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string);
+        let stayed = joined.contains(&at.room.as_str()) && (at.join.is_none() || at.join == join_of(&at.room));
+        let Some(room) = remove_room(&at, stayed, &self.aff.r#pub, &joined).map(str::to_string) else { return };
+        let Some(join_id) = join_of(&room) else { return };
+        let body = PublishTracksReq::Remove { action: PublishTracksReqRemoveAction::Remove, room_id: room, join_id, track_ids: vec![track_id.clone()] };
         if let Ok(v) = serde_json::to_value(&body) {
-            self.request(Op::PublishTracks, v, Purpose::Unpublish);
+            self.request(Op::PublishTracks, v, Purpose::Unpublish { track_id, at });
+        }
+    }
+
+    pub(super) fn unpublish_reply(&mut self, track_id: String, at: PubAt, o: &Outcome) {
+        if matches!(o, Outcome::Expired) {
+            self.unpublish_at(track_id, at);
         }
     }
 
@@ -610,15 +655,21 @@ impl Core {
         self.request(Op::TrackSet, super::to_body(&req), Purpose::TrackSet { track: id });
     }
 
-    pub(super) fn publish_reply(&mut self, id: u64, pid: i64, o: Outcome) {
+    pub(super) fn publish_reply(&mut self, id: u64, pid: i64, at: PubAt, o: Outcome) {
         let m = match o {
             Outcome::Ok(b) => {
-                if let Some(t) = self.pubs.get_mut(&id) {
-                    let mid = t.slot.map(|m| m.to_string()).unwrap_or_default();
-                    if t.st.req == pid {
-                        t.mute.fresh();
+                let stood = b.get("tracks").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("mid").and_then(Value::as_str) == Some(at.mid.as_str()))).and_then(|x| x.get("track_id")).and_then(Value::as_str).map(str::to_string);
+                let Some(t) = self.pubs.get_mut(&id) else {
+                    if let Some(x) = stood {
+                        self.unpublish_at(x, at);
                     }
-                    t.track_id = b.get("tracks").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("mid").and_then(Value::as_str) == Some(mid.as_str()))).and_then(|x| x.get("track_id")).and_then(Value::as_str).map(str::to_string);
+                    return;
+                };
+                if t.st.ps == pc::PubSt::STAGED && !t.st.nego && t.st.want && t.st.req == pid {
+                    t.mute.fresh();
+                    t.track_id = stood;
+                } else {
+                    t.undo = stood.map(|x| (x, at));
                 }
                 pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid }
             }
@@ -635,12 +686,17 @@ impl Core {
                 pc::PubResMsg { action: None, code, part: pc::Part::fail, pid }
             }
             Outcome::Expired => {
+                let Some(t) = self.pubs.get_mut(&id).filter(|t| t.st.req == pid) else { return };
+                t.fault = Some(Error::closed(REQ_EXPIRED));
                 self.pub_enter(id, "reqExpired", pc::req_expired, "T-req");
                 return;
             }
             Outcome::Transport | Outcome::Closed => return,
         };
         self.pub_enter(id, "pubRes", |s| Some(pc::pub_res(s, &m)), if m.part == pc::Part::res { "PUBLISH_TRACKS.res" } else { "PUBLISH_TRACKS.fail" });
+        if let Some(t) = self.pubs.get_mut(&id) {
+            t.undo = None;
+        }
         self.mute_tell(id);
     }
 
@@ -660,13 +716,17 @@ impl Core {
                 pc::SetDuplexResMsg { code: b.get("code").and_then(Value::as_i64).unwrap_or(5003), duplex: None, noop: false, part: pc::Part::fail }
             }
             Outcome::Expired => {
+                if let Some(t) = self.pubs.get_mut(&id) {
+                    t.dup_fault = Some(Error::closed(REQ_EXPIRED));
+                }
                 self.pub_enter(id, "reqExpired", pc::req_expired, "T-req");
                 self.mute_tell(id);
                 return;
             }
             Outcome::Transport => {
+                let why = self.drop_fault();
                 if let Some(t) = self.pubs.get_mut(&id) {
-                    t.dup_fault = Some(Error::closed("TRANSPORT"));
+                    t.dup_fault = Some(why);
                 }
                 pc::SetDuplexResMsg { code: 0, duplex: None, noop: false, part: pc::Part::fail }
             }
@@ -740,9 +800,8 @@ impl Core {
         let r = match o {
             Outcome::Ok(_) => Ok(()),
             Outcome::Fail(b) => Err(Error::from_failure(&b)),
-            Outcome::Expired => Err(Error::sdk("REQ_EXPIRED", Category::State)),
-            Outcome::Transport => Err(Error::closed("TRANSPORT")),
-            Outcome::Closed => Err(Error::closed("CLOSED")),
+            Outcome::Expired => Err(Error::closed(REQ_EXPIRED)),
+            Outcome::Transport | Outcome::Closed => Err(self.drop_fault()),
         };
         let Some(t) = self.pubs.get_mut(&id) else { return };
         if r.is_err() && seq == t.mute.seq {
@@ -816,12 +875,8 @@ impl Core {
     }
 
     fn pub_nowhere(&mut self, id: u64, f: impl Fn(&pc::St) -> Option<pc::Step>, entry: &'static str, cause: &str) {
-        let Some(t) = self.pubs.get(&id) else { return };
-        let server = t.io.server.lock().map(|s| s.clone()).unwrap_or_default();
-        let inside = self.rooms.values().any(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(server.as_str()));
-        let why = if inside { Error::sdk(NO_SPEAKING_ROOM, Category::State) } else { Error::closed("CLOSED") };
         if let Some(t) = self.pubs.get_mut(&id) {
-            t.fault = Some(why);
+            t.fault = Some(Error::sdk(NO_SPEAKING_ROOM, Category::State));
         }
         self.pub_enter(id, entry, f, cause);
         if let Some(t) = self.pubs.get_mut(&id) {
@@ -891,7 +946,14 @@ impl Core {
             if up {
                 self.pub_enter(id, "reregister", |s| Some(pc::reregister(s)), "rebuild_server");
             } else {
-                self.pub_enter(id, "dropServer", |s| Some(pc::drop_server(s)), "drop_server");
+                let why = self.drop_fault();
+                let Some(t) = self.pubs.get_mut(&id) else { continue };
+                let waiting = !t.waiters.is_empty();
+                t.fault = Some(why);
+                self.pub_enter(id, "dropServer", |s| Some(pc::drop_server(s, waiting)), "drop_server");
+                if let Some(t) = self.pubs.get_mut(&id) {
+                    t.fault = None;
+                }
             }
         }
     }
@@ -919,6 +981,18 @@ impl Core {
         for (id, listed, shalf) in ids {
             self.pub_enter(id, "resumeCheck", |s| Some(pc::resume_check(s, listed, shalf)), "RESUME");
             self.mute_tell(id);
+        }
+        for p in list {
+            let Some(server) = self.rooms.get(&p.room_id).and_then(|r| r.sfu.clone()) else { continue };
+            let held = self.pubs.values().any(|t| t.track_id.as_ref() == Some(&p.track_id));
+            let asked = self.sig.pending().any(|q| match q {
+                Purpose::Publish { at, .. } => at.mid == p.mid && at.server == server,
+                Purpose::Unpublish { track_id, .. } => *track_id == p.track_id,
+                _ => false,
+            });
+            if !held && !asked {
+                self.unpublish_at(p.track_id, PubAt { server, room: p.room_id, join: None, mid: p.mid, half: p.duplex == Duplex::Half });
+            }
         }
     }
 
@@ -1022,16 +1096,19 @@ impl Core {
             match e {
                 ab::AffEvent::SpeakingRoom => {
                     let room = (self.aff.r#pub != "NONE").then(|| self.aff.r#pub.clone());
-                    for w in self.aff_waiters.drain(..) {
-                        let _ = w.send(Ok(()));
-                    }
                     self.emit(Event::SpeakingRoom { room });
                 }
                 ab::AffEvent::SpeakingRoomFailed => {
+                    let why = self.aff_fault.take().unwrap_or_else(|| Error::sdk("AFFILIATION_FAILED", Category::State));
                     for w in self.aff_waiters.drain(..) {
-                        let _ = w.send(Err(Error::sdk("AFFILIATION_FAILED", Category::State)));
+                        let _ = w.send(Err(why.clone()));
                     }
                 }
+            }
+        }
+        if self.aff.wait == ac::AffWait::NONE {
+            for w in self.aff_waiters.drain(..) {
+                let _ = w.send(Ok(()));
             }
         }
     }
@@ -1048,8 +1125,13 @@ impl Core {
     pub(super) fn affiliation_reply(&mut self, server: Option<String>, o: Outcome) {
         let (ok, p) = match &o {
             Outcome::Ok(b) => (true, serde_json::from_value::<AffiliationRes>(b.clone()).ok().and_then(|x| x.pub_room)),
-            Outcome::Fail(_) => (false, None),
-            Outcome::Expired | Outcome::Transport | Outcome::Closed => (false, None),
+            Outcome::Fail(_) | Outcome::Expired | Outcome::Transport | Outcome::Closed => (false, None),
+        };
+        self.aff_fault = match &o {
+            Outcome::Ok(_) => None,
+            Outcome::Fail(b) => Some(Error::from_failure(b)),
+            Outcome::Expired => Some(Error::closed(REQ_EXPIRED)),
+            Outcome::Transport | Outcome::Closed => Some(self.drop_fault()),
         };
         let p = str_or_none(p.as_deref());
         let sfu_of = |c: &Core, r: &str| c.rooms.get(r).and_then(|x| x.sfu.clone());
@@ -1057,6 +1139,7 @@ impl Core {
         let on_want = server.is_some() && sfu_of(self, &self.aff.want) == server;
         let p_in = self.rooms.contains_key(&p);
         self.aff_enter("res", |s| Some(ac::res(s, ok, &p, on_pub, on_want, p_in)), if ok { "AFFILIATION.res" } else { "AFFILIATION.fail" });
+        self.aff_fault = None;
     }
 
     pub(super) fn join_speaking(&mut self, room: String, tx: oneshot::Sender<Result<(), Error>>) {
@@ -1410,20 +1493,23 @@ mod slot_life_test {
     }
 
     #[test]
-    fn a_handle_still_held_keeps_its_slot() {
+    fn a_slot_is_kept_only_while_the_sdk_will_publish_again() {
         let s = sending();
         let revoked = step(&s, |s| Some(pc::revoked(s, &pc::RevokedMsg {})));
-        assert!(!forgets(&revoked.s, false), "서버가 지웠어도 앱이 핸들을 쥐고 있다 — 재구축이면 같은 자리로 다시 낸다");
+        assert!(forgets(&revoked.s, false), "연:RULE-PUB-ONE-ROLLBACK 앱에 끝을 알렸으면 재구축이 다시 내지 않는다");
+        let cut = step(&s, |s| Some(pc::drop_server(s, false)));
+        assert!(!forgets(&cut.s, false), "스스로 다시 올리는 동안은 쥔다");
         assert!(!forgets(&pc::initial(), true), "첫 발행을 기다리는 쪽이 있으면 쥔다");
     }
 
     #[test]
-    fn a_remove_addresses_a_room_the_user_is_still_in_on_that_server() {
-        assert_eq!(address_room("a", "s", &["a", "s"]), Some("a"), "연:RULE-PUB-REMOVE-FORM 트랙의 방에 들어가 있으면 그 방");
-        assert_eq!(address_room("a", "s", &["x", "s"]), Some("s"), "방을 잃고 남은 반이중 — 그 서버의 발언 방");
-        assert_eq!(address_room("a", "", &["x", "y"]), Some("x"), "발언 방이 없으면 그 서버에서 들어가 있는 방(웹 joinedOn)");
-        assert_eq!(address_room("a", "s", &[]), None, "그 서버에 들어가 있는 방이 없으면 서버 스트림도 그 서버의 마지막 방과 함께 없다");
-        assert_eq!(address_room("", "", &["x"]), Some("x"));
+    fn a_remove_names_the_room_of_its_own_add_and_only_half_falls_back_to_another() {
+        let at = |half| PubAt { server: "x".into(), room: "a".into(), join: Some("J".into()), mid: "0".into(), half };
+        assert_eq!(remove_room(&at(false), true, "s", &["a", "s"]), Some("a"), "연:RULE-PUB-REMOVE-FORM 트랙의 방에 들어가 있으면 그 방");
+        assert_eq!(remove_room(&at(false), false, "s", &["a", "s"]), None, "그 방에서 나왔으면 서버가 함께 정리했다");
+        assert_eq!(remove_room(&at(true), false, "s", &["x", "s"]), Some("s"), "방을 잃고 남은 반이중 — 그 서버의 발언 방");
+        assert_eq!(remove_room(&at(true), false, "", &["x", "y"]), Some("x"), "발언 방이 없으면 그 서버에서 들어가 있는 방(웹 joinedOn)");
+        assert_eq!(remove_room(&at(true), false, "s", &[]), None, "그 서버에 들어가 있는 방이 없으면 서버 스트림도 그 서버의 마지막 방과 함께 없다");
     }
 
     #[test]

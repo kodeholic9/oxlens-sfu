@@ -92,6 +92,15 @@ fn spawn_socket(url: String, auth: String, tls: Option<Arc<ClientConfig>>, sgen:
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PubAt {
+    pub(crate) server: String,
+    pub(crate) room: String,
+    pub(crate) join: Option<String>,
+    pub(crate) mid: String,
+    pub(crate) half: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Purpose {
     Bind,
     Resume,
@@ -101,8 +110,8 @@ pub(crate) enum Purpose {
     Ready { room: String, epoch: u64 },
     Layer { room: String, epoch: u64, id: u64 },
     IceRestart { server: String, req: i64 },
-    Publish { track: u64, pid: i64 },
-    Unpublish,
+    Publish { track: u64, pid: i64, at: PubAt },
+    Unpublish { track_id: String, at: PubAt },
     TrackSet { track: u64 },
     Mute { track: u64, seq: u64 },
     Affiliation { server: Option<String> },
@@ -382,6 +391,10 @@ impl Sig {
             ended.push((p.purpose, Outcome::Expired));
         }
         cut
+    }
+
+    pub(crate) fn pending(&self) -> impl Iterator<Item = &Purpose> {
+        self.inflight.values().chain(&self.held).chain(&self.waiting).map(|p| &p.purpose)
     }
 
     pub(crate) fn counting(&self) -> bool {
