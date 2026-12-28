@@ -326,7 +326,7 @@ fn sender(rx: mpsc::Receiver<String>, sock: Option<PathBuf>, spool: Option<PathB
     while let Ok(line) = rx.recv() {
         let (Some(path), Some(d)) = (&sock, &dg) else {
             let mut o = out.lock();
-            let _ = writeln!(o, "{line}");
+            let _ = put_line(&mut o, line);
             continue;
         };
         if d.send_to(line.as_bytes(), path).is_ok() {
@@ -349,16 +349,22 @@ fn sender(rx: mpsc::Receiver<String>, sock: Option<PathBuf>, spool: Option<PathB
         if spool_file.is_none() {
             spool_file = OpenOptions::new().create(true).append(true).open(dir.join(format!("{node}.peer.spool.log"))).ok();
         }
-        match spool_file.as_mut().map(|f| writeln!(f, "{line}")) {
+        let bytes = line.len() as u64 + 1;
+        match spool_file.as_mut().map(|f| put_line(f, line)) {
             Some(Ok(())) => {
                 spooled += 1;
-                spool_bytes += line.len() as u64 + 1;
+                spool_bytes += bytes;
             }
             _ => {
                 dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
+}
+
+fn put_line(w: &mut impl Write, mut line: String) -> std::io::Result<()> {
+    line.push('\n');
+    w.write_all(line.as_bytes())
 }
 
 pub(crate) fn rusage() -> Option<(u64, u64)> {
@@ -424,6 +430,23 @@ mod tests {
         }
         assert!(t.elapsed() < Duration::from_secs(2), "기다리지 않는다");
         assert!(lg.dropped() > 0, "소켓도 spool 도 없으면 버리고 센다");
+    }
+
+    #[test]
+    fn line_and_newline_go_out_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.push(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Writes(Vec::new());
+        put_line(&mut w, "ts=1 msg=a".into()).unwrap();
+        assert_eq!(w.0, vec![b"ts=1 msg=a\n".to_vec()], "쓰는 사이에 프로세스가 끝나도 줄이 갈라지지 않는다");
     }
 
     #[test]
