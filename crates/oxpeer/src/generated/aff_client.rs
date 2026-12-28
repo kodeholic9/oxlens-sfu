@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 78a47ffdcb4bec7c · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 12bb639a06d3e445 · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -188,8 +188,11 @@ pub fn select(s: &St, r: &String, same: bool) -> Option<Step> {
 }
 
 pub fn deselect(s: &St) -> Option<Step> {
-    if !(s.wait == AffWait::NONE && s.r#pub != "NONE") {
+    if !(s.wait == AffWait::NONE && (s.r#pub != "NONE" || s.back != "NONE")) {
         return None;
+    }
+    if s.r#pub == "NONE" {
+        return Some(done(s, St { back: "NONE".to_string(), ..s.clone() }, "AFF.C.NOPUB.deselect_back", vec![], vec![], vec![], vec![]));
     }
     Some(done(s, St { wait: AffWait::DESELECT, want: "NONE".to_string(), back: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.deselect", vec![Tx::Affiliation { pub_select: None, pub_deselect: Some(s.r#pub.clone()) }], vec![], vec![], vec![]))
 }
