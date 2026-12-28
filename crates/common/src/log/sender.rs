@@ -231,7 +231,7 @@ impl Worker {
     fn deliver(&mut self, line: String) {
         if matches!(self.sink, Sink::Stdout) {
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{line}");
+            let _ = put_line(&mut out, &line);
             self.counters.sent.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -335,7 +335,7 @@ impl Worker {
             }
         }
         let ok = match self.spool.as_mut() {
-            Some(f) => writeln!(f, "{line}").is_ok(),
+            Some(f) => put_line(f, line).is_ok(),
             None => false,
         };
         if ok {
@@ -349,9 +349,33 @@ impl Worker {
     }
 }
 
+fn put_line(w: &mut impl Write, line: &str) -> std::io::Result<()> {
+    let mut b = String::with_capacity(line.len() + 1);
+    b.push_str(line);
+    b.push('\n');
+    w.write_all(b.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_and_newline_go_out_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.push(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Writes(Vec::new());
+        put_line(&mut w, "ts=1 msg=a").unwrap();
+        assert_eq!(w.0, vec![b"ts=1 msg=a\n".to_vec()], "a process that ends between writes must not leave a line without its newline");
+    }
 
     #[test]
     fn drain_waits_until_queued_lines_reach_the_spool() {
