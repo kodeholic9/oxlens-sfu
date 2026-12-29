@@ -788,6 +788,68 @@ async fn moving_the_speaking_room_on_one_server_keeps_the_track_and_a_real_revoc
     assert_eq!(until(&mut ev, 3, "진짜 회수는 끝난다", ended).await, "revoked");
 }
 
+async fn left_while_moving(half: bool, how: &str) -> (Vec<String>, Option<String>) {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    enter(&c, "r2").await;
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    let mut spec = voice();
+    if half {
+        spec.duplex = Duplex::Half;
+    }
+    let late = how == "late";
+    let _track = if late {
+        w.hold(Op::PublishTracks);
+        let p = c.clone();
+        tokio::spawn(async move { p.publish("r1", spec).await.map(|_| ()) });
+        pause(200).await;
+        None
+    } else {
+        Some(within(3_000, "발행", c.publish("r1", spec)).await.expect("발행"))
+    };
+    if how == "refused" {
+        w.down.lock().expect("먹통").insert(Op::Affiliation.as_u16());
+    }
+    if how == "after" {
+        within(3_000, "옮기기", c.set_speaking_room("r2")).await.expect("옮기기");
+        within(3_000, "나가기", c.leave("r1")).await.expect("나가기");
+        pause(300).await;
+        let s = c.snapshot().await.expect("지금 값");
+        assert_eq!(s.rooms.iter().map(|r| r.published.len()).sum::<usize>(), 1, "답 뒤에 나가면 새 방에서 산다");
+        return (w.removes(), s.speaking_room);
+    }
+    w.hold(Op::Affiliation);
+    let a = c.clone();
+    let moving = tokio::spawn(async move { a.set_speaking_room("r2").await.is_ok() });
+    pause(100).await;
+    let b = c.clone();
+    let leaving = tokio::spawn(async move { b.leave("r1").await.is_ok() });
+    if late {
+        pause(200).await;
+    } else {
+        assert_eq!(until(&mut ev, 3, "나가는 순간 끝난다", ended).await, "no_speaking_room");
+    }
+    assert_eq!(w.removes(), Vec::<String>::new(), "답 전에는 지우지 않는다");
+    w.free();
+    *w.speaking.lock().expect("발언 방") = Some("r2".into());
+    w.answer_late();
+    assert_eq!(within(3_000, "옮기기", moving).await.expect("일"), how != "refused");
+    assert!(within(3_000, "나가기", leaving).await.expect("일"));
+    pause(300).await;
+    (w.removes(), c.snapshot().await.expect("지금 값").speaking_room)
+}
+
+#[tokio::test]
+async fn leaving_the_old_room_before_the_move_is_answered_removes_what_the_server_moved() {
+    for half in [false, true] {
+        assert_eq!(left_while_moving(half, "before").await, (vec!["r2:T-1".to_string()], Some("r2".to_string())), "연:RULE-AFF-NO-ROOM — 옮겨졌다는 답이 오면 새 방에 남은 발행을 지운다 half={half}");
+        assert_eq!(left_while_moving(half, "late").await, (vec!["r2:T-1".to_string()], Some("r2".to_string())), "올리는 답이 아직이어도 지운다 half={half}");
+        assert_eq!(left_while_moving(half, "after").await, (vec![], Some("r2".to_string())), "답 뒤에 나가면 지울 것이 없다 half={half}");
+        assert_eq!(left_while_moving(half, "refused").await, (vec![], None), "옮기기가 거절되면 방과 함께 정리됐다 half={half}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_speaking_join_with_nowhere_to_go_takes_the_track_down() {
     let (base, w) = hub().await;

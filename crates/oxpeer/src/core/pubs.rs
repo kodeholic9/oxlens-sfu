@@ -441,6 +441,7 @@ impl Core {
     }
 
     pub(super) fn pub_forget_all(&mut self) {
+        self.stranded.clear();
         let ids: Vec<u64> = self.pubs.keys().copied().collect();
         for id in ids {
             self.pub_forget(id, &self.drop_fault());
@@ -653,12 +654,39 @@ impl Core {
         let joined: Vec<&str> = self.rooms.values().filter(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(at.server.as_str())).map(|r| r.id.as_str()).collect();
         let join_of = |room: &str| self.rooms.get(room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string);
         let stayed = joined.contains(&at.room.as_str()) && (at.join.is_none() || at.join == join_of(&at.room));
-        let Some(room) = remove_room(&at, stayed).map(str::to_string) else { return };
+        let Some(room) = remove_room(&at, stayed).map(str::to_string) else {
+            self.strand(track_id, at);
+            return;
+        };
         let Some(join_id) = join_of(&room) else { return };
         let body = PublishTracksReq::Remove { action: PublishTracksReqRemoveAction::Remove, room_id: room, join_id, track_ids: vec![track_id.clone()] };
         if let Ok(v) = serde_json::to_value(&body) {
             self.request(Op::PublishTracks, v, Purpose::Unpublish { track_id, at });
         }
+    }
+
+    fn strand(&mut self, track_id: String, at: PubAt) {
+        if self.aff.wait != ac::AffWait::NONE {
+            self.stranded.push((track_id, at));
+        }
+    }
+
+    fn unpublish_stranded(&mut self, to: &str) {
+        let server = self.rooms.get(to).and_then(|r| r.sfu.clone());
+        for (track_id, at) in std::mem::take(&mut self.stranded) {
+            if server.as_ref() == Some(&at.server) && !self.claimed(&track_id, &at) {
+                self.unpublish_at(track_id, PubAt { room: to.to_string(), join: None, ..at });
+            }
+        }
+    }
+
+    fn claimed(&self, track_id: &str, at: &PubAt) -> bool {
+        self.pubs.values().any(|t| t.track_id.as_deref() == Some(track_id))
+            || self.sig.pending().any(|q| match q {
+                Purpose::Publish { at: sent, .. } => sent.mid == at.mid && sent.server == at.server,
+                Purpose::Unpublish { track_id: x, .. } => x == track_id,
+                _ => false,
+            })
     }
 
     pub(super) fn unpublish_reply(&mut self, track_id: String, at: PubAt, o: &Outcome) {
@@ -880,9 +908,20 @@ impl Core {
     }
 
     pub(super) fn pub_room_gone(&mut self, room: &str, again: bool, cause: &str) {
-        let ids: Vec<u64> = self.pubs.values().filter(|t| t.room == room).map(|t| t.id).collect();
-        for id in ids {
+        let gone: Vec<(u64, Option<(String, PubAt)>)> = self
+            .pubs
+            .values()
+            .filter(|t| t.room == room)
+            .map(|t| {
+                let stood = !again && matches!(t.st.ps, pc::PubSt::REGISTERED | pc::PubSt::SENDING);
+                (t.id, t.track_id.clone().filter(|_| stood).map(|x| (x, standing(t))))
+            })
+            .collect();
+        for (id, stood) in gone {
             self.pub_nowhere(id, |s| Some(pc::room_gone(s, again)), "roomGone", cause);
+            if let Some((track_id, at)) = stood {
+                self.strand(track_id, at);
+            }
         }
     }
 
@@ -896,6 +935,7 @@ impl Core {
     }
 
     fn pub_no_room(&mut self) {
+        self.stranded.clear();
         let ids: Vec<u64> = self.pubs.keys().copied().collect();
         for id in ids {
             self.pub_nowhere(id, |s| Some(pc::no_room(s)), "noRoom", "affiliation");
@@ -1018,14 +1058,9 @@ impl Core {
         }
         for p in list {
             let Some(server) = self.rooms.get(&p.room_id).and_then(|r| r.sfu.clone()) else { continue };
-            let held = self.pubs.values().any(|t| t.track_id.as_ref() == Some(&p.track_id));
-            let asked = self.sig.pending().any(|q| match q {
-                Purpose::Publish { at, .. } => at.mid == p.mid && at.server == server,
-                Purpose::Unpublish { track_id, .. } => *track_id == p.track_id,
-                _ => false,
-            });
-            if !held && !asked {
-                self.unpublish_at(p.track_id, PubAt { server, room: p.room_id, join: None, mid: p.mid });
+            let at = PubAt { server, room: p.room_id, join: None, mid: p.mid };
+            if !self.claimed(&p.track_id, &at) {
+                self.unpublish_at(p.track_id, at);
             }
         }
     }
@@ -1123,6 +1158,7 @@ impl Core {
                         let gone = self.pub_link_gone(id);
                         self.pub_enter(id, "moveIn", |s| Some(pc::move_in(s, gone)), "affiliation");
                     }
+                    self.unpublish_stranded(&to);
                 }
                 ac::SeamFx::pub_no_room => self.pub_no_room(),
             }
