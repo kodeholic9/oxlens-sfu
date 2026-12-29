@@ -1,0 +1,6 @@
+#!/bin/sh
+# author: kodeholic (powered by Claude)
+# 시험의 수치만 바꾸거나 건너뛰게 하거나 단언을 줄이면 까닭과 근거를 꼬리(Test-Change:)로 남긴다. 규격 저장소가 곁에 없으면 지난다.
+check="$(git rev-parse --show-toplevel)/../../context/spec/tools/commit_check.py"
+[ -f "$check" ] || exit 0
+exec python3 -B "$check" --tests "$1"

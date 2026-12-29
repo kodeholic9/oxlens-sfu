@@ -8,9 +8,14 @@ sync="$top/../../context/spec/tools/server_sync.py"
 if [ -f "$sync" ]; then
   python3 "$sync" --check "$top" || { echo "✗ push 막음 — testdata/spec 이 규격 산출과 어긋난다(context/spec 에서 npm run sync:server)"; exit 1; }
 fi
+refs=$(cat)
+check="$top/../../context/spec/tools/commit_check.py"
+# 보고하지 않은 시험 완화(Test-Change:) · 스스로 정한 것(Decided:)이 나가지 않게 한다
+if [ -f "$check" ]; then printf '%s\n' "$refs" | python3 -B "$check" --push || exit 1; fi
 zero=0000000000000000000000000000000000000000
 need=0
 while read lref lsha rref rsha; do
+  [ -n "$lsha" ] || continue
   [ "$lsha" = "$zero" ] && continue
   # ★annotated 태그는 태그 객체 SHA 로 온다 — 가리키는 커밋으로 푼다(20261025 v1.2 태그 push 가 태그 객체를 빌드로 견줘 거절됐다)
   lsha=$(git rev-parse "$lsha^{commit}" 2>/dev/null || echo "$lsha")
@@ -19,7 +24,9 @@ while read lref lsha rref rsha; do
   if [ "$rsha" = "$zero" ]; then range="$lsha^!"; else range="$rsha..$lsha"; fi
   # ★대조 대상은 push 하는 커밋이다(HEAD 가 아니다 — 앞 커밋까지만 올리는 push 도 있다 · 20261023)
   git diff --name-only $range -- crates Cargo.toml Cargo.lock 2>/dev/null | grep -q . && need=1 && want="$want $(git rev-parse --short=12 $lsha)"
-done
+done <<EOF
+$refs
+EOF
 [ "$need" = 0 ] && exit 0
 python3 - "$rec" $want <<'PY'
 import json, sys
