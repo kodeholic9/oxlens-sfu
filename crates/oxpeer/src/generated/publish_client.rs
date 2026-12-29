@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 07c253302b568cd5 · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 340789ac6e4c3318 · 영역 PUB 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -275,7 +275,7 @@ pub struct Step {
 
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::link_pub_lost, "LINK", &["CPubLost"]), (SeamFx::sdp_rebuild, "LINK", &["CRenego"])];
 pub const REACTS: &[(&str, &[&str])] = &[("nego", &["LINK:pub.nego_ok", "LINK:pub.nego_fail"]), ("revoked", &["TRK:pub.revoked"]), ("reregister", &["LINK:pub.reregister_server", "SES:pub.reregister_all"]), ("floor_open", &["FLR:mic.open"]), ("floor_close", &["FLR:mic.close"]), ("resume_check", &["SES:pub.resume_check"]), ("drop_server", &["LINK:pub.drop_server"]), ("link_lost", &["LINK:pub.link_lost"]), ("room_gone", &["ROOM:pub.room_gone", "ROOM:pub.room_left", "ROOM:pub.room_down"]), ("move_out", &["AFF:pub.move_out"]), ("move_in", &["AFF:pub.move_in"]), ("no_room", &["AFF:pub.no_room"])];
-pub const READS: &[(&str, &[&str])] = &[("on.gone", &["LINK.ls"]), ("move_out.here", &["AFF.pub", "AFF.want", "ROOM.sfu"]), ("move_in.gone", &["LINK.ls"])];
+pub const READS: &[(&str, &[&str])] = &[("on.gone", &["LINK.ls"]), ("pub_res.nowhere", &["AFF.pub", "AFF.want", "AFF.back"]), ("reregister.nowhere", &["AFF.pub", "AFF.want", "AFF.back"]), ("move_out.here", &["AFF.pub", "AFF.want", "ROOM.sfu"]), ("move_in.gone", &["LINK.ls"])];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
     match t {}
@@ -325,7 +325,7 @@ pub fn nego(s: &St, ok: bool) -> Option<Step> {
     Some(done(s, St { ps: PubSt::IDLE, nego: false, want: false, ..s.clone() }, "PUB.C.STAGED.nego_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![]))
 }
 
-pub fn pub_res(s: &St, m: &PubResMsg) -> Step {
+pub fn pub_res(s: &St, m: &PubResMsg, nowhere: bool, waiting: bool) -> Step {
     if s.ps == PubSt::IDLE && m.part == Part::res && m.action == Some(PubAction::add) && m.pid == s.req {
         return done(s, s.clone(), "PUB.C.IDLE.pub_ok_late", vec![Tx::PublishTracks { action: PublishTracksAction::remove, duplex: None }], vec![], vec![], vec![]);
     }
@@ -340,6 +340,9 @@ pub fn pub_res(s: &St, m: &PubResMsg) -> Step {
     }
     if m.part == Part::res {
         return done(s, St { ps: PubSt::REGISTERED, ..s.clone() }, "PUB.C.STAGED.pub_ok", vec![], vec![], vec![], vec![]);
+    }
+    if m.code == 3011 && !s.half && nowhere && !waiting {
+        return done(s, St { ps: PubSt::IDLE, ..s.clone() }, "PUB.C.STAGED.pub_fail_wait", vec![], vec![], vec![], vec![]);
     }
     done(s, St { ps: PubSt::IDLE, want: false, ..s.clone() }, "PUB.C.STAGED.pub_fail", vec![], vec![Fx::app_publish_failed], vec![], vec![])
 }
@@ -380,9 +383,12 @@ pub fn revoked(s: &St, m: &RevokedMsg) -> Step {
     done(s, s.clone(), "PUB.C.any.revoked_other", vec![], vec![], vec![], vec![])
 }
 
-pub fn reregister(s: &St) -> Step {
+pub fn reregister(s: &St, nowhere: bool) -> Step {
     if s.mv {
         return done(s, s.clone(), "PUB.C.any.reregister_moving", vec![], vec![], vec![], vec![]);
+    }
+    if s.want && !s.half && nowhere {
+        return done(s, St { ps: PubSt::IDLE, nego: false, ..s.clone() }, "PUB.C.any.reregister_wait", vec![], vec![], vec![], vec![]);
     }
     if s.want {
         return done(s, St { ps: PubSt::STAGED, nego: true, ..s.clone() }, "PUB.C.any.reregister", vec![], vec![], vec![Seam { fx: SeamFx::sdp_rebuild, to: "LINK", at: "sameServer" }], vec![]);
@@ -485,10 +491,10 @@ pub fn move_out(s: &St, here: bool) -> Step {
 }
 
 pub fn move_in(s: &St, gone: bool) -> Step {
-    if s.mv && s.want && gone {
+    if (s.mv || s.ps == PubSt::IDLE) && s.want && gone {
         return done(s, St { mv: false, want: false, ..s.clone() }, "PUB.C.any.move_in_lost", vec![], vec![Fx::app_publish_failed], vec![], vec![]);
     }
-    if s.mv && s.want {
+    if (s.mv || s.ps == PubSt::IDLE) && s.want {
         return done(s, St { mv: false, ps: PubSt::STAGED, nego: true, ..s.clone() }, "PUB.C.any.move_in", vec![], vec![], vec![Seam { fx: SeamFx::sdp_rebuild, to: "LINK", at: "sameServer" }], vec![]);
     }
     if s.mv {
@@ -569,11 +575,11 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
     Ok(match entry {
         "on" => on(s, arg::<bool>(a, 0)?),
         "nego" => nego(s, arg::<bool>(a, 0)?),
-        "pubRes" => Some(pub_res(s, &arg::<PubResMsg>(a, 0)?)),
+        "pubRes" => Some(pub_res(s, &arg::<PubResMsg>(a, 0)?, arg::<bool>(a, 1)?, arg::<bool>(a, 2)?)),
         "attach" => attach(s, arg::<bool>(a, 0)?),
         "off" => Some(off(s)),
         "revoked" => Some(revoked(s, &arg::<RevokedMsg>(a, 0)?)),
-        "reregister" => Some(reregister(s)),
+        "reregister" => Some(reregister(s, arg::<bool>(a, 0)?)),
         "floorOpen" => Some(floor_open(s)),
         "floorClose" => Some(floor_close(s)),
         "resumeCheck" => Some(resume_check(s, arg::<bool>(a, 0)?, arg::<bool>(a, 1)?)),

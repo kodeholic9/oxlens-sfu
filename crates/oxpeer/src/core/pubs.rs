@@ -67,6 +67,10 @@ pub(crate) fn forgets(st: &pc::St, waiting: bool) -> bool {
     st.ps == pc::PubSt::IDLE && !st.want && !waiting
 }
 
+fn awaits_room(st: &pc::St) -> bool {
+    st.ps == pc::PubSt::IDLE && st.want
+}
+
 pub(crate) fn mid_exhausted() -> Error {
     Error::coded(0, MID_EXHAUSTED, Category::Bug, true)
 }
@@ -96,11 +100,18 @@ const SR_EVERY: Duration = Duration::from_secs(1);
 pub(crate) struct TrackIo {
     pub gate: AtomicBool,
     pub muted: AtomicBool,
+    pub half: AtomicBool,
     pub fresh: AtomicBool,
     pub gated: AtomicU64,
     pub sent: AtomicU64,
     pub qa_dropped: AtomicU64,
     pub server: Mutex<String>,
+}
+
+impl TrackIo {
+    fn silent(&self) -> bool {
+        !self.gate.load(Ordering::Acquire) || (self.muted.load(Ordering::Acquire) && !self.half.load(Ordering::Acquire))
+    }
 }
 
 struct Unmute {
@@ -196,7 +207,7 @@ async fn pacer(id: u64, mut rx: mpsc::Receiver<OutFrame>, st: Arc<Mutex<SendTrac
                 let base = *t0.get_or_insert(due);
                 next = Some(due + f.duration);
                 queued = !rx.is_empty();
-                if !io.gate.load(Ordering::Acquire) || io.muted.load(Ordering::Acquire) {
+                if io.silent() {
                     io.gated.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -302,7 +313,7 @@ impl Core {
         self.pub_seq += 1;
         let id = self.pub_seq;
         let picks: Vec<u32> = (0..frames.len()).map(|_| self.pub_ssrc(&server, spec.simulcast)).collect();
-        let io = Arc::new(TrackIo { gate: AtomicBool::new(false), muted: AtomicBool::new(false), fresh: AtomicBool::new(false), gated: AtomicU64::new(0), sent: AtomicU64::new(0), qa_dropped: AtomicU64::new(0), server: Mutex::new(server) });
+        let io = Arc::new(TrackIo { gate: AtomicBool::new(false), muted: AtomicBool::new(false), half: AtomicBool::new(false), fresh: AtomicBool::new(false), gated: AtomicU64::new(0), sent: AtomicU64::new(0), qa_dropped: AtomicU64::new(0), server: Mutex::new(server) });
         let mut ssrcs = Vec::new();
         let mut pacers = Vec::new();
         let mut rtx = None;
@@ -487,6 +498,11 @@ impl Core {
                 pc::Tx::TrackSet { duplex } => self.send_track_set(id, *duplex),
             }
         }
+        if let Some(t) = self.pubs.get(&id)
+            && !t.half
+        {
+            t.io.half.store(false, Ordering::Release);
+        }
         for a in &plan.actions {
             let Some(t) = self.pubs.get(&id) else { break };
             match a {
@@ -497,6 +513,9 @@ impl Core {
                 pbd::PubAction::GateClose => t.io.gate.store(false, Ordering::Release),
                 pbd::PubAction::TransceiverInactive => {}
             }
+        }
+        if let Some(t) = self.pubs.get(&id) {
+            t.io.half.store(t.half, Ordering::Release);
         }
         if half_away {
             self.floor_half_away(id);
@@ -536,7 +555,6 @@ impl Core {
                     self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() });
                 }
                 pbd::PubEvent::DuplexApplied => {
-                    t.io.muted.store(false, Ordering::Release);
                     t.mute.fresh();
                     for w in t.dup_waiters.drain(..) {
                         let _ = w.send(Ok(()));
@@ -695,7 +713,8 @@ impl Core {
             }
             Outcome::Transport | Outcome::Closed => return,
         };
-        self.pub_enter(id, "pubRes", |s| Some(pc::pub_res(s, &m)), if m.part == pc::Part::res { "PUBLISH_TRACKS.res" } else { "PUBLISH_TRACKS.fail" });
+        let (nowhere, waiting) = (self.nowhere(), self.pubs.get(&id).is_some_and(|t| !t.waiters.is_empty()));
+        self.pub_enter(id, "pubRes", |s| Some(pc::pub_res(s, &m, nowhere, waiting)), if m.part == pc::Part::res { "PUBLISH_TRACKS.res" } else { "PUBLISH_TRACKS.fail" });
         if let Some(t) = self.pubs.get_mut(&id) {
             t.undo = None;
         }
@@ -893,10 +912,15 @@ impl Core {
         }
     }
 
+    fn nowhere(&self) -> bool {
+        self.aff.r#pub == "NONE" && self.aff.want == "NONE" && self.aff.back == "NONE"
+    }
+
     pub(super) fn pub_reregister_all(&mut self) {
         let ids: Vec<u64> = self.pubs.keys().copied().collect();
+        let nowhere = self.nowhere();
         for id in ids {
-            self.pub_enter(id, "reregister", |s| Some(pc::reregister(s)), "rebuild");
+            self.pub_enter(id, "reregister", |s| Some(pc::reregister(s, nowhere)), "rebuild");
         }
     }
 
@@ -953,7 +977,8 @@ impl Core {
         let ids: Vec<u64> = self.pubs.values().filter(|t| t.io.server.lock().is_ok_and(|s| *s == server)).map(|t| t.id).collect();
         for id in ids {
             if up {
-                self.pub_enter(id, "reregister", |s| Some(pc::reregister(s)), "rebuild_server");
+                let nowhere = self.nowhere();
+                self.pub_enter(id, "reregister", |s| Some(pc::reregister(s, nowhere)), "rebuild_server");
             } else {
                 let why = self.drop_fault();
                 let Some(t) = self.pubs.get_mut(&id) else { continue };
@@ -1087,7 +1112,7 @@ impl Core {
                 }
                 ac::SeamFx::pub_move_in => {
                     let to = self.aff.r#pub.clone();
-                    let ids: Vec<u64> = self.pubs.values().filter(|t| t.st.mv).map(|t| t.id).collect();
+                    let ids: Vec<u64> = self.pubs.values().filter(|t| t.st.mv || awaits_room(&t.st)).map(|t| t.id).collect();
                     for id in ids {
                         if self.rooms.contains_key(&to)
                             && let Some(t) = self.pubs.get_mut(&id)
@@ -1350,6 +1375,19 @@ mod half_away_test {
 }
 
 #[cfg(test)]
+mod silent_test {
+    use super::*;
+
+    #[test]
+    fn a_mute_holds_only_while_the_track_is_full_duplex() {
+        for (gate, muted, half, silent) in [(true, false, false, false), (true, true, false, true), (true, true, true, false), (true, false, true, false), (false, false, true, true), (false, true, true, true), (false, false, false, true)] {
+            let io = TrackIo { gate: AtomicBool::new(gate), muted: AtomicBool::new(muted), half: AtomicBool::new(half), fresh: AtomicBool::new(false), gated: AtomicU64::new(0), sent: AtomicU64::new(0), qa_dropped: AtomicU64::new(0), server: Mutex::new(String::new()) };
+            assert_eq!(io.silent(), silent, "게이트 {gate} · 음소거 {muted} · 반이중 {half}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod move_out_test {
     #[test]
     fn move_out_takes_tracks_off_other_servers_only() {
@@ -1491,7 +1529,7 @@ mod slot_life_test {
     fn sending() -> pc::St {
         let s = step(&pc::initial(), |s| pc::on(s, false)).s;
         let s = step(&s, |s| pc::nego(s, true)).s;
-        step(&s, |s| Some(pc::pub_res(s, &pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid: s.req }))).s
+        step(&s, |s| Some(pc::pub_res(s, &pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid: s.req }, false, true))).s
     }
 
     #[test]
@@ -1512,7 +1550,7 @@ mod slot_life_test {
         let off = step(&s, |s| Some(pc::off(s)));
         assert!(!removes(&off), "track_id 가 없어 아직 remove 를 못 보낸다");
         assert!(!forgets(&off.s, false), "서버가 곧 그 mid 로 스트림을 만든다 — 자리를 쥐고 있는다");
-        let reply = step(&off.s, |s| Some(pc::pub_res(s, &pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid: s.req })));
+        let reply = step(&off.s, |s| Some(pc::pub_res(s, &pc::PubResMsg { action: Some(pc::PubAction::add), code: 0, part: pc::Part::res, pid: s.req }, false, true)));
         assert_eq!(reply.label, "PUB.C.STAGED.pub_ok_unwanted");
         assert!(removes(&reply), "응답 뒤 remove");
         assert!(forgets(&reply.s, false), "그때 돌려준다");

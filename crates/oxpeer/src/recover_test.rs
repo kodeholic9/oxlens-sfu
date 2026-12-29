@@ -926,6 +926,7 @@ async fn talking() -> (Arc<World>, Client, Events, Arc<crate::LocalTrack>, (Medi
     w.keep.store(true, Ordering::SeqCst);
     let ((c, ev, m, f), _calls) = opened(&base).await;
     enter(&c, "r1").await;
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
     let t = Arc::new(within(3_000, "발행", c.publish("r1", voice())).await.expect("발행"));
     assert!(flows(&c, &t).await, "판정 불가 — 발행하면 프레임이 나간다");
     (w, c, ev, t, (m, f))
@@ -1003,7 +1004,7 @@ async fn mute4_a_refused_mute_still_holds_on_the_device() {
 }
 
 #[tokio::test]
-async fn mute5_a_mute_during_a_switch_to_half_stops_at_once_and_leaves_nothing_behind() {
+async fn mute5_a_mute_during_a_switch_to_half_stops_at_once_and_comes_back_with_the_full_duplex() {
     let (w, c, _ev, t, _k) = talking().await;
     w.hush.store(true, Ordering::SeqCst);
     let t2 = t.clone();
@@ -1015,8 +1016,31 @@ async fn mute5_a_mute_during_a_switch_to_half_stops_at_once_and_leaves_nothing_b
     w.hush.store(false, Ordering::SeqCst);
     w.answer_late();
     assert_eq!(within(1_000, "전환", d).await.expect("일꾼"), Ok(()));
+    assert_eq!(w.mutes(), Vec::<bool>::new(), "반이중에 음소거를 보내지 않는다");
     within(3_000, "다시 전이중", t.set_duplex(Duplex::Full)).await.expect("전이중");
-    assert_eq!((flows(&c, &t).await, w.mutes()), (true, vec![]), "막음이 남지 않는다 · 반이중에 음소거를 보내지 않는다");
+    pause(100).await;
+    assert_eq!((flows(&c, &t).await, w.mutes()), (false, vec![true]), "앱의 음소거가 남아 다시 막고 다시 알린다");
+}
+
+#[tokio::test]
+async fn mute6_a_muted_track_is_still_muted_after_a_round_trip_through_half() {
+    let (w, c, _ev, t, _k) = talking().await;
+    muted_and_answered(&w, &t).await;
+    within(3_000, "반이중", t.set_duplex(Duplex::Half)).await.expect("반이중");
+    within(3_000, "다시 전이중", t.set_duplex(Duplex::Full)).await.expect("전이중");
+    pause(100).await;
+    assert_eq!((flows(&c, &t).await, w.mutes()), (false, vec![true, true]), "음소거해 둔 사람이 회의로 돌아와도 음소거다 · 서버는 전환 뒤 풀림으로 시작하니 다시 알린다");
+    within(3_000, "풀기", t.set_muted(false)).await.expect("풀기");
+    assert_eq!((flows(&c, &t).await, w.mutes()), (true, vec![true, true, false]));
+}
+
+#[tokio::test]
+async fn mute6b_a_round_trip_through_half_without_a_mute_keeps_the_sound() {
+    let (w, c, _ev, t, _k) = talking().await;
+    within(3_000, "반이중", t.set_duplex(Duplex::Half)).await.expect("반이중");
+    within(3_000, "다시 전이중", t.set_duplex(Duplex::Full)).await.expect("전이중");
+    pause(100).await;
+    assert_eq!((flows(&c, &t).await, w.mutes()), (true, vec![]), "대조군");
 }
 
 #[tokio::test]
