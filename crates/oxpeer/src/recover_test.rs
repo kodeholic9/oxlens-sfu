@@ -49,6 +49,9 @@ struct World {
     seats: Mutex<Vec<String>>,
     speaking: Mutex<Option<String>>,
     seqs: Mutex<std::collections::BTreeMap<String, u64>>,
+    down: Mutex<BTreeSet<u16>>,
+    pub_rooms: Mutex<Option<Vec<String>>>,
+    listed_half: AtomicBool,
 }
 
 impl World {
@@ -159,6 +162,9 @@ impl World {
 
     fn answer(&self, op: Op, b: &Value) -> Option<(Kind, Value)> {
         let room = b["room_id"].as_str().unwrap_or("").to_string();
+        if self.down.lock().expect("먹통").contains(&op.as_u16()) {
+            return Some((Kind::Fail, json!({ "code": 5002, "name": "SFU_ERROR", "permanent": false })));
+        }
         Some(match op {
             Op::Bind => match self.binds.lock().expect("답").pop_front() {
                 Some((code, name)) => (Kind::Fail, json!({ "code": code, "name": name, "permanent": false })),
@@ -174,8 +180,8 @@ impl World {
                 }
             },
             Op::Resume => {
-                let snap = |r: &str| (r.to_string(), json!({ "participants": [], "me": me(), "tracks": [], "version": { "epoch": "E1", "seq": 1 } }));
-                (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": if self.keep.load(Ordering::SeqCst) { json!([{ "track_id": "T-1", "mid": self.sent(Op::PublishTracks)[0]["tracks"][0]["mid"], "room_id": "r1", "kind": "audio", "duplex": "full", "codec": "opus", "simulcast": false }]) } else { json!([]) }, "mline_tables": [] }))
+                let snap = |r: &str| (r.to_string(), json!({ "participants": [], "me": me(), "tracks": shown(r), "version": { "epoch": "E1", "seq": 1 } }));
+                (Kind::Ok, json!({ "snapshot": self.rooms().iter().map(|r| snap(r)).collect::<serde_json::Map<String, Value>>(), "publications": if self.keep.load(Ordering::SeqCst) { json!([{ "track_id": "T-1", "mid": self.sent(Op::PublishTracks)[0]["tracks"][0]["mid"], "room_id": "r1", "kind": "audio", "duplex": if self.listed_half.load(Ordering::SeqCst) { "half" } else { "full" }, "codec": "opus", "simulcast": false }]) } else { json!([]) }, "mline_tables": [], "pub_rooms": *self.pub_rooms.lock().expect("발언 방 목록") }))
             }
             Op::RoomJoin if room == "shut" => (Kind::Fail, json!({ "code": 3001, "name": "ROOM_NOT_FOUND", "permanent": true })),
             Op::PublishTracks if self.stuck.load(Ordering::SeqCst) => return None,
@@ -189,7 +195,7 @@ impl World {
                 (Kind::Ok, json!({
                     "room_id": room, "join_id": b["join_id"].as_str().map_or(format!("J-{n}"), str::to_string), "participants": [], "me": me(), "affiliation": { "sub_rooms": self.rooms(), "pub_room": null },
                     "server_config": { "sfu_id": sfu, "pc_mode": "1pc", "ice": { "ip": "127.0.0.1", "port": self.media.get().copied().unwrap_or(DEAD_PORT), "publish_ufrag": "uf", "publish_pwd": "pw", "subscribe_ufrag": "uf", "subscribe_pwd": "pw" }, "dtls": { "fingerprint": "sha-256 00", "setup": "passive" }, "codecs": [], "extmap": [], "max_bitrate_bps": 1_000_000 },
-                    "tracks": [], "version": { "epoch": epoch, "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" }, "mline_table": { "sfu_id": sfu, "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
+                    "tracks": shown(&room), "version": { "epoch": epoch, "seq": 1 }, "media_codecs": { "audio": "opus", "video": "H264" }, "mline_table": { "sfu_id": sfu, "arev": 1, "codecs": { "audio": [], "video": [] }, "mlines": [] }
                 }))
             }
             Op::RoomLeave => {
@@ -293,6 +299,10 @@ fn set_ok(b: &Value) -> Value {
         }
     }
     r
+}
+
+fn shown(room: &str) -> Value {
+    if room == "show" { json!([{ "type": "individual", "room_id": room, "track_id": "V-1", "kind": "video", "user_id": "u2", "codec": "H264" }]) } else { json!([]) }
 }
 
 fn me() -> Value {
@@ -1180,7 +1190,7 @@ async fn ends_a_switch_and_its_track_once_when_the_room_goes() {
         tokio::join!(
             switch_ends_with_its_room(two, "kick", Err("closed:CLOSED".into()), &["no_speaking_room"]),
             switch_ends_with_its_room(two, "kick · new", Err("closed:CLOSED".into()), &["no_speaking_room"]),
-            switch_ends_with_its_room(two, "leave", Ok(()), &[]),
+            switch_ends_with_its_room(two, "leave", Err("closed:CLOSED".into()), &["no_speaking_room"]),
             switch_ends_with_its_room(two, "leave · refused", Err("closed:CLOSED".into()), &["no_speaking_room"]),
             switch_ends_with_its_room(two, "leave · new", Err("closed:CLOSED".into()), &["no_speaking_room"]),
         );
@@ -1319,4 +1329,138 @@ async fn ends_the_old_server_copy_of_a_publish_that_moved_while_waiting() {
         assert_eq!((moved, w.removes(), to), (Some(!refused), vec!["r1:T-1".to_string()], vec![json!("r1"), json!(if refused { "r1" } else { "far" })]), "연:RULE-PUB-REMOVE-FORM 옮기기 거절 {refused}");
         assert_eq!((got, published(&c).await), (Ok("T-2".into()), 1), "SD-ENTRY-PUB-PUB-RES② 새로 올린 발행은 지우지 않는다");
     }
+}
+
+async fn back(w: &World, ev: &mut Events, pub_rooms: &[&str]) {
+    w.down.lock().expect("먹통").clear();
+    w.pub_rooms.lock().expect("발언 방 목록").replace(pub_rooms.iter().map(|r| (*r).to_string()).collect());
+    let n = w.sockets();
+    w.cut();
+    until(ev, 5, "끊김", |e| session(e, SessionState::Resuming)).await;
+    until(ev, 10, "다시 붙는다", |e| session(e, SessionState::Active)).await;
+    pause(300).await;
+    assert_eq!(w.sockets(), n + 1, "판정 불가 — 한 번 다시 붙었다");
+}
+
+fn last_sock(w: &World, op: Op) -> Vec<Value> {
+    w.socks.lock().expect("기록").last().into_iter().flatten().filter(|(o, _)| *o == op.as_u16()).map(|(_, b)| b.clone()).collect()
+}
+
+#[tokio::test]
+async fn setfail_a_lost_speaking_room_change_is_undone_on_the_server_after_a_resume() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    for r in ["r1", "r2", "far"] {
+        enter(&c, r).await;
+    }
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    w.down.lock().expect("먹통").insert(Op::Affiliation.as_u16());
+    let r = within(3_000, "전환", c.set_speaking_room("r2")).await.map_err(named);
+    assert_eq!((r, c.snapshot().await.expect("지금 값").speaking_room.as_deref()), (Err("transport:SFU_ERROR".into()), Some("r1")), "SDK:RULE-API-SET-FAIL 앱에 실패 · 이전 방");
+    back(&w, &mut ev, &["r2", "far"]).await;
+    let sent: BTreeSet<(Option<String>, Option<String>)> = last_sock(&w, Op::Affiliation).iter().map(|b| (b["pub_select"].as_str().map(str::to_string), b["pub_deselect"].as_str().map(str::to_string))).collect();
+    assert_eq!(sent, [(Some("r1".to_string()), None), (None, Some("far".to_string()))].into(), "AFF.C.PUB.resume_again · AFF.C.any.resume_stray");
+    assert_eq!(c.snapshot().await.expect("지금 값").speaking_room.as_deref(), Some("r1"), "RULE-SES-RESUME-APP-VALUE");
+}
+
+#[tokio::test]
+async fn setfail_a_lost_switch_to_half_is_undone_on_the_server_after_a_resume() {
+    let (w, c, mut ev, t, _k) = talking().await;
+    w.down.lock().expect("먹통").insert(Op::TrackSet.as_u16());
+    assert_eq!(within(3_000, "전환", t.set_duplex(Duplex::Half)).await.map_err(named), Err("transport:SFU_ERROR".into()), "SDK:RULE-API-SET-FAIL");
+    w.listed_half.store(true, Ordering::SeqCst);
+    back(&w, &mut ev, &[]).await;
+    let sent: Vec<Value> = last_sock(&w, Op::TrackSet).iter().filter(|b| !b["duplex"].is_null()).map(|b| b["duplex"].clone()).collect();
+    assert_eq!(sent, vec![json!("full")], "PUB.C.any.resume_set_again");
+    assert!(flows(&c, &t).await, "단말은 전이중 그대로다");
+}
+
+#[tokio::test]
+async fn setfail_leaving_ends_at_once_and_the_failure_is_not_told() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "r1").await;
+    w.hold(Op::RoomLeave);
+    within(500, "DEV-ROOM-LEAVE-AT-ONCE", c.leave("r1")).await.expect("퇴장");
+    assert_eq!(c.snapshot().await.expect("지금 값").rooms.len(), 0, "방 핸들이 없다");
+    w.down.lock().expect("먹통").insert(Op::RoomLeave.as_u16());
+    w.free();
+    w.answer_late();
+    let mut errs = 0;
+    let end = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(e)) = tokio::time::timeout_at(end, ev.next()).await {
+        errs += usize::from(matches!(e, Event::Error { .. }));
+    }
+    assert_eq!((errs, w.sent(Op::RoomLeave).len()), (0, 1), "RULE-ROOM-ON-LEAVE-FAIL");
+    back(&w, &mut ev, &["r1"]).await;
+    assert_eq!((last_sock(&w, Op::RoomLeave).len(), last_sock(&w, Op::Affiliation).len()), (1, 0), "ROOM.C.NONE.resume_orphan");
+}
+
+#[tokio::test]
+async fn setfail_a_lost_layer_goes_back_to_what_it_was() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "show").await;
+    let layer = |paused, priority| crate::Layer { paused, priority, ..Default::default() };
+    within(3_000, "우선순위", c.set_layer("V-1", layer(None, Some(9)))).await.expect("받음");
+    w.down.lock().expect("먹통").insert(Op::SubscribeLayer.as_u16());
+    assert_eq!(within(3_000, "멈춤", c.set_layer("V-1", layer(Some(true), None))).await.map_err(named), Err("transport:SFU_ERROR".into()), "SDK:RULE-API-SET-FAIL");
+    back(&w, &mut ev, &[]).await;
+    let sent: Vec<(Value, Value)> = last_sock(&w, Op::SubscribeLayer).iter().map(|b| (b["targets"][0]["paused"].clone(), b["targets"][0]["priority"].clone())).collect();
+    assert_eq!(sent, vec![(json!(false), json!(9))], "RULE-TRN-REQ-ABANDON SUBSCRIBE_LAYER");
+}
+
+#[tokio::test]
+async fn setfail_two_lost_layers_go_back_to_the_first_value() {
+    let (base, w) = hub().await;
+    let ((c, mut ev, _m, _f), _calls) = opened(&base).await;
+    enter(&c, "show").await;
+    let ask = |priority| {
+        let c = c.clone();
+        tokio::spawn(async move { c.set_layer("V-1", crate::Layer { priority: Some(priority), ..Default::default() }).await.map_err(named) })
+    };
+    within(3_000, "우선순위", ask(9)).await.expect("일꾼").expect("받음");
+    w.hold(Op::SubscribeLayer);
+    let a = ask(10);
+    pause(100).await;
+    let b = ask(11);
+    pause(100).await;
+    assert_eq!(w.unanswered.lock().expect("안 한 답").len(), 1, "판정 불가 — 뒤의 것은 앞의 답 뒤에 나간다");
+    w.down.lock().expect("먹통").insert(Op::SubscribeLayer.as_u16());
+    w.free();
+    w.answer_late();
+    let lost = Err("transport:SFU_ERROR".to_string());
+    assert_eq!((within(3_000, "앞", a).await.expect("일꾼"), within(3_000, "뒤", b).await.expect("일꾼")), (lost.clone(), lost));
+    back(&w, &mut ev, &[]).await;
+    let sent: Vec<Value> = last_sock(&w, Op::SubscribeLayer).iter().map(|b| b["targets"][0]["priority"].clone()).collect();
+    assert_eq!(sent, vec![json!(9)]);
+}
+
+async fn half_in_r1() -> (Arc<World>, Client, Events, Arc<crate::LocalTrack>, (Media, Frames)) {
+    let (w, c, ev, t, k) = talking().await;
+    enter(&c, "r2").await;
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    within(3_000, "전환", t.set_duplex(Duplex::Half)).await.expect("무전으로");
+    (w, c, ev, t, k)
+}
+
+#[tokio::test]
+async fn setfail_losing_the_speaking_room_ends_a_half_track_too() {
+    for how in ["kick", "leave"] {
+        let (w, c, mut ev, _t, _k) = half_in_r1().await;
+        if how == "kick" { w.kick("r1") } else { within(3_000, "퇴장", c.leave("r1")).await.expect("퇴장") }
+        assert_eq!(until(&mut ev, 3, "연:RULE-AFF-NO-ROOM 무전도 끝난다", ended).await, "no_speaking_room", "{how}");
+        assert_eq!(published(&c).await, 0, "PUB.C.any.room_gone {how}");
+    }
+}
+
+#[tokio::test]
+async fn setfail_a_half_track_moved_to_another_room_outlives_the_old_one() {
+    let (w, c, mut ev, _t, _k) = half_in_r1().await;
+    within(3_000, "발언 방", c.set_speaking_room("r2")).await.expect("발언 방");
+    w.kick("r1");
+    pause(300).await;
+    assert_eq!(published(&c).await, 1, "RULE-AFF-SWITCH-TRACKS 옮겨 간 발행은 옛 방과 상관없다");
+    w.kick("r2");
+    assert_eq!(until(&mut ev, 3, "옮긴 방을 잃으면 끝난다", ended).await, "no_speaking_room");
 }

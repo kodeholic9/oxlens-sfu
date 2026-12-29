@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 07c253302b568cd5 · 영역 AFF 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -149,7 +149,7 @@ pub struct Step {
 }
 
 pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_pub_away, "FLR", &["CAway"]), (SeamFx::floor_pub_select, "FLR", &["CPubSel"]), (SeamFx::pub_move_in, "PUB", &["CMoveIn"]), (SeamFx::pub_move_out, "PUB", &["CMoveOut"]), (SeamFx::pub_no_room, "PUB", &["CNoRoom"])];
-pub const REACTS: &[(&str, &[&str])] = &[("implicit", &["ROOM:aff.implicit"]), ("left", &["ROOM:aff.leave"]), ("down", &["ROOM:aff.down"]), ("join_failed", &["ROOM:aff.join_failed"])];
+pub const REACTS: &[(&str, &[&str])] = &[("implicit", &["ROOM:aff.implicit"]), ("left", &["ROOM:aff.leave"]), ("down", &["ROOM:aff.down"]), ("join_failed", &["ROOM:aff.join_failed"]), ("resume_check", &["SES:aff.resume_check"])];
 pub const READS: &[(&str, &[&str])] = &[("res.p_in", &["ROOM.rs"]), ("implicit.p_in", &["ROOM.rs"])];
 
 pub fn timer_ms(t: TimerName) -> Option<i64> {
@@ -197,7 +197,13 @@ pub fn deselect(s: &St) -> Option<Step> {
     Some(done(s, St { wait: AffWait::DESELECT, want: "NONE".to_string(), back: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.deselect", vec![Tx::Affiliation { pub_select: None, pub_deselect: Some(s.r#pub.clone()) }], vec![], vec![], vec![]))
 }
 
-pub fn res(s: &St, ok: bool, p: &String, on_pub: bool, on_want: bool, p_in: bool) -> Step {
+pub fn res(s: &St, ok: bool, p: &String, on_pub: bool, on_want: bool, p_in: bool, stray: bool) -> Step {
+    if stray {
+        return done(s, s.clone(), "AFF.C.any.res_stray", vec![], vec![], vec![], vec![]);
+    }
+    if ok && s.wait == AffWait::DESELECT && *p != "NONE" && *p != s.r#pub && p_in {
+        return done(s, s.clone(), "AFF.C.PUB.deselect_again", vec![Tx::Affiliation { pub_select: None, pub_deselect: Some(p.clone()) }], vec![], vec![], vec![]);
+    }
     if !ok && s.wait == AffWait::SELECT && s.from != "NONE" {
         return done(s, St { want: s.from.clone(), from: "NONE".to_string(), ..s.clone() }, "AFF.C.PUB.switch_back", vec![Tx::Affiliation { pub_select: Some(s.from.clone()), pub_deselect: None }], vec![Fx::app_aff_failed], vec![], vec![]);
     }
@@ -272,8 +278,11 @@ pub fn implicit(s: &St, r: &String, sel: bool, p: &String, on_pub: bool, p_in: b
     if *p != "NONE" && !p_in {
         return done(s, s.clone(), "AFF.C.any.implicit_gone", vec![], vec![], vec![], vec![]);
     }
+    if *p != "NONE" && s.r#pub != *p && !on_pub {
+        return done(s, s.clone(), "AFF.C.any.implicit_stray", vec![Tx::Affiliation { pub_select: None, pub_deselect: Some(p.clone()) }], vec![], vec![], vec![]);
+    }
     if *p != "NONE" && s.r#pub != *p {
-        return done(s, St { r#pub: p.clone(), ..s.clone() }, "AFF.C.any.implicit_pub", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }, Seam { fx: SeamFx::floor_pub_select, to: "FLR", at: "room" }], vec![]);
+        return done(s, St { wait: AffWait::SELECT, want: s.r#pub.clone(), ..s.clone() }, "AFF.C.PUB.implicit_again", vec![Tx::Affiliation { pub_select: Some(s.r#pub.clone()), pub_deselect: None }], vec![], vec![], vec![]);
     }
     if *p == "NONE" && on_pub && s.r#pub != "NONE" {
         return done(s, St { r#pub: "NONE".to_string(), ..s.clone() }, "AFF.C.any.implicit_away", vec![], vec![Fx::app_affiliation], vec![Seam { fx: SeamFx::floor_pub_away, to: "FLR", at: "room" }], vec![]);
@@ -323,6 +332,16 @@ pub fn join_failed(s: &St, r: &String) -> Step {
     done(s, s.clone(), "AFF.C.any.join_failed_other", vec![], vec![], vec![], vec![])
 }
 
+pub fn resume_check(s: &St, p: &String, on_pub: bool) -> Step {
+    if !on_pub && *p != "NONE" && (*p != s.want || s.wait == AffWait::DESELECT) && *p != s.back {
+        return done(s, s.clone(), "AFF.C.any.resume_stray", vec![Tx::Affiliation { pub_select: None, pub_deselect: Some(p.clone()) }], vec![], vec![], vec![]);
+    }
+    if on_pub && *p != s.r#pub && s.wait == AffWait::NONE {
+        return done(s, St { wait: AffWait::SELECT, want: s.r#pub.clone(), ..s.clone() }, "AFF.C.PUB.resume_again", vec![Tx::Affiliation { pub_select: Some(s.r#pub.clone()), pub_deselect: None }], vec![], vec![], vec![]);
+    }
+    done(s, s.clone(), "AFF.C.any.resume_same", vec![], vec![], vec![], vec![])
+}
+
 #[cfg(feature = "serde")]
 pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<Step>, String> {
     fn arg<T: serde::de::DeserializeOwned>(a: &[serde_json::Value], i: usize) -> Result<T, String> {
@@ -331,12 +350,13 @@ pub fn call_json(entry: &str, s: &St, a: &[serde_json::Value]) -> Result<Option<
     Ok(match entry {
         "select" => select(s, &arg::<String>(a, 0)?, arg::<bool>(a, 1)?),
         "deselect" => deselect(s),
-        "res" => Some(res(s, arg::<bool>(a, 0)?, &arg::<String>(a, 1)?, arg::<bool>(a, 2)?, arg::<bool>(a, 3)?, arg::<bool>(a, 4)?)),
+        "res" => Some(res(s, arg::<bool>(a, 0)?, &arg::<String>(a, 1)?, arg::<bool>(a, 2)?, arg::<bool>(a, 3)?, arg::<bool>(a, 4)?, arg::<bool>(a, 5)?)),
         "joinSelect" => join_select(s, &arg::<String>(a, 0)?),
         "implicit" => Some(implicit(s, &arg::<String>(a, 0)?, arg::<bool>(a, 1)?, &arg::<String>(a, 2)?, arg::<bool>(a, 3)?, arg::<bool>(a, 4)?)),
         "left" => Some(left(s, &arg::<String>(a, 0)?)),
         "down" => Some(down(s, &arg::<String>(a, 0)?)),
         "joinFailed" => Some(join_failed(s, &arg::<String>(a, 0)?)),
+        "resumeCheck" => Some(resume_check(s, &arg::<String>(a, 0)?, arg::<bool>(a, 1)?)),
         _ => return Err(format!("모르는 입구 {entry}")),
     })
 }

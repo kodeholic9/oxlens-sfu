@@ -493,17 +493,7 @@ pub fn drop_stream(peer: &Peer, st: &Arc<PubStream>) {
 
 fn unpublish(c: &Ctx, room_id: &str, join_id: &str, ids: &[String]) -> Result<Value, Failure> {
     let s = sfu()?;
-    let peer = match joined_as(c, room_id, join_id) {
-        Ok((p, _)) => p,
-        Err(f) if f.code == Code::NotInRoom.num() || f.code == Code::RoomNotFound.num() => {
-            let away = s.pubs.get(&c.user).is_some_and(|ctx| !ids.is_empty() && ids.iter().all(|id| ctx.find(id).is_some_and(|st| st.room.load().is_empty())));
-            match own(c) {
-                Some(p) if away => p,
-                _ => return Err(f),
-            }
-        }
-        Err(f) => return Err(f),
-    };
+    let (peer, _room) = joined_as(c, room_id, join_id)?;
     let ctx = s.pubs.get(&c.user).ok_or_else(|| Code::TrackNotFound.failure())?;
     let mut list = Vec::new();
     for id in ids {
@@ -686,9 +676,8 @@ pub fn track_set(c: &Ctx, body: &Value) -> Result<Value, Failure> {
 }
 
 pub fn named_track_room(peer: &Peer, st: &PubStream, room_id: &str) -> Result<(), Failure> {
-    let at = st.room.load();
     let flows = st.is_half() && crate::aff::pub_room(peer).as_deref() == Some(room_id);
-    if at.is_empty() || at.as_str() == room_id || flows { Ok(()) } else { Err(Code::NotInRoom.failure()) }
+    if st.homed(room_id) || flows { Ok(()) } else { Err(Code::NotInRoom.failure()) }
 }
 
 pub fn duplex_refusal(peer: &Peer, room: &Room, st: &PubStream, d: Duplex) -> Result<bool, Failure> {
@@ -710,7 +699,7 @@ pub fn duplex_refusal(peer: &Peer, room: &Room, st: &PubStream, d: Duplex) -> Re
 fn apply_duplex(c: &Ctx, room: &Arc<Room>, st: &Arc<PubStream>, d: Duplex) {
     if d == Duplex::Full {
         half_away_floor(&c.user, &room.id);
-        st.room.store(Arc::new(room.id.clone()));
+        st.place(Some(&room.id));
     }
     st.set_duplex(d);
     st.muted.store(false, Ordering::Release);
@@ -771,7 +760,7 @@ pub fn move_pub(peer: &Peer, to: Option<&Arc<Room>>, token: Option<Permission>) 
         if listed && !was.is_empty() {
             moved_from.push(crate::trk::entry(st));
         }
-        st.room.store(Arc::new(to.map(|r| r.id.clone()).unwrap_or_default()));
+        st.place(to.map(|r| r.id.as_str()));
         if listed && to.is_some() {
             moved_to.push(crate::trk::entry(st));
         }

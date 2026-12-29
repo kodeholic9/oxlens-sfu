@@ -504,6 +504,10 @@ impl Core {
             sc::SeamFx::media_repair => servers.iter().for_each(|s| self.link_repair(s)),
             sc::SeamFx::rooms_rejoin => self.rejoin_all(rooms),
             sc::SeamFx::rooms_snapshot => self.resume_snapshots(),
+            sc::SeamFx::aff_resume_check => {
+                let body = self.resume_body.clone().unwrap_or(Value::Null);
+                self.aff_resume_check(&body);
+            }
             sc::SeamFx::pub_reregister_all => self.pub_reregister_all(),
             sc::SeamFx::pub_resume_check => {
                 let body = self.resume_body.clone().unwrap_or(Value::Null);

@@ -97,7 +97,6 @@ pub(crate) struct PubAt {
     pub(crate) room: String,
     pub(crate) join: Option<String>,
     pub(crate) mid: String,
-    pub(crate) half: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +113,7 @@ pub(crate) enum Purpose {
     Unpublish { track_id: String, at: PubAt },
     TrackSet { track: u64 },
     Mute { track: u64, seq: u64 },
-    Affiliation { server: Option<String> },
+    Affiliation { server: Option<String>, stray: bool },
     Message { id: u64 },
 }
 

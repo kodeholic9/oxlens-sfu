@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/ses/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 07c253302b568cd5 · 영역 SES 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -132,6 +132,7 @@ impl Fx {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SeamFx {
+    #[cfg_attr(feature = "serde", serde(rename = "aff.resume_check"))] aff_resume_check,
     #[cfg_attr(feature = "serde", serde(rename = "floor.down_all"))] floor_down_all,
     #[cfg_attr(feature = "serde", serde(rename = "media.close_all"))] media_close_all,
     #[cfg_attr(feature = "serde", serde(rename = "media.repair"))] media_repair,
@@ -143,12 +144,12 @@ pub enum SeamFx {
     #[cfg_attr(feature = "serde", serde(rename = "rooms.snapshot"))] rooms_snapshot,
 }
 impl SeamFx {
-    pub const ALL: &'static [SeamFx] = &[SeamFx::floor_down_all, SeamFx::media_close_all, SeamFx::media_repair, SeamFx::pub_reregister_all, SeamFx::pub_resume_check, SeamFx::rooms_close_all, SeamFx::rooms_down_all, SeamFx::rooms_rejoin, SeamFx::rooms_snapshot];
+    pub const ALL: &'static [SeamFx] = &[SeamFx::aff_resume_check, SeamFx::floor_down_all, SeamFx::media_close_all, SeamFx::media_repair, SeamFx::pub_reregister_all, SeamFx::pub_resume_check, SeamFx::rooms_close_all, SeamFx::rooms_down_all, SeamFx::rooms_rejoin, SeamFx::rooms_snapshot];
     pub fn as_str(self) -> &'static str {
-        match self { SeamFx::floor_down_all => "floor.down_all", SeamFx::media_close_all => "media.close_all", SeamFx::media_repair => "media.repair", SeamFx::pub_reregister_all => "pub.reregister_all", SeamFx::pub_resume_check => "pub.resume_check", SeamFx::rooms_close_all => "rooms.close_all", SeamFx::rooms_down_all => "rooms.down_all", SeamFx::rooms_rejoin => "rooms.rejoin", SeamFx::rooms_snapshot => "rooms.snapshot", }
+        match self { SeamFx::aff_resume_check => "aff.resume_check", SeamFx::floor_down_all => "floor.down_all", SeamFx::media_close_all => "media.close_all", SeamFx::media_repair => "media.repair", SeamFx::pub_reregister_all => "pub.reregister_all", SeamFx::pub_resume_check => "pub.resume_check", SeamFx::rooms_close_all => "rooms.close_all", SeamFx::rooms_down_all => "rooms.down_all", SeamFx::rooms_rejoin => "rooms.rejoin", SeamFx::rooms_snapshot => "rooms.snapshot", }
     }
     pub fn parse(s: &str) -> Option<SeamFx> {
-        match s { "floor.down_all" => Some(SeamFx::floor_down_all), "media.close_all" => Some(SeamFx::media_close_all), "media.repair" => Some(SeamFx::media_repair), "pub.reregister_all" => Some(SeamFx::pub_reregister_all), "pub.resume_check" => Some(SeamFx::pub_resume_check), "rooms.close_all" => Some(SeamFx::rooms_close_all), "rooms.down_all" => Some(SeamFx::rooms_down_all), "rooms.rejoin" => Some(SeamFx::rooms_rejoin), "rooms.snapshot" => Some(SeamFx::rooms_snapshot), _ => None }
+        match s { "aff.resume_check" => Some(SeamFx::aff_resume_check), "floor.down_all" => Some(SeamFx::floor_down_all), "media.close_all" => Some(SeamFx::media_close_all), "media.repair" => Some(SeamFx::media_repair), "pub.reregister_all" => Some(SeamFx::pub_reregister_all), "pub.resume_check" => Some(SeamFx::pub_resume_check), "rooms.close_all" => Some(SeamFx::rooms_close_all), "rooms.down_all" => Some(SeamFx::rooms_down_all), "rooms.rejoin" => Some(SeamFx::rooms_rejoin), "rooms.snapshot" => Some(SeamFx::rooms_snapshot), _ => None }
     }
 }
 
@@ -273,7 +274,7 @@ pub struct Step {
     pub start: Vec<TimerName>,
 }
 
-pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::floor_down_all, "FLR", &["CDown"]), (SeamFx::media_close_all, "LINK", &["CCloseAll"]), (SeamFx::media_repair, "LINK", &["CRepair"]), (SeamFx::pub_reregister_all, "PUB", &["CReregister"]), (SeamFx::pub_resume_check, "PUB", &["CResumeCheck"]), (SeamFx::rooms_close_all, "ROOM", &["CCloseAll"]), (SeamFx::rooms_down_all, "ROOM", &["CDownAll"]), (SeamFx::rooms_rejoin, "ROOM", &["CRejoin"]), (SeamFx::rooms_snapshot, "ROOM", &["CResumeSnap"])];
+pub const SEAMS: &[(SeamFx, &str, &[&str])] = &[(SeamFx::aff_resume_check, "AFF", &["CResumeCheck"]), (SeamFx::floor_down_all, "FLR", &["CDown"]), (SeamFx::media_close_all, "LINK", &["CCloseAll"]), (SeamFx::media_repair, "LINK", &["CRepair"]), (SeamFx::pub_reregister_all, "PUB", &["CReregister"]), (SeamFx::pub_resume_check, "PUB", &["CResumeCheck"]), (SeamFx::rooms_close_all, "ROOM", &["CCloseAll"]), (SeamFx::rooms_down_all, "ROOM", &["CDownAll"]), (SeamFx::rooms_rejoin, "ROOM", &["CRejoin"]), (SeamFx::rooms_snapshot, "ROOM", &["CResumeSnap"])];
 pub const REACTS: &[(&str, &[&str])] = &[];
 pub const READS: &[(&str, &[&str])] = &[];
 
@@ -412,7 +413,7 @@ pub fn resume_res(s: &St, m: &ResumeResMsg) -> Option<Step> {
         return None;
     }
     if m.part == Part::res {
-        return Some(done(s, St { cs: Conn::ACTIVE, wait: Wait::NONE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_ok", vec![], vec![Fx::app_resumed], vec![Seam { fx: SeamFx::rooms_snapshot, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_resume_check, to: "PUB", at: "all" }, Seam { fx: SeamFx::media_repair, to: "LINK", at: "all" }], vec![]));
+        return Some(done(s, St { cs: Conn::ACTIVE, wait: Wait::NONE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_ok", vec![], vec![Fx::app_resumed], vec![Seam { fx: SeamFx::rooms_snapshot, to: "ROOM", at: "all" }, Seam { fx: SeamFx::aff_resume_check, to: "AFF", at: "all" }, Seam { fx: SeamFx::pub_resume_check, to: "PUB", at: "all" }, Seam { fx: SeamFx::media_repair, to: "LINK", at: "all" }], vec![]));
     }
     Some(done(s, St { wait: Wait::NONE, cs: Conn::ACTIVE, late: false, ..s.clone() }, "SES.C.RESUMING.resume_2008", vec![], vec![Fx::app_rebuilt], vec![Seam { fx: SeamFx::floor_down_all, to: "FLR", at: "all" }, Seam { fx: SeamFx::rooms_down_all, to: "ROOM", at: "all" }, Seam { fx: SeamFx::media_close_all, to: "LINK", at: "all" }, Seam { fx: SeamFx::rooms_rejoin, to: "ROOM", at: "all" }, Seam { fx: SeamFx::pub_reregister_all, to: "PUB", at: "all" }], vec![]))
 }

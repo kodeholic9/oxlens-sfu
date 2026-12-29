@@ -1097,6 +1097,8 @@ pub struct ResumeRes {
     pub snapshot: BTreeMap<String, RoomSnapshot>,
     pub publications: Vec<Publication>,
     pub mline_tables: Vec<MlineTable>,
+    #[serde(default)]
+    pub pub_rooms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

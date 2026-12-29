@@ -746,6 +746,8 @@ struct ResumePart {
     publications: Vec<Publication>,
     #[serde(default)]
     mline_table: Option<MlineTable>,
+    #[serde(default)]
+    pub_room: Option<String>,
 }
 
 async fn resume(ctx: &Arc<Ctx>, s: &Arc<Session>) -> Result<serde_json::Value, Failure> {
@@ -760,7 +762,7 @@ async fn resume(ctx: &Arc<Ctx>, s: &Arc<Session>) -> Result<serde_json::Value, F
         .lock()
         .map(|st| st.servers.iter().filter(|(_, r)| !r.is_empty()).map(|(n, _)| n.clone()).collect())
         .unwrap_or_default();
-    let mut out = ResumeRes { snapshot: BTreeMap::new(), publications: Vec::new(), mline_tables: Vec::new() };
+    let mut out = ResumeRes { snapshot: BTreeMap::new(), publications: Vec::new(), mline_tables: Vec::new(), pub_rooms: Vec::new() };
     for n in nodes {
         let env = ctx.envelope(s, CallKind::Resume);
         match ctx.bus.call(&n, &env).await {
@@ -773,6 +775,7 @@ async fn resume(ctx: &Arc<Ctx>, s: &Arc<Session>) -> Result<serde_json::Value, F
                 if let Some(t) = p.mline_table {
                     out.mline_tables.push(t);
                 }
+                out.pub_rooms.extend(p.pub_room);
             }
             _ => return Err(Code::SfuError.failure()),
         }

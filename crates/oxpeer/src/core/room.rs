@@ -57,8 +57,9 @@ pub(crate) struct Room {
     forced_cause: String,
     pub(crate) closed: bool,
     layers: BTreeMap<String, SubscribeLayerReqTargets>,
-    layer_next: Option<oneshot::Sender<Result<(), Error>>>,
-    layer_waiters: BTreeMap<u64, oneshot::Sender<Result<(), Error>>>,
+    layer_next: Option<LayerAsk>,
+    layer_waiters: BTreeMap<u64, LayerAsk>,
+    layer_doubt: bool,
     layer_seq: u64,
     pub(crate) ptt_rx: Option<(bool, crate::api::FloorCause)>,
     pub(crate) last_deny: Option<crate::api::FloorCause>,
@@ -66,7 +67,39 @@ pub(crate) struct Room {
     pub(crate) queue_position: Option<u8>,
 }
 
+struct LayerAsk {
+    was: SubscribeLayerReqTargets,
+    wrote: SubscribeLayerReqTargets,
+    given: Layer,
+    tx: oneshot::Sender<Result<(), Error>>,
+}
+
+fn layer_undo(now: &mut SubscribeLayerReqTargets, a: &LayerAsk) {
+    if a.given.spatial.is_some() && now.spatial == a.wrote.spatial {
+        now.spatial = a.was.spatial;
+    }
+    if a.given.temporal.is_some() && now.temporal == a.wrote.temporal {
+        now.temporal = a.was.temporal;
+    }
+    if a.given.paused.is_some() && now.paused == a.wrote.paused {
+        now.paused = a.was.paused;
+    }
+    if a.given.priority.is_some() && now.priority == a.wrote.priority {
+        now.priority = a.was.priority;
+    }
+}
+
 impl Room {
+    fn layer_failed(&mut self, a: &LayerAsk) {
+        self.layer_doubt = true;
+        if let Some(now) = self.layers.get_mut(&a.wrote.track_id) {
+            layer_undo(now, a);
+        }
+        for b in self.layer_waiters.values_mut().chain(self.layer_next.as_mut()).filter(|b| b.wrote.track_id == a.wrote.track_id) {
+            layer_undo(&mut b.was, a);
+        }
+    }
+
     fn join_select(&self) -> bool {
         self.select && !self.rebuilding
     }
@@ -110,6 +143,7 @@ impl Room {
             queue_position: None,
             layer_next: None,
             layer_waiters: BTreeMap::new(),
+            layer_doubt: false,
             layer_seq: 0,
         }
     }
@@ -128,6 +162,8 @@ pub(crate) fn pc_mode_fault(res: crate::generated::ws_wire::PcMode) -> Option<Er
     (res != crate::generated::ws_wire::PcMode::V1pc).then(|| Error::sdk("PC_MODE", Category::Negotiation))
 }
 
+const LAYER_PRIORITY: u8 = 128;
+const REQ_EXPIRED: &str = "REQ_EXPIRED";
 const NO_RETRY: &[u16] = &[3001, 4001, 4004, 4005];
 
 impl Core {
@@ -237,8 +273,9 @@ impl Core {
                     let rid = id.to_string();
                     self.sig.forget(|p| matches!(p, Purpose::RoomJoin { room, .. } | Purpose::RoomLeave { room, .. } | Purpose::Ready { room, .. } | Purpose::Layer { room, .. } if *room == rid));
                     if let Some(r) = self.rooms.get_mut(id) {
-                        for (_, tx) in std::mem::take(&mut r.layer_waiters) {
-                            let _ = tx.send(Err(Error::closed("ABANDONED")));
+                        for (_, a) in std::mem::take(&mut r.layer_waiters).into_iter().rev() {
+                            r.layer_failed(&a);
+                            let _ = a.tx.send(Err(Error::closed("ABANDONED")));
                         }
                     }
                 }
@@ -437,19 +474,12 @@ impl Core {
         }
         let ok = match o {
             Outcome::Ok(_) => true,
-            Outcome::Fail(b) => {
-                let f = Error::from_failure(&b);
-                if f.code != 3001 && f.code != 3002 {
-                    self.emit(Event::Error { room: Some(id.to_string()), error: f });
-                }
-                false
-            }
             Outcome::Expired => {
                 let s = rc::req_expired(&r.st);
                 self.room_step(id, "reqExpired", s, "ROOM_LEAVE.expired");
                 return;
             }
-            Outcome::Transport | Outcome::Closed => false,
+            Outcome::Fail(_) | Outcome::Transport | Outcome::Closed => false,
         };
         let s = rc::leave_res(&self.rooms[id].st, &rc::LeaveResMsg { part: if ok { rc::Part::res } else { rc::Part::fail } });
         self.room_step(id, "leaveRes", Some(s), if ok { "ROOM_LEAVE.res" } else { "ROOM_LEAVE.fail" });
@@ -549,6 +579,9 @@ impl Core {
         }
         if let Some(r) = self.rooms.get_mut(id) {
             r.carried = None;
+        }
+        if self.rooms.get(id).is_some_and(|r| r.layer_doubt && r.st.rs == rc::RoomSt::JOINED) {
+            self.sub_enter(id, "layer", |s| Some(uc::layer(s)), "RESUME");
         }
     }
 
@@ -695,9 +728,9 @@ impl Core {
                 let r = id.to_string();
                 self.aff_enter("joinFailed", |s| Some(crate::generated::aff_client::join_failed(s, &r)), label);
             }
-            rc::SeamFx::pub_room_down => self.pub_room_gone(id, false, true),
-            rc::SeamFx::pub_room_gone => self.pub_room_gone(id, false, false),
-            rc::SeamFx::pub_room_left => self.pub_room_gone(id, true, false),
+            rc::SeamFx::pub_room_down => self.pub_room_gone(id, true, "room_down"),
+            rc::SeamFx::pub_room_gone => self.pub_room_gone(id, false, "room_gone"),
+            rc::SeamFx::pub_room_left => self.pub_room_gone(id, false, "leave"),
         }
     }
 
@@ -952,8 +985,11 @@ impl Core {
             return;
         };
         let Some(r) = self.rooms.get_mut(&id) else { return };
-        let (smax, tmax) = r.entries.get(&track).and_then(|t| t.scalability.as_deref()).and_then(scalability).unwrap_or((u8::MAX, u8::MAX));
+        let top = r.entries.get(&track).and_then(|t| t.scalability.as_deref()).and_then(scalability);
+        let (smax, tmax) = top.unwrap_or((u8::MAX, u8::MAX));
+        let base = SubscribeLayerReqTargets { track_id: track.clone(), spatial: top.map(|t| t.0), temporal: top.map(|t| t.1), paused: Some(false), priority: Some(LAYER_PRIORITY) };
         let t = r.layers.entry(track.clone()).or_insert_with(|| SubscribeLayerReqTargets { track_id: track.clone(), spatial: None, temporal: None, paused: None, priority: None });
+        let was = SubscribeLayerReqTargets { track_id: track.clone(), spatial: t.spatial.or(base.spatial), temporal: t.temporal.or(base.temporal), paused: t.paused.or(base.paused), priority: t.priority.or(base.priority) };
         if let Some(v) = layer.spatial {
             t.spatial = Some(v.min(smax));
         }
@@ -966,7 +1002,8 @@ impl Core {
         if let Some(v) = layer.priority {
             t.priority = Some(v);
         }
-        r.layer_next = Some(tx);
+        let wrote = t.clone();
+        r.layer_next = Some(LayerAsk { was, wrote, given: layer, tx });
         *self.layer_gen.entry(track).or_default() += 1;
         self.rebuild_routes();
         self.sub_enter(&id, "layer", |s| Some(uc::layer(s)), "setLayer");
@@ -974,17 +1011,18 @@ impl Core {
 
     fn send_layer(&mut self, id: &str) {
         let Some(r) = self.rooms.get_mut(id) else { return };
-        let tx = r.layer_next.take();
+        let ask = r.layer_next.take();
         if r.layers.is_empty() {
-            if let Some(tx) = tx {
-                let _ = tx.send(Ok(()));
+            if let Some(a) = ask {
+                let _ = a.tx.send(Ok(()));
             }
             return;
         }
+        r.layer_doubt = false;
         r.layer_seq += 1;
         let wid = r.layer_seq;
-        if let Some(tx) = tx {
-            r.layer_waiters.insert(wid, tx);
+        if let Some(a) = ask {
+            r.layer_waiters.insert(wid, a);
         }
         let targets: Vec<SubscribeLayerReqTargets> = r.layers.values().cloned().collect();
         let epoch = r.req_epoch;
@@ -995,26 +1033,21 @@ impl Core {
 
     pub(super) fn layer_reply(&mut self, id: &str, epoch: u64, wid: u64, o: Outcome) {
         let Some(r) = self.rooms.get_mut(id) else { return };
-        let tx = r.layer_waiters.remove(&wid);
-        if r.req_epoch != epoch {
-            if let Some(tx) = tx {
-                let _ = tx.send(Err(Error::closed("ABANDONED")));
-            }
-            return;
-        }
+        let ask = r.layer_waiters.remove(&wid);
         let res = match o {
+            _ if r.req_epoch != epoch => Err(Error::closed("ABANDONED")),
             Outcome::Ok(_) => Ok(()),
             Outcome::Fail(b) => Err(Error::from_failure(&b)),
-            Outcome::Expired => {
-                r.layer_next = tx;
-                self.send_layer(id);
-                return;
-            }
+            Outcome::Expired => Err(Error::closed(REQ_EXPIRED)),
             Outcome::Transport | Outcome::Closed => Err(Error::closed("CLOSED")),
         };
         let ok = res.is_ok();
-        if let Some(tx) = tx {
-            let _ = tx.send(res);
+        r.layer_doubt |= !ok;
+        if let Some(a) = ask {
+            if !ok {
+                r.layer_failed(&a);
+            }
+            let _ = a.tx.send(res);
         }
         if ok {
             self.sub_enter(id, "layerRes", |s| Some(uc::layer_res(s)), "SUBSCRIBE_LAYER.res");

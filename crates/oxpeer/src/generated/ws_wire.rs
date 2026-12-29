@@ -1206,6 +1206,8 @@ pub struct ResumeRes {
     pub snapshot: std::collections::BTreeMap<String, RoomSnapshot>,
     pub publications: Vec<Publication>,
     pub mline_tables: Vec<MlineTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pub_rooms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

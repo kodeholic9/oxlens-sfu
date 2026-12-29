@@ -208,7 +208,7 @@ fn a_track_named_through_another_joined_room_is_refused_and_nothing_changes() {
 }
 
 #[test]
-fn a_half_track_is_named_through_the_pub_room_or_after_losing_its_room_any_joined_room() {
+fn a_half_track_is_named_through_the_pub_room_or_the_room_it_was_published_in() {
     let _g = serial();
     let (a, b) = (room(&tag("hn-a")), room(&tag("hn-b")));
     let p = subscriber(&tag("hn-p"));
@@ -221,8 +221,9 @@ fn a_half_track_is_named_through_the_pub_room_or_after_losing_its_room_any_joine
     assert!(via_pub.is_ok(), "연:RULE-PUB-REMOVE-FORM 반이중은 흐르는 발행 방으로 지목한다: {via_pub:?}");
     let via_list = ops::media::track_set(&c, &json!({ "room_id": b.id, "join_id": jid(&b.id), "track_id": h.track_id, "duplex": "half" }));
     assert!(via_list.is_ok(), "연:RULE-PUB-REMOVE-FORM 반이중을 발행한 방으로도 지목한다: {via_list:?}");
-    h.room.store(std::sync::Arc::new(String::new()));
-    oxsfud::aff::set_pub_room(&p.p, None);
-    let away = ops::media::publish(&c, &json!({ "action": "remove", "room_id": b.id, "join_id": jid(&b.id), "track_ids": [h.track_id] }));
-    assert!(away.is_ok() && active(&p.p.user) == 0, "연:RULE-PUB-REMOVE-FORM 방을 잃은 반이중은 들어가 있는 방으로 지목한다: {away:?}");
+    ops::media::move_pub(&p.p, None, None).expect("stand check — pub_deselect");
+    let other = ops::media::publish(&c, &json!({ "action": "remove", "room_id": a.id, "join_id": jid(&a.id), "track_ids": [h.track_id] }));
+    assert_eq!(code(&other), Some(3002), "연:RULE-PUB-REMOVE-FORM 발언 방을 비운 뒤 다른 방으로는 지목하지 못한다: {other:?}");
+    let own = ops::media::publish(&c, &json!({ "action": "remove", "room_id": b.id, "join_id": jid(&b.id), "track_ids": [h.track_id] }));
+    assert!(own.is_ok() && active(&p.p.user) == 0, "연:RULE-PUB-REMOVE-FORM 발언 방을 비워도 발행한 방으로 지목한다: {own:?}");
 }

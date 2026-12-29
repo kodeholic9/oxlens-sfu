@@ -20,7 +20,7 @@ impl AffAction {
     }
 }
 
-pub const FED: &[&str] = &["select", "deselect", "res", "joinSelect", "left", "down", "joinFailed", "implicit"];
+pub const FED: &[&str] = &["select", "deselect", "res", "joinSelect", "left", "down", "joinFailed", "implicit", "resumeCheck"];
 pub const NOT_FED: &[&str] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

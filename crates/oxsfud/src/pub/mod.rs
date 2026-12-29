@@ -78,6 +78,7 @@ pub struct PubStream {
     duplex: AtomicU8,
     pub muted: AtomicBool,
     pub room: ArcSwap<String>,
+    pub home: ArcSwap<String>,
     pub rows: ArcSwap<Vec<Arc<DownRow>>>,
     pub tracks: Mutex<Vec<Arc<PubTrack>>>,
     pub layer_at: [AtomicU64; crate::fwd::LAYER_TOP as usize + 1],
@@ -121,6 +122,7 @@ impl PubStream {
             csrc: next_csrc(),
             duplex: AtomicU8::new(if i.duplex == Duplex::Half { 1 } else { 0 }),
             muted: AtomicBool::new(false),
+            home: ArcSwap::from_pointee(i.room.clone()),
             room: ArcSwap::from_pointee(i.room),
             rows: ArcSwap::from_pointee(Vec::new()),
             tracks: Mutex::new(Vec::new()),
@@ -132,6 +134,18 @@ impl PubStream {
             unplaced: AtomicBool::new(false),
             unplaced_by: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    pub fn place(&self, room: Option<&str>) {
+        let at = Arc::new(room.unwrap_or_default().to_string());
+        if room.is_some() {
+            self.home.store(at.clone());
+        }
+        self.room.store(at);
+    }
+
+    pub fn homed(&self, room: &str) -> bool {
+        self.home.load().as_str() == room
     }
 
     pub fn is_half(&self) -> bool {

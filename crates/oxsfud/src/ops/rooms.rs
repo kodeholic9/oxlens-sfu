@@ -327,7 +327,7 @@ pub fn resume(env: &Envelope) -> Result<Value, Failure> {
         .iter()
         .map(|st| Publication {
             track_id: st.track_id.clone(),
-            room_id: st.room.load().as_str().to_string(),
+            room_id: st.home.load().as_str().to_string(),
             mid: st.mid.clone(),
             kind: st.kind,
             duplex: st.duplex(),
@@ -337,7 +337,7 @@ pub fn resume(env: &Envelope) -> Result<Value, Failure> {
         })
         .collect();
     let table = s.table(&p).map(|t| t.snapshot(&s.epoch));
-    Ok(json!({ "snapshot": snap, "publications": pubs, "mline_table": table }))
+    Ok(json!({ "snapshot": snap, "publications": pubs, "mline_table": table, "pub_room": crate::aff::pub_room(&p) }))
 }
 
 pub async fn create(env: &Envelope) -> Result<Value, Failure> {

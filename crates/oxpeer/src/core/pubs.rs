@@ -55,16 +55,12 @@ pub(crate) fn on_pub_fail(code: i64, tried: SsrcTry, simulcast: bool) -> OnPubFa
     }
 }
 
-pub(crate) fn remove_room<'a>(at: &'a PubAt, stayed: bool, speaking: &'a str, joined_on_server: &[&'a str]) -> Option<&'a str> {
-    match (stayed, at.half) {
-        (true, _) => Some(&at.room),
-        (false, true) => joined_on_server.iter().find(|r| **r == speaking).or_else(|| joined_on_server.first()).copied(),
-        (false, false) => None,
-    }
+pub(crate) fn remove_room(at: &PubAt, stayed: bool) -> Option<&str> {
+    stayed.then_some(at.room.as_str())
 }
 
 fn standing(t: &PubTrack) -> PubAt {
-    PubAt { server: t.io.server.lock().map(|s| s.clone()).unwrap_or_default(), room: t.room.clone(), join: None, mid: t.slot.map(|m| m.to_string()).unwrap_or_default(), half: t.half }
+    PubAt { server: t.io.server.lock().map(|s| s.clone()).unwrap_or_default(), room: t.room.clone(), join: None, mid: t.slot.map(|m| m.to_string()).unwrap_or_default() }
 }
 
 pub(crate) fn forgets(st: &pc::St, waiting: bool) -> bool {
@@ -152,6 +148,7 @@ pub(crate) struct PubTrack {
     waiters: Vec<PublishReply>,
     fault: Option<Error>,
     dup_waiters: Vec<oneshot::Sender<Result<(), Error>>>,
+    dup_next: Vec<(bool, oneshot::Sender<Result<(), Error>>)>,
     dup_fault: Option<Error>,
     mute: Mute,
     pacers: Vec<AbortHandle>,
@@ -346,6 +343,7 @@ impl Core {
             waiters: vec![tx],
             fault: None,
             dup_waiters: Vec::new(),
+            dup_next: Vec::new(),
             dup_fault: None,
             mute: Mute::default(),
             pacers,
@@ -444,7 +442,7 @@ impl Core {
             let _ = w.send(Err(why.clone()));
         }
         let unmutes = t.mute.waits.drain().map(|(_, w)| w.tx);
-        for tx in t.dup_waiters.drain(..).chain(unmutes) {
+        for tx in t.dup_waiters.drain(..).chain(t.dup_next.drain(..).map(|(_, tx)| tx)).chain(unmutes) {
             let _ = tx.send(Err(why.clone()));
         }
         if let Ok(mut g) = self.sink.senders.write() {
@@ -532,7 +530,7 @@ impl Core {
                     }
                 }
                 pbd::PubEvent::Ended => {
-                    for w in t.dup_waiters.drain(..) {
+                    for w in t.dup_waiters.drain(..).chain(t.dup_next.drain(..).map(|(_, tx)| tx)) {
                         let _ = w.send(Err(Error::closed("CLOSED")));
                     }
                     self.emit(Event::TrackEnded { room, track_id: track_id.unwrap_or_default(), reason: if nowhere { ENDED_NOWHERE } else { "revoked" }.into() });
@@ -575,6 +573,10 @@ impl Core {
         }
         if self.pubs.get(&id).is_some_and(|t| forgets(&t.st, !t.waiters.is_empty())) {
             self.pub_end(id);
+        }
+        let next = self.pubs.get_mut(&id).filter(|t| !t.st.dset).map(|t| std::mem::take(&mut t.dup_next)).unwrap_or_default();
+        for (half, tx) in next {
+            self.set_duplex(id, half, tx);
         }
     }
 
@@ -633,7 +635,7 @@ impl Core {
         let joined: Vec<&str> = self.rooms.values().filter(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED && r.sfu.as_deref() == Some(at.server.as_str())).map(|r| r.id.as_str()).collect();
         let join_of = |room: &str| self.rooms.get(room).and_then(|r| self.jids.str(r.st.jid)).map(str::to_string);
         let stayed = joined.contains(&at.room.as_str()) && (at.join.is_none() || at.join == join_of(&at.room));
-        let Some(room) = remove_room(&at, stayed, &self.aff.r#pub, &joined).map(str::to_string) else { return };
+        let Some(room) = remove_room(&at, stayed).map(str::to_string) else { return };
         let Some(join_id) = join_of(&room) else { return };
         let body = PublishTracksReq::Remove { action: PublishTracksReqRemoveAction::Remove, room_id: room, join_id, track_ids: vec![track_id.clone()] };
         if let Ok(v) = serde_json::to_value(&body) {
@@ -704,7 +706,6 @@ impl Core {
         let same_session = !matches!(o, Outcome::Transport);
         let m = match o {
             Outcome::Ok(b) => pc::SetDuplexResMsg {
-                code: 0,
                 duplex: b.get("duplex").and_then(Value::as_str).and_then(pc::Duplex::parse),
                 noop: b.get("noop").and_then(Value::as_bool).unwrap_or(false),
                 part: pc::Part::res,
@@ -713,7 +714,7 @@ impl Core {
                 if let Some(t) = self.pubs.get_mut(&id) {
                     t.dup_fault = Some(Error::from_failure(&b));
                 }
-                pc::SetDuplexResMsg { code: b.get("code").and_then(Value::as_i64).unwrap_or(5003), duplex: None, noop: false, part: pc::Part::fail }
+                pc::SetDuplexResMsg { duplex: None, noop: false, part: pc::Part::fail }
             }
             Outcome::Expired => {
                 if let Some(t) = self.pubs.get_mut(&id) {
@@ -728,7 +729,7 @@ impl Core {
                 if let Some(t) = self.pubs.get_mut(&id) {
                     t.dup_fault = Some(why);
                 }
-                pc::SetDuplexResMsg { code: 0, duplex: None, noop: false, part: pc::Part::fail }
+                pc::SetDuplexResMsg { duplex: None, noop: false, part: pc::Part::fail }
             }
             Outcome::Closed => return,
         };
@@ -822,6 +823,10 @@ impl Core {
             let _ = tx.send(Err(Error::sdk("NO_TRACK", Category::State)));
             return;
         };
+        if t.st.dset {
+            t.dup_next.push((half, tx));
+            return;
+        }
         t.dup_waiters.push(tx);
         t.dup_fault = None;
         let d = if half { pc::Duplex::half } else { pc::Duplex::full };
@@ -855,15 +860,19 @@ impl Core {
         }
     }
 
-    pub(super) fn pub_room_gone(&mut self, room: &str, by_app: bool, again: bool) {
-        let cause = match (by_app, again) {
-            (true, _) => "leave",
-            (false, true) => "room_down",
-            (false, false) => "room_gone",
-        };
+    pub(super) fn pub_room_gone(&mut self, room: &str, again: bool, cause: &str) {
         let ids: Vec<u64> = self.pubs.values().filter(|t| t.room == room).map(|t| t.id).collect();
         for id in ids {
-            self.pub_nowhere(id, |s| Some(pc::room_gone(s, by_app, again)), "roomGone", cause);
+            self.pub_nowhere(id, |s| Some(pc::room_gone(s, again)), "roomGone", cause);
+        }
+    }
+
+    fn pub_route(&mut self, to: &str) {
+        let Some(server) = self.rooms.get(to).and_then(|r| r.sfu.clone()) else { return };
+        for t in self.pubs.values_mut().filter(|t| !t.st.mv) {
+            if t.io.server.lock().is_ok_and(|s| *s == server) {
+                t.room = to.to_string();
+            }
         }
     }
 
@@ -991,7 +1000,7 @@ impl Core {
                 _ => false,
             });
             if !held && !asked {
-                self.unpublish_at(p.track_id, PubAt { server, room: p.room_id, join: None, mid: p.mid, half: p.duplex == Duplex::Half });
+                self.unpublish_at(p.track_id, PubAt { server, room: p.room_id, join: None, mid: p.mid });
             }
         }
     }
@@ -1042,11 +1051,12 @@ impl Core {
         };
         let prev = self.aff.r#pub.clone();
         let plan = ab::plan(step);
+        let check = matches!(entry, "resumeCheck" | "implicit");
         self.aff = plan.state.clone();
         self.record("AFF", "session", &prev, &self.aff.r#pub.clone(), plan.label, cause);
         for tx in &plan.send {
             match tx {
-                ac::Tx::Affiliation { pub_select, pub_deselect } => self.send_affiliation(pub_select.clone(), pub_deselect.clone()),
+                ac::Tx::Affiliation { pub_select, pub_deselect } => self.send_affiliation(pub_select.clone(), pub_deselect.clone(), check && pub_select.is_none()),
             }
         }
         for sm in &plan.seams {
@@ -1096,6 +1106,9 @@ impl Core {
             match e {
                 ab::AffEvent::SpeakingRoom => {
                     let room = (self.aff.r#pub != "NONE").then(|| self.aff.r#pub.clone());
+                    if let Some(to) = &room {
+                        self.pub_route(to);
+                    }
                     self.emit(Event::SpeakingRoom { room });
                 }
                 ab::AffEvent::SpeakingRoomFailed => {
@@ -1113,16 +1126,16 @@ impl Core {
         }
     }
 
-    fn send_affiliation(&mut self, sel: Option<String>, desel: Option<String>) {
+    fn send_affiliation(&mut self, sel: Option<String>, desel: Option<String>, stray: bool) {
         let jid = |c: &Core, r: &Option<String>| r.as_ref().and_then(|r| c.rooms.get(r)).and_then(|x| c.jids.str(x.st.jid)).map(str::to_string);
         let body = AffiliationReq { pub_select_join_id: jid(self, &sel), pub_deselect_join_id: jid(self, &desel), pub_select: sel.clone(), pub_deselect: desel.clone(), change_id: None };
         let server = sel.as_ref().or(desel.as_ref()).and_then(|r| self.rooms.get(r)).and_then(|r| r.sfu.clone());
         if let Ok(v) = serde_json::to_value(&body) {
-            self.request(Op::Affiliation, v, Purpose::Affiliation { server });
+            self.request(Op::Affiliation, v, Purpose::Affiliation { server, stray });
         }
     }
 
-    pub(super) fn affiliation_reply(&mut self, server: Option<String>, o: Outcome) {
+    pub(super) fn affiliation_reply(&mut self, server: Option<String>, stray: bool, o: Outcome) {
         let (ok, p) = match &o {
             Outcome::Ok(b) => (true, serde_json::from_value::<AffiliationRes>(b.clone()).ok().and_then(|x| x.pub_room)),
             Outcome::Fail(_) | Outcome::Expired | Outcome::Transport | Outcome::Closed => (false, None),
@@ -1138,8 +1151,19 @@ impl Core {
         let on_pub = server.is_some() && sfu_of(self, &self.aff.r#pub) == server;
         let on_want = server.is_some() && sfu_of(self, &self.aff.want) == server;
         let p_in = self.rooms.contains_key(&p);
-        self.aff_enter("res", |s| Some(ac::res(s, ok, &p, on_pub, on_want, p_in)), if ok { "AFFILIATION.res" } else { "AFFILIATION.fail" });
+        self.aff_enter("res", |s| Some(ac::res(s, ok, &p, on_pub, on_want, p_in, stray)), if ok { "AFFILIATION.res" } else { "AFFILIATION.fail" });
         self.aff_fault = None;
+    }
+
+    pub(super) fn aff_resume_check(&mut self, body: &Value) {
+        let Some(listed) = body.get("pub_rooms").cloned().and_then(|v| serde_json::from_value::<Vec<String>>(v).ok()) else { return };
+        let servers: std::collections::BTreeSet<String> = self.rooms.values().filter(|r| !r.closed && r.st.rs == crate::generated::room_client::RoomSt::JOINED).filter_map(|r| r.sfu.clone()).collect();
+        for server in servers {
+            let on = |c: &Core, r: &str| c.rooms.get(r).is_some_and(|x| x.sfu.as_ref() == Some(&server));
+            let p = str_or_none(listed.iter().find(|r| on(self, r)).map(String::as_str));
+            let on_pub = on(self, &self.aff.r#pub);
+            self.aff_enter("resumeCheck", |s| Some(ac::resume_check(s, &p, on_pub)), "RESUME");
+        }
     }
 
     pub(super) fn join_speaking(&mut self, room: String, tx: oneshot::Sender<Result<(), Error>>) {
@@ -1303,7 +1327,7 @@ mod half_away_test {
 
     fn leaves(from: &pc::St, to: pc::Duplex, part: pc::Part) -> bool {
         let asked = pc::set_duplex(from, to).unwrap_or_else(|| panic!("받는 상태 밖: {:?}", from.ps)).s;
-        let res = pc::set_duplex_res(&asked, &pc::SetDuplexResMsg { code: 0, duplex: Some(to), noop: false, part });
+        let res = pc::set_duplex_res(&asked, &pc::SetDuplexResMsg { duplex: Some(to), noop: false, part });
         left_half(&asked, &pbd::plan(res))
     }
 
@@ -1313,7 +1337,9 @@ mod half_away_test {
         assert!(!leaves(&sending(true), pc::Duplex::full, pc::Part::fail), "거절된 전환은 발언권을 그대로 둔다");
         assert!(!leaves(&sending(false), pc::Duplex::half, pc::Part::res), "전이중 → 반이중은 발언권과 상관없다");
         let resumed = pc::resume_check(&sending(true), true, false);
-        assert!(left_half(&sending(true), &pbd::plan(resumed)), "이어받아 보니 서버가 이미 전이중이어도 같다");
+        let sent = resumed.out.clone();
+        assert!(!left_half(&sending(true), &pbd::plan(resumed)), "이어받아 보니 서버만 전이중이면 단말의 반이중이 남는다(연:RULE-SES-RESUME-APP-VALUE)");
+        assert_eq!(sent, vec![pc::Tx::TrackSet { duplex: pc::Duplex::half }], "서버를 단말 값으로 맞춘다");
     }
 
     #[test]
@@ -1503,13 +1529,10 @@ mod slot_life_test {
     }
 
     #[test]
-    fn a_remove_names_the_room_of_its_own_add_and_only_half_falls_back_to_another() {
-        let at = |half| PubAt { server: "x".into(), room: "a".into(), join: Some("J".into()), mid: "0".into(), half };
-        assert_eq!(remove_room(&at(false), true, "s", &["a", "s"]), Some("a"), "연:RULE-PUB-REMOVE-FORM 트랙의 방에 들어가 있으면 그 방");
-        assert_eq!(remove_room(&at(false), false, "s", &["a", "s"]), None, "그 방에서 나왔으면 서버가 함께 정리했다");
-        assert_eq!(remove_room(&at(true), false, "s", &["x", "s"]), Some("s"), "방을 잃고 남은 반이중 — 그 서버의 발언 방");
-        assert_eq!(remove_room(&at(true), false, "", &["x", "y"]), Some("x"), "발언 방이 없으면 그 서버에서 들어가 있는 방(웹 joinedOn)");
-        assert_eq!(remove_room(&at(true), false, "s", &[]), None, "그 서버에 들어가 있는 방이 없으면 서버 스트림도 그 서버의 마지막 방과 함께 없다");
+    fn a_remove_names_the_room_of_its_own_add_and_is_not_sent_after_losing_it() {
+        let at = PubAt { server: "x".into(), room: "a".into(), join: Some("J".into()), mid: "0".into() };
+        assert_eq!(remove_room(&at, true), Some("a"), "연:RULE-PUB-REMOVE-FORM 트랙의 방에 들어가 있으면 그 방");
+        assert_eq!(remove_room(&at, false), None, "연:RULE-AFF-NO-ROOM 그 방을 잃었으면 서버가 반이중도 함께 지웠다");
     }
 
     #[test]

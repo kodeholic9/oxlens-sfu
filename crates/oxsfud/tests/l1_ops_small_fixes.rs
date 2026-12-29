@@ -308,17 +308,14 @@ fn stream_room_readers(src: &[Src]) -> Vec<&Src> {
 fn t7_6_half_room_is_asked_only_through_pub_room() {
     let src = product_lines();
     let allowed: &[(&str, &str, usize)] = &[
+        ("pub/mod.rs", "place", 1),
         ("trk/mod.rs", "entry", 1),
         ("trk/mod.rs", "listed", 1),
-        ("gc/mod.rs", "leave", 2),
+        ("gc/mod.rs", "leave", 1),
         ("ops/media.rs", "voice", 1),
         ("ops/media.rs", "announce_add", 1),
-        ("ops/media.rs", "unpublish", 2),
         ("ops/media.rs", "track_set", 1),
-        ("ops/media.rs", "apply_duplex", 1),
-        ("ops/media.rs", "named_track_room", 1),
-        ("ops/media.rs", "move_pub", 2),
-        ("ops/rooms.rs", "resume", 1),
+        ("ops/media.rs", "move_pub", 1),
         ("ops/timers.rs", "stat", 1),
         ("fwd/mod.rs", "on_pub_room", 1),
     ];
@@ -334,9 +331,6 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
         if got > *n {
             bad.push(format!("{f} {func} touches the stream room {got} times (at most {n})"));
         }
-    }
-    for l in readers.iter().filter(|l| l.func == "apply_duplex" && !l.text.contains(".room.store(")) {
-        bad.push(format!("apply_duplex reads the stream room instead of the pub_room it checked: {}", at(l)));
     }
     let lines_of = |f: &str, func: &str| -> Vec<&Src> { src.iter().filter(|l| l.file == f && l.func == func).collect() };
     for (f, func, pat) in [
@@ -363,10 +357,10 @@ fn t7_6_half_room_is_asked_only_through_pub_room() {
         }
     }
     let set = lines_of("ops/media.rs", "apply_duplex");
-    let store = set.iter().position(|l| l.text.contains("room.store("));
+    let store = set.iter().position(|l| l.text.contains(".place("));
     let listed = set.iter().position(|l| l.text.contains("listed.store("));
     if !matches!((store, listed), (Some(a), Some(b)) if a < b) {
-        bad.push(format!("apply_duplex stores the list room before it lists the track: room.store at {store:?} · listed.store at {listed:?}"));
+        bad.push(format!("apply_duplex stores the list room before it lists the track: place at {store:?} · listed.store at {listed:?}"));
     }
     assert!(
         bad.is_empty(),

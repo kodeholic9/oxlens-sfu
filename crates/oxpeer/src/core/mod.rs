@@ -664,7 +664,7 @@ impl Core {
             Purpose::Unpublish { track_id, at } => self.unpublish_reply(track_id, at, &o),
             Purpose::TrackSet { track } => self.track_set_reply(track, o),
             Purpose::Mute { track, seq } => self.mute_reply(track, seq, o),
-            Purpose::Affiliation { server } => self.affiliation_reply(server, o),
+            Purpose::Affiliation { server, stray } => self.affiliation_reply(server, stray, o),
             Purpose::Message { id } => self.message_reply(id, o),
         }
     }

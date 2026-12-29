@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/room/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 ROOM 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
+// IR sha256 07c253302b568cd5 · 영역 ROOM 클라 상태기 Rust 판 — 같은 생성기의 TS 판과 한 뿌리(같은 입구 · 같은 경우 · 같은 라벨).
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 // 모형 자리(트랙 · 배정표 사본의 열쇠)는 문자열이다 — 실제 값을 넣는 법은 결합이 정한다(SDK:RULE-MOD-BINDING-VALUES).
 #![allow(dead_code, unused_variables, unused_mut, unused_parens, non_camel_case_types, clippy::all)]
@@ -398,17 +398,11 @@ pub fn leave(s: &St, off: bool) -> Option<Step> {
     if !(s.rs == RoomSt::JOINED || s.rs == RoomSt::JOINING && !s.quit || s.rs == RoomSt::NONE && s.want) {
         return None;
     }
-    if off && s.rs == RoomSt::NONE {
-        return Some(done(s, St { want: false, by_app: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.NONE.app_leave_off", vec![Tx::RoomLeave { join_id: if s.jsure { s.jid } else { 0 } }], vec![Fx::app_left], vec![Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]));
-    }
     if off && s.rs == RoomSt::JOINING && !s.retry {
         return Some(done(s, St { rs: RoomSt::NONE, want: false, by_app: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.JOINING.app_leave_off", vec![Tx::RoomLeave { join_id: 0 }], vec![Fx::ws_abandon, Fx::app_left], vec![Seam { fx: SeamFx::aff_join_failed, to: "AFF", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]));
     }
-    if off && s.rs == RoomSt::JOINED {
-        return Some(done(s, St { rs: RoomSt::NONE, want: false, by_app: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.JOINED.leave_off", vec![Tx::RoomLeave { join_id: s.jid }], vec![Fx::http_abandon, Fx::app_left], vec![Seam { fx: SeamFx::floor_leave, to: "FLR", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }, Seam { fx: SeamFx::pub_room_left, to: "PUB", at: "sameRoom" }, Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]));
-    }
     if s.rs == RoomSt::NONE {
-        return Some(done(s, St { rs: RoomSt::LEAVING, want: false, by_app: false, ..s.clone() }, "ROOM.C.NONE.app_leave", vec![Tx::RoomLeave { join_id: if s.jsure { s.jid } else { 0 } }], vec![], vec![Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }], vec![]));
+        return Some(done(s, St { want: false, by_app: false, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.NONE.app_leave", vec![Tx::RoomLeave { join_id: if s.jsure { s.jid } else { 0 } }], vec![Fx::app_left], vec![Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]));
     }
     if s.rs == RoomSt::JOINING && s.retry {
         return Some(done(s, St { rs: RoomSt::NONE, want: false, by_app: false, retry: false, ..s.clone() }, "ROOM.C.JOINING.app_leave", vec![], vec![Fx::app_left], vec![Seam { fx: SeamFx::aff_join_failed, to: "AFF", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]));
@@ -416,7 +410,7 @@ pub fn leave(s: &St, off: bool) -> Option<Step> {
     if s.rs == RoomSt::JOINING {
         return Some(done(s, St { want: false, by_app: false, quit: true, ..s.clone() }, "ROOM.C.JOINING.app_leave_wait", vec![], vec![], vec![], vec![]));
     }
-    Some(done(s, St { rs: RoomSt::LEAVING, want: false, by_app: false, rsync: false, ahead: 0, ..s.clone() }, "ROOM.C.JOINED.leave", vec![Tx::RoomLeave { join_id: s.jid }], vec![Fx::http_abandon], vec![Seam { fx: SeamFx::floor_leave, to: "FLR", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }, Seam { fx: SeamFx::pub_room_left, to: "PUB", at: "sameRoom" }], vec![]))
+    Some(done(s, St { rs: RoomSt::NONE, want: false, by_app: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false, ..s.clone() }, "ROOM.C.JOINED.leave", vec![Tx::RoomLeave { join_id: s.jid }], vec![Fx::http_abandon, Fx::app_left], vec![Seam { fx: SeamFx::floor_leave, to: "FLR", at: "self" }, Seam { fx: SeamFx::aff_leave, to: "AFF", at: "self" }, Seam { fx: SeamFx::sub_drop, to: "SUB", at: "self" }, Seam { fx: SeamFx::pub_room_left, to: "PUB", at: "sameRoom" }, Seam { fx: SeamFx::store_drop, to: "TRK", at: "self" }, Seam { fx: SeamFx::link_room_left, to: "LINK", at: "sameServer" }], vec![]))
 }
 
 pub fn leave_res(s: &St, m: &LeaveResMsg) -> Step {
