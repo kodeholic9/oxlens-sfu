@@ -196,28 +196,28 @@ fn avail(live: u8, have: u8) -> u8 {
     if live & have != 0 { live & have } else { have }
 }
 
-pub fn ready_layer(want: Option<u8>, live: u8, have: u8) -> Option<u8> {
+pub fn ready_layer(want: u8, live: u8, have: u8) -> Option<u8> {
     let a = avail(live, have);
     if a == 0 {
         return None;
     }
-    Some(fit(want.filter(|&w| w <= LAYER_TOP).unwrap_or(LAYER_TOP), a))
+    Some(fit(want.min(LAYER_TOP), a))
 }
 
-pub fn ready_layers(want: Option<u8>, fresh: bool, live: u8, have: u8) -> Vec<u8> {
+pub fn ready_layers(want: u8, fresh: bool, live: u8, have: u8) -> Vec<u8> {
     let Some(t) = ready_layer(want, live, have) else { return Vec::new() };
     let low = avail(live, have).trailing_zeros() as u8;
-    if fresh && want.is_some_and(|w| w <= LAYER_TOP) && low < t { vec![low, t] } else { vec![t] }
+    if fresh && want <= LAYER_TOP && low < t { vec![low, t] } else { vec![t] }
 }
 
-pub fn ready_keys(phys: &[Arc<PubTrack>], mine: Option<&DownRow>, now: u64) -> Vec<Arc<PubTrack>> {
+pub fn ready_keys(phys: &[Arc<PubTrack>], row: &DownRow, now: u64) -> Vec<Arc<PubTrack>> {
     if phys.iter().any(|t| t.rid.is_none()) {
         return phys.to_vec();
     }
     let have = phys.iter().filter_map(|t| t.rid).filter(|&r| r <= LAYER_TOP).fold(0u8, |m, r| m | (1 << r));
     let live = phys.first().map(|t| live(t, now)).unwrap_or(0);
-    let fresh = mine.map(layer_state).is_some_and(|s| s.layer == LAYER_PAUSE && s.start == Start::Low);
-    let layers = ready_layers(mine.map(want), fresh, live, have);
+    let s = layer_state(row);
+    let layers = ready_layers(want(row), s.layer == LAYER_PAUSE && s.start == Start::Low, live, have);
     phys.iter().filter(|t| t.rid.is_some_and(|r| layers.contains(&r))).cloned().collect()
 }
 

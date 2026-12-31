@@ -552,20 +552,21 @@ pub fn ready(c: &Ctx, body: &Value) -> Result<Value, Failure> {
         Err(_) => true,
     };
     if now {
-        ready_pli(&room, &c.user);
+        ready_pli(&room, &peer.subscribe);
     }
     let user = c.user.clone();
     super::floor::run(&room, super::floor::Entry::of("ready", &user), |f, _| Some(f.ready(&user)));
     ok(&Empty {})
 }
 
-fn ready_pli(room: &Room, user: &str) {
+fn ready_pli(room: &Room, tr: &crate::link::Transport) {
+    let user = tr.user.as_str();
     let now = common::clock::steady_ms();
     for st in room_streams(&room.id) {
         if st.kind == Kind::Video && st.user != user && !st.is_half() {
             let rows = st.rows.load();
-            let mine = rows.iter().find(|r| r.user == user).map(|r| r.as_ref());
-            for t in crate::sim::ready_keys(&st.physical(), mine, now) {
+            let Some(open) = rows.iter().find(|r| r.conn.id == tr.id && crate::fwd::row_gate(&st, r).is_none()) else { continue };
+            for t in crate::sim::ready_keys(&st.physical(), open, now) {
                 crate::rtcp::request_pli(&t, crate::rtcp::PLI_READY);
             }
         }
@@ -592,7 +593,7 @@ pub fn ready_owed(tr: &crate::link::Transport) {
     let Some(s) = super::sfu() else { return };
     for id in rooms {
         if let Some(room) = s.rooms.get(&id) {
-            ready_pli(&room, &tr.user);
+            ready_pli(&room, tr);
         }
     }
 }
