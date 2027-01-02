@@ -1084,12 +1084,19 @@ impl Core {
         let Some(r) = self.rooms.get(room) else {
             return Err(Error::sdk("NOT_JOINED", Category::State));
         };
+        if let Some(e) = self.speaking_busy(room) {
+            return Err(e);
+        }
         let link = r.sfu.as_ref().and_then(|s| self.links.get(s));
         if link.is_some_and(super::Link::lost) {
             return Err(Error::closed(LINK_LOST));
         }
         if r.rebuilding || link.is_some_and(super::Link::recovering) {
             return Err(Error::sdk("STATE_RECOVERING", Category::State));
+        }
+        if super::press::turn_offered(&r.flr) {
+            self.floor_enter(room, "intent", fc::intent, "app");
+            return Ok(());
         }
         self.floor_enter(room, "press", |s| Some(fc::press(s, i64::from(priority))), "app");
         Ok(())
@@ -1174,16 +1181,17 @@ impl Core {
                 }
                 ab::AffEvent::SpeakingRoomFailed => {
                     let why = self.aff_fault.take().unwrap_or_else(|| Error::sdk("AFFILIATION_FAILED", Category::State));
-                    for w in self.aff_waiters.drain(..) {
-                        let _ = w.send(Err(why.clone()));
+                    if self.head.as_ref().is_some_and(|h| h.sent) {
+                        self.head_end(&Err(why));
                     }
                 }
             }
         }
         if self.aff.wait == ac::AffWait::NONE {
-            for w in self.aff_waiters.drain(..) {
-                let _ = w.send(Ok(()));
+            if self.head.as_ref().is_some_and(|h| h.sent) {
+                self.head_end(&Ok(()));
             }
+            self.head_go();
         }
     }
 
@@ -1231,28 +1239,15 @@ impl Core {
         if self.rooms.get(&room).is_some_and(|r| !r.closed) {
             return self.set_speaking_room(room, tx);
         }
-        let r = room.clone();
-        if self.aff.r#pub == "NONE" && ac::join_select(&self.aff, &r).is_some() {
-            self.aff_enter("joinSelect", |s| ac::join_select(s, &r), "app");
-            self.join_mode = Some((room.clone(), true));
-        } else {
-            self.join_mode = Some((room.clone(), false));
+        if self.ses.cs != crate::generated::session_client::Conn::DISCONNECTED {
+            let select = self.speaking_busy(&room).is_none() && ac::join_select(&self.aff, &room).is_some();
+            if select {
+                self.head = Some(super::press::Head { room: room.clone(), sent: true });
+                self.aff_enter("joinSelect", |s| ac::join_select(s, &room), "app");
+            }
+            self.join_mode.entry(room.clone()).or_insert(select);
         }
         self.join(room, tx);
-    }
-
-    pub(super) fn set_speaking_room(&mut self, room: String, tx: oneshot::Sender<Result<(), Error>>) {
-        if !self.rooms.contains_key(&room) {
-            let _ = tx.send(Err(Error::sdk("NOT_JOINED", Category::State)));
-            return;
-        }
-        if self.aff.r#pub == room {
-            let _ = tx.send(Ok(()));
-            return;
-        }
-        let same = self.rooms.get(&room).and_then(|r| r.sfu.clone()) == self.rooms.get(&self.aff.r#pub).and_then(|r| r.sfu.clone());
-        self.aff_waiters.push(tx);
-        self.aff_enter("select", |s| ac::select(s, &room, same), "app");
     }
 
     pub(super) fn aff_implicit(&mut self, room: &str, sel: bool, pub_room: Option<String>) {

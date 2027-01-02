@@ -17,7 +17,7 @@
 //! `--raw DIR` — 녹음 원시 기록(`Config.record` · SDK:RULE-PLAT-REC-TAP)을 켠다. 받는 줄 전부의 정리층 출구 RTP · `gap` · `ctl/track` 을 `DIR/<user>-NNNN.mcap` 에 적는다(기능 `record` 로 지은 것만).
 //! `file` — 진짜 코덱 표본을 되풀이해 전이중으로 낸다(`--opus a.ogg` · `--h264 v.h264` 또는 `--vp8 v.ivf` · 영상 30fps) · 키프레임 요청이 오면 다음 키프레임으로 건너뛴다(3층 — 브라우저가 실제로 디코드하나).
 //!
-//!   cargo run -p oxpeer --example agent_echo -- --base http://127.0.0.1:11001/media --room ch-1 [--secs 30] [--user agent-1] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 ch-2] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--raw DIR]
+//!   cargo run -p oxpeer --example agent_echo -- --base http://127.0.0.1:11001/media --room ch-1 [--secs 30] [--user agent-1] [--mode echo|beacon|duplex|move|busy|reconnect|churn|cycle] [--video [--simulcast]] [--room2 ch-2] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--raw DIR]
 //!
 //! ★모르는 인자는 종료 코드 2 로 거절한다(틀린 값과 같은 길 — 조용히 무시하면 판이 뜻과 다른 꼴로 돈다). 연결 모드는 늘 `1pc` 다(SDK:RULE-PLAT-SERVER `pc_mode` · 앱 설정 없음) · 요약 `session_pc_mode` 는 서버가 확정한 값이다.
 //! 끝나면 표준 출력에 한 줄 JSON(되울림마다 · 발언권 사건 · 키프레임 요청 · 보내는 쪽 계수)을 쓴다 — 2층 시험이 읽는다.
@@ -52,7 +52,7 @@ struct Args {
     no_recv: bool,
 }
 
-const USAGE: &str = "사용: agent --base http://host:port/media --room <방> [--secs N] [--user id] [--mode echo|beacon|duplex|move|reconnect|churn|cycle] [--video [--simulcast]] [--room2 방] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--api-key K] [--api-secret S] [--opus a.ogg] [--h264 v.h264 | --vp8 v.ivf] [--no-recv] [--raw DIR]";
+const USAGE: &str = "사용: agent --base http://host:port/media --room <방> [--secs N] [--user id] [--mode echo|beacon|duplex|move|busy|reconnect|churn|cycle] [--video [--simulcast]] [--room2 방] [--reconnect-at N] [--cycles N] [--tls-root ca.pem] [--api-key K] [--api-secret S] [--opus a.ogg] [--h264 v.h264 | --vp8 v.ivf] [--no-recv] [--raw DIR]";
 
 fn args() -> Args {
     parse(std::env::args().skip(1)).unwrap_or_else(|why| {
@@ -202,7 +202,7 @@ async fn main() {
         eprintln!("입장 실패: {e}");
         std::process::exit(1);
     }
-    if a.mode == "move" && let Err(e) = client.join(&a.room2).await {
+    if matches!(a.mode.as_str(), "move" | "busy") && let Err(e) = client.join(&a.room2).await {
         eprintln!("둘째 방 입장 실패: {e}");
         std::process::exit(1);
     }
@@ -354,6 +354,8 @@ enum Step {
     Press(String),
     Release(String),
     Speak(String),
+    SpeakWhileTalking(String),
+    PressWhileTalking(String),
     Reconnect,
     VideoOn,
     VideoOff,
@@ -377,6 +379,16 @@ fn plan(a: &Args) -> Vec<(u64, Step)> {
             (11_000, Step::Full),
         ],
         "move" => vec![(2_000, Step::Speak(r2.clone())), (3_000, Step::Press(r2.clone())), (5_000, Step::Release(r2)), (6_000, Step::Speak(r.clone())), (7_000, Step::Press(r.clone())), (9_000, Step::Release(r))],
+        "busy" => vec![
+            (2_000, Step::Press(r.clone())),
+            (3_000, Step::SpeakWhileTalking(r2.clone())),
+            (3_200, Step::PressWhileTalking(r2.clone())),
+            (4_500, Step::Release(r.clone())),
+            (8_000, Step::Press(r)),
+            (9_000, Step::Speak(r2.clone())),
+            (10_000, Step::Press(r2.clone())),
+            (11_500, Step::Release(r2)),
+        ],
         "reconnect" => vec![(a.reconnect_at * 1_000, Step::Reconnect)],
         "churn" => vec![(3_000, Step::VideoOn), (6_000, Step::VideoOff)],
         "cycle" => (0..a.cycles).flat_map(|i| [(CYCLE_AT + i * CYCLE_EVERY, Step::VideoOn), (CYCLE_AT + i * CYCLE_EVERY + CYCLE_EVERY / 2, Step::VideoOff)]).collect(),
@@ -457,6 +469,8 @@ async fn beacon(client: &Client, a: &Args, events: &mut oxpeer::Events, audio: L
                             res(client.ptt_release(r).await)
                         }
                         Step::Speak(r) => res(client.set_speaking_room(r).await),
+                        Step::SpeakWhileTalking(r) => refused_busy(client.set_speaking_room(r).await),
+                        Step::PressWhileTalking(r) => refused_busy(client.ptt_press(r, 0).await),
                         Step::Reconnect => {
                             client.close().await;
                             let w = wall_ms();
@@ -519,6 +533,11 @@ fn res(r: Result<(), oxpeer::Error>) -> (bool, Option<Value>) {
         Ok(()) => (true, None),
         Err(e) => (false, Some(fault_json(&e))),
     }
+}
+
+fn refused_busy(r: Result<(), oxpeer::Error>) -> (bool, Option<Value>) {
+    let (_, fault) = res(r);
+    (fault.as_ref().is_some_and(|f| f["name"] == "STATE_SPEAKING_ROOM_BUSY"), fault)
 }
 
 fn fault_json(e: &oxpeer::Error) -> Value {

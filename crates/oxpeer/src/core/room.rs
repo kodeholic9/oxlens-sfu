@@ -189,8 +189,7 @@ impl Core {
         r.req_epoch = self.next_gen();
         r.sync_epoch = r.req_epoch;
         r.join_waiters.push(tx);
-        if let Some((m, sel)) = self.join_mode.take().filter(|(m, _)| *m == room) {
-            let _ = m;
+        if let Some(sel) = self.join_mode.remove(&room) {
             if sel {
                 r.select = true;
             } else {
@@ -216,9 +215,7 @@ impl Core {
         for (_, tx) in gone {
             let _ = tx.send(Err(Error::closed("LEFT")));
         }
-        if let Some((_, select)) = self.join_mode.take_if(|(r, _)| r == room)
-            && select
-        {
+        if self.join_mode.remove(room) == Some(true) {
             self.aff_enter("joinFailed", |s| Some(crate::generated::aff_client::join_failed(s, &room.to_string())), "app.leave");
         }
     }
@@ -748,8 +745,12 @@ impl Core {
                 }
                 self.emit(Event::Joined { room: id.to_string() });
                 if self.rooms.get_mut(id).is_some_and(|r| std::mem::take(&mut r.select_after)) {
-                    let (tx, _rx) = oneshot::channel();
-                    self.set_speaking_room(id.to_string(), tx);
+                    if let Some(error) = self.speaking_busy(id) {
+                        self.emit(Event::Error { room: Some(id.to_string()), error });
+                    } else {
+                        let (tx, _rx) = oneshot::channel();
+                        self.set_speaking_room(id.to_string(), tx);
+                    }
                 }
                 if self.rooms.get(id).is_some_and(|r| !r.layers.is_empty()) {
                     self.sub_enter(id, "layer", |s| Some(uc::layer(s)), "joined");
@@ -1125,7 +1126,7 @@ impl Core {
             let Some(ptt) = self.rooms.get(id).map(ptt_info) else { continue };
             self.emit(Event::Ptt { room: id.to_string(), event: what.to_string(), ptt });
         }
-        if entry != "intent" && self.rooms.get(id).is_some_and(hold_intent_due) {
+        if self.rooms.get(id).is_some_and(|r| super::press::takes_turn(&r.flr, &fx, self.moving_away(id))) {
             self.floor_enter(id, "intent", fc::intent, "hold");
         }
         for f in &fx {
@@ -1185,10 +1186,6 @@ pub(crate) fn floor_record(room: &str, me: Option<&str>, rx: &fc::Rx, fx: &[fc::
         fc::Rx::Granted(_) if fx.contains(&fc::Fx::app_speaker_none) => Some(json!({ "room": room, "event": "granted", "user_id": me, "seq": Value::Null })),
         _ => None,
     }
-}
-
-pub(crate) fn hold_intent_due(r: &Room) -> bool {
-    r.flr.cs == fc::CState::QUEUED && r.flr.sub == fc::CSub::GRANTED && r.flr.want
 }
 
 pub(crate) fn ptt_rx(r: &mut Room, rx: &fc::Rx) {
@@ -1317,13 +1314,13 @@ mod ptt_surface_test {
         assert_eq!((p.state.as_str(), p.queue_position, p.priority), ("QUEUED", Some(2), Some(1)));
         let p = step(&mut r, fc::Rx::Granted(fc::RxGranted { ack: false, priority: 1, duration: 20, talk: None }));
         assert_eq!((p.state.as_str(), p.remaining_sec), ("QUEUED", Some(20)), "큐 승계 허가 — 의지 표시 전에도 허가 시간이 보인다");
-        assert!(hold_intent_due(&r), "누른 채 승계 허가 — hold 면 의지 표시가 곧 들어가야 한다");
+        assert!(crate::core::press::takes_turn(&r.flr, &[fc::Fx::app_granted_queued], false), "누른 채 승계 허가 — hold 면 의지 표시가 곧 들어가야 한다");
         let plan = pb::plan(fc::intent(&r.flr).expect("승계 허가 창의 의지 표시"));
         assert_eq!(plan.state.cs, fc::CState::PERM);
         assert!(plan.routed.contains(&fc::Fx::mic_open), "의지 표시가 마이크 게이트를 연다");
         let mut gone = Room::new("r1");
         gone.flr = fc::Cl { want: false, ..r.flr.clone() };
-        assert!(!hold_intent_due(&gone), "놓은 뒤 온 승계 허가는 의지 표시하지 않는다(승계 시한이 처리)");
+        assert!(!crate::core::press::takes_turn(&gone.flr, &[fc::Fx::app_granted_queued], false), "놓은 뒤 온 승계 허가는 의지 표시하지 않는다(승계 시한이 처리)");
     }
 }
 

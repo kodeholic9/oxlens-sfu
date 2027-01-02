@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.14 · 연:DEV-SES-TOKEN-PROVIDER · 연:DEV-SES-GIVE-UP-CLOSES · 연:DEV-SES-CONNECT-NOW · 연:DEV-SES-FRESH-REJOIN · 연:DEV-LINK-GIVE-UP · 연:DEV-ROOM-LEAVE-OFFLINE · SDK:IMPL-SES-API · SDK:IMPL-FLR-BUTTON · model: claude-opus-5-6
+// spec: v1.14 · 연:DEV-SES-TOKEN-PROVIDER · 연:DEV-SES-GIVE-UP-CLOSES · 연:DEV-SES-CONNECT-NOW · 연:DEV-SES-FRESH-REJOIN · 연:DEV-LINK-GIVE-UP · 연:DEV-ROOM-LEAVE-OFFLINE · SDK:IMPL-SES-API · SDK:IMPL-FLR-BUTTON · SDK:RULE-FLR-ROOM-SWITCH · model: claude-opus-5-6
 //! 복구 — 가짜 hub(진짜 WebSocket · HTTP) 위의 진짜 클라이언트가 토큰을 스스로 구하고 · 정한 만큼만 다시 해 보고 · 포기하면 스스로 닫는가. 방과 미디어 연결은 서로 다른 단계다.
 
 use std::collections::{BTreeSet, VecDeque};
@@ -1549,4 +1549,146 @@ async fn setfail_a_half_track_moved_to_another_room_outlives_the_old_one() {
     assert_eq!(published(&c).await, 1, "RULE-AFF-SWITCH-TRACKS 옮겨 간 발행은 옛 방과 상관없다");
     w.kick("r2");
     assert_eq!(until(&mut ev, 3, "옮긴 방을 잃으면 끝난다", ended).await, "no_speaking_room");
+}
+
+async fn in_rooms(rooms: &[&str]) -> (Arc<World>, Client, Events, (Media, Frames)) {
+    let (base, w) = hub().await;
+    let ((c, ev, m, f), _calls) = opened(&base).await;
+    for r in rooms {
+        enter(&c, r).await;
+    }
+    within(3_000, "발언 방", c.set_speaking_room("r1")).await.expect("발언 방");
+    (w, c, ev, (m, f))
+}
+
+fn busy<T>(r: Result<T, crate::Error>) -> Option<(String, String)> {
+    r.err().map(|e| (named(e.clone()), e.details.as_ref().and_then(|d| d["room"].as_str()).unwrap_or("").to_string()))
+}
+
+fn busy_in(room: &str) -> Option<(String, String)> {
+    Some(("state:STATE_SPEAKING_ROOM_BUSY".into(), room.into()))
+}
+
+async fn speaking(c: &Client) -> Option<String> {
+    c.snapshot().await.expect("지금 값").speaking_room
+}
+
+async fn phase(c: &Client, room: &str) -> String {
+    c.snapshot().await.expect("지금 값").rooms.into_iter().find(|r| r.room == room).map(|r| r.ptt.state).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn press1_a_turn_under_way_keeps_the_speaking_room_until_it_is_released() {
+    for to in ["r2", "far"] {
+        let (w, c, _ev, _k) = in_rooms(&["r1", "r2", "far"]).await;
+        c.ptt_press("r1", 0).await.expect("누름");
+        let asked = w.sent(Op::Affiliation).len();
+        assert_eq!(busy(within(1_000, "그 자리에서 답한다", c.set_speaking_room(to)).await), busy_in("r1"), "SDK:RULE-FLR-ROOM-SWITCH 고르기 · {to}");
+        assert_eq!(busy(c.ptt_press(to, 0).await), busy_in("r1"), "SDK:RULE-FLR-ROOM-SWITCH 누름 · {to}");
+        assert_eq!((speaking(&c).await.as_deref(), phase(&c, "r1").await.as_str(), phase(&c, to).await.as_str(), w.sent(Op::Affiliation).len()), (Some("r1"), "PREQ", "NOPERM", asked), "진행 중이던 방은 그대로다 · {to}");
+        c.ptt_press("r1", 0).await.expect("같은 방은 막지 않는다");
+        c.ptt_release("r1").await.expect("놓음");
+        within(3_000, "놓은 뒤", c.set_speaking_room(to)).await.expect("놓은 뒤에는 옮긴다");
+        assert_eq!(speaking(&c).await.as_deref(), Some(to));
+    }
+}
+
+#[tokio::test]
+async fn press2_of_many_rooms_chosen_at_once_the_first_one_wins() {
+    let (w, c, _ev, _k) = in_rooms(&["r1", "r2", "r3", "far"]).await;
+    let before = w.sent(Op::Affiliation).len();
+    w.hold(Op::Affiliation);
+    let go = |to: &'static str| {
+        let a = c.clone();
+        tokio::spawn(async move { a.set_speaking_room(to).await })
+    };
+    let first = go("r2");
+    pause(100).await;
+    let again = go("r2");
+    for to in ["far", "r3"] {
+        assert_eq!(busy(within(1_000, "그 자리에서 답한다", c.set_speaking_room(to)).await), busy_in("r2"), "갈 방이 아니면 거절 · {to}");
+    }
+    assert_eq!(busy(c.ptt_press("r1", 0).await), busy_in("r2"), "떠나는 방의 누름도 거절");
+    assert!(!again.is_finished(), "갈 방이면 그 전환을 이어 쓴다");
+    w.free();
+    *w.speaking.lock().expect("발언 방") = Some("r2".into());
+    w.answer_late();
+    assert!(within(3_000, "첫 고르기", first).await.expect("일").is_ok());
+    assert!(within(3_000, "같은 방 고르기", again).await.expect("일").is_ok());
+    assert_eq!((speaking(&c).await.as_deref(), w.sent(Op::Affiliation).len() - before), (Some("r2"), 1), "전환 요청은 하나");
+}
+
+#[tokio::test]
+async fn press3_a_choice_made_while_the_old_room_is_taken_back_is_carried_out() {
+    let (w, c, _ev, _k) = in_rooms(&["r1", "r2", "far"]).await;
+    w.refuse_far.store(true, Ordering::SeqCst);
+    w.hold(Op::Affiliation);
+    let go = |to: &'static str| {
+        let a = c.clone();
+        tokio::spawn(async move { a.set_speaking_room(to).await })
+    };
+    let reply = |pub_room: Option<&str>| {
+        *w.speaking.lock().expect("발언 방") = pub_room.map(str::to_string);
+        w.answer_late();
+    };
+    let lost = go("far");
+    pause(100).await;
+    reply(None);
+    pause(100).await;
+    reply(None);
+    assert!(within(1_000, "연:AFF.C.PUB.switch_back 거절을 알린다", lost).await.expect("일").is_err());
+    let next = go("r2");
+    pause(100).await;
+    reply(Some("r1"));
+    pause(100).await;
+    assert!(!next.is_finished(), "옮기지 않았는데 됐다고 하지 않는다");
+    assert_eq!(w.sent(Op::Affiliation).last().map(|b| b["pub_select"].clone()), Some(json!("r2")), "되돌림이 끝나면 낸다");
+    reply(Some("r2"));
+    assert!(within(1_000, "옮김", next).await.expect("일").is_ok());
+    assert_eq!(speaking(&c).await.as_deref(), Some("r2"));
+}
+
+#[tokio::test]
+async fn press4_entering_to_talk_while_another_room_talks_enters_and_says_why_it_does_not_speak() {
+    let (w, c, mut ev, _k) = in_rooms(&["r1"]).await;
+    c.ptt_press("r1", 0).await.expect("누름");
+    within(3_000, "입장은 된다", c.join_speaking("far")).await.expect("입장");
+    let told = until(&mut ev, 2, "전환만 실패했다고 알린다", |e| if let Event::Error { room: Some(r), error } = e { Some((r.clone(), busy(Err::<(), _>(error.clone())))) } else { None }).await;
+    assert_eq!((told, speaking(&c).await.as_deref()), (("far".to_string(), busy_in("r1")), Some("r1")));
+    assert_eq!(w.sent(Op::RoomJoin).last().map(|b| b["select"].as_bool().unwrap_or(false)), Some(false));
+}
+
+#[tokio::test]
+async fn press5_an_entry_to_talk_asked_before_the_session_stands_does_not_lock_the_speaking_room() {
+    for how in ["beside another entry", "two to talk", "refused offline"] {
+        let (base, w) = hub().await;
+        let calls = Calls::default();
+        let (c, _ev, _m, _f) = Client::create(Config::new(&base, numbered(&calls, always))).expect("만듦");
+        if how == "refused offline" {
+            assert!(within(1_000, "접속 전", c.join_speaking("r1")).await.is_err(), "접속 전에는 거절한다");
+            within(3_000, "접속", c.connect()).await.expect("접속");
+            let _ = within(3_000, "입장", c.join_speaking("r1")).await;
+        } else {
+            w.hold(Op::Bind);
+            let a = c.clone();
+            let on = tokio::spawn(async move { a.connect().await });
+            pause(200).await;
+            let (b, d) = (c.clone(), c.clone());
+            let other = tokio::spawn(async move { if how == "two to talk" { b.join_speaking("r2").await } else { b.join("r2").await } });
+            pause(50).await;
+            let talk = tokio::spawn(async move { d.join_speaking("r1").await });
+            pause(50).await;
+            w.free();
+            w.answer_late();
+            within(3_000, "접속", on).await.expect("일").expect("접속");
+            within(3_000, "다른 입장", other).await.expect("일").expect("다른 입장");
+            within(3_000, "말하려는 입장", talk).await.expect("일").expect("말하려는 입장");
+        }
+        pause(200).await;
+        let asks: Vec<(String, bool)> = w.sent(Op::RoomJoin).iter().map(|b| (b["room_id"].as_str().unwrap_or("").to_string(), b["select"].as_bool().unwrap_or(false))).collect();
+        assert_eq!(asks.iter().filter(|(_, s)| *s).map(|(r, _)| r.as_str()).collect::<Vec<_>>(), vec![if how == "two to talk" { "r2" } else { "r1" }], "연:RULE-ROOM-JOIN-START 2 먼저 말하려던 방이 select:true 로 든다 · {how} · {asks:?}");
+        enter(&c, "r3").await;
+        assert_eq!(busy(within(3_000, "고르기가 끝난다", c.set_speaking_room("r3")).await), None, "{how}");
+        assert_eq!(speaking(&c).await.as_deref(), Some("r3"), "{how}");
+    }
 }

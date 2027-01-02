@@ -109,10 +109,8 @@ impl Core {
         self.talk_sources.clear();
         self.aff = crate::generated::aff_client::initial();
         let why = self.drop_fault();
-        for tx in self.aff_waiters.drain(..) {
-            let _ = tx.send(Err(why.clone()));
-        }
-        self.join_mode = None;
+        self.head_end(&Err(why));
+        self.join_mode.clear();
         self.sync_outs();
         self.rebuild_routes();
     }

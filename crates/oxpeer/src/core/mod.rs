@@ -8,6 +8,7 @@
 mod link;
 mod midpool;
 mod pcmode;
+mod press;
 mod pubs;
 mod room;
 
@@ -223,7 +224,8 @@ pub(crate) struct Core {
     pub(crate) closing: bool,
     pub(crate) msg_waiters: HashMap<u64, oneshot::Sender<Result<u64, Error>>>,
     pub(crate) msg_seq: u64,
-    pub(crate) join_mode: Option<(String, bool)>,
+    pub(crate) head: Option<press::Head>,
+    pub(crate) join_mode: BTreeMap<String, bool>,
     pub(crate) qa_collide: u32,
 }
 
@@ -320,7 +322,8 @@ pub(crate) fn spawn(cfg: Config, ev: mpsc::UnboundedSender<Event>, media: mpsc::
         closing: false,
         msg_waiters: HashMap::new(),
         msg_seq: 0,
-        join_mode: None,
+        head: None,
+        join_mode: BTreeMap::new(),
         qa_collide: std::env::var("OXPEER_QA_SSRC_COLLIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
     };
     let mut core = core;
